@@ -318,6 +318,25 @@ fn typed_events(text: &str) -> Vec<Typed> {
     out
 }
 
+fn submit_typed_events(
+    events: Vec<Typed>,
+    mut submit: impl FnMut(Typed) -> Result<()>,
+) -> Result<()> {
+    for (index, event) in events.into_iter().enumerate() {
+        if let Err(error) = submit(event) {
+            if index > 0 && error.delivery().is_safe_to_retry() {
+                // The refusal describes this packet. Earlier packets may already have taken effect.
+                return Err(Error::platform(
+                    0,
+                    format!("Typing stopped after submitting {index} input packets: {error}"),
+                ));
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn unicode_input(code_unit: u16, key_up: bool) -> INPUT {
     let mut flags = KEYEVENTF_UNICODE;
     if key_up {
@@ -847,7 +866,7 @@ impl InputProvider for WindowsInputProvider {
         // distinct characters are queued too quickly, even in separate
         // SendInput calls (#620). Keep surrogate pairs in one submission.
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        for event in events {
+        submit_typed_events(events, |event| {
             let mut inputs = Vec::with_capacity(4);
             match event {
                 Typed::Character(character) => {
@@ -874,8 +893,8 @@ impl InputProvider for WindowsInputProvider {
             // Include the final scalar: the next type_text call may start
             // immediately, including a call that types just one character.
             std::thread::sleep(TYPE_TEXT_INTERVAL);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -1030,5 +1049,31 @@ mod tests {
             [Typed::Character('x'), Typed::Character('\u{1F600}')]
         );
         assert!(typed_events("").is_empty());
+    }
+
+    #[test]
+    fn typing_refusal_accounts_for_preceding_packets() {
+        use super::submit_typed_events;
+        use xa11y_core::{Delivery, Error};
+
+        for (accepted, expected) in [(0, Delivery::NotDelivered), (1, Delivery::Unknown)] {
+            let mut submitted = Vec::new();
+            let error = submit_typed_events(typed_events("abc"), |event| {
+                if submitted.len() == accepted {
+                    return Err(Error::PermissionDenied {
+                        instructions: "foreground window requires elevation".into(),
+                    });
+                }
+                submitted.push(event);
+                Ok(())
+            })
+            .unwrap_err();
+
+            assert_eq!(submitted, typed_events(&"abc"[..accepted]));
+            assert_eq!(error.delivery(), expected);
+            assert!(error
+                .to_string()
+                .contains("foreground window requires elevation"));
+        }
     }
 }

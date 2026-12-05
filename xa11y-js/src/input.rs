@@ -78,7 +78,8 @@ pub struct DragOptions {
 ///
 /// Constructed via the module-level `inputSim()` function. Targets are
 /// either an `[x, y]` tuple in desktop coordinates (same space as
-/// `Element.bounds`), or an `Element` (centred on its bounds). Each backend
+/// `Element.bounds`), or an `Element` (centred on its bounds). Fractional
+/// point coordinates are floored before display validation. Each backend
 /// converts to physical device pixels at the OS boundary. Key values are
 /// strings: printable characters are literal
 /// (`"a"`, `"7"`, `";"`); named keys use their Pascal name (`"Enter"`,
@@ -144,10 +145,7 @@ fn parse_target_anchored(
                 )));
             }
             Ok(ParsedPointerTarget {
-                point: xa11y::Point::new(
-                    crate::checked_window_coord(tup[0], "target x")?,
-                    crate::checked_window_coord(tup[1], "target y")?,
-                ),
+                point: xa11y::Point::try_from_f64(tup[0], tup[1]).map_err(map_err)?,
                 bounds: None,
                 anchor: xa11y::Anchor::Center,
             })

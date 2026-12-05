@@ -90,6 +90,8 @@ Integration tests use shared helpers from `xa11y/tests/integ/mod.rs`:
 
 6. **Errors carry their own diagnosis.** An error must contain enough context to understand the failure without re-running it under extra logging. If a consumer would need to wrap a call in `try/except` just to print surrounding state — which selector, what condition, what the tree looked like — that state belongs in the error itself. The structured carrier for this context is `Diagnosis` in `xa11y-core/src/error.rs`; new failure paths attach one at the *terminal* failure site (see the module docs there for the pattern).
 
+   Describe what the provider accepted, what was observed, and what remains unknown. Use the existing delivery disposition when a failed action may already have taken effect. A retry may repeat an effect even when readback is unavailable.
+
    **Anti-patterns that violate this tenet:**
    - A timeout that reports only the duration. `Timeout after 60.0s` is a bug; it must say what it was waiting for (selector + condition) and what it last observed (e.g. "matched but visible=false" vs. "never matched").
    - "Not found"-class errors that echo only the input. They should describe where they searched and what they *did* find (near-miss candidates, enumeration counts, a bounded snapshot of the search scope).

@@ -1749,6 +1749,7 @@ class InputSim:
     semantic action. Use ``InputSim`` for gestures with no a11y equivalent
     (drag-and-drop, scroll wheels, global shortcuts).
 
+    Fractional point coordinates are floored before display validation.
     Built-in backends reject pointer targets outside every active display
     before sending input, with :class:`InvalidActionDataError`. On Wayland,
     raw points are checked against the compositor's logical output layout, or
@@ -1763,7 +1764,7 @@ class InputSim:
 
     def click(
         self,
-        target: tuple[int, int] | Element,
+        target: tuple[float, float] | Element,
         *,
         button: MouseButtonName = "left",
         count: int = 1,
@@ -1783,11 +1784,11 @@ class InputSim:
         position, so accessibility bounds are not screen coordinates. Use a
         semantic action (``press``, ``focus``) or pass a raw ``(x, y)``.
         """
-    def double_click(self, target: tuple[int, int] | Element) -> None:
+    def double_click(self, target: tuple[float, float] | Element) -> None:
         """Left double-click at ``target``."""
-    def right_click(self, target: tuple[int, int] | Element) -> None:
+    def right_click(self, target: tuple[float, float] | Element) -> None:
         """Right-click at ``target``."""
-    def move_to(self, target: tuple[int, int] | Element) -> None:
+    def move_to(self, target: tuple[float, float] | Element) -> None:
         """Move the pointer to ``target`` without pressing any button."""
     def mouse_down(self, button: MouseButtonName = "left") -> None:
         """Press a mouse button at the current pointer location, without
@@ -1801,8 +1802,8 @@ class InputSim:
         """Release a mouse button at the current pointer location."""
     def drag(
         self,
-        start: tuple[int, int] | Element,
-        end: tuple[int, int] | Element,
+        start: tuple[float, float] | Element,
+        end: tuple[float, float] | Element,
         *,
         button: MouseButtonName = "left",
         held: list[str] | None = None,
@@ -1817,7 +1818,7 @@ class InputSim:
         """
     def scroll(
         self,
-        target: tuple[int, int] | Element,
+        target: tuple[float, float] | Element,
         dx: int = 0,
         dy: int = 0,
     ) -> None:
