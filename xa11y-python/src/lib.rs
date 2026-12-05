@@ -2938,11 +2938,11 @@ fn parse_target_anchored(
             anchor,
         });
     }
-    let tup: (i32, i32) = target
-        .extract()
-        .map_err(|_| PyTypeError::new_err("expected (int, int) tuple or Element for target"))?;
+    let (x, y): (f64, f64) = target.extract().map_err(|_| {
+        PyTypeError::new_err("expected a numeric (x, y) tuple or Element for target")
+    })?;
     Ok(ParsedPointerTarget {
-        point: xa11y::Point::new(tup.0, tup.1),
+        point: xa11y::Point::try_from_f64(x, y).map_err(to_py_err)?,
         bounds: None,
         anchor: xa11y::Anchor::Center,
     })

@@ -156,6 +156,11 @@ const DOC_NAV: NodeId = NodeId(84);
 const DOC_LINK: NodeId = NodeId(85);
 const DOC_CONTROLLER: NodeId = NodeId(86);
 const DOC_CONTROLLED: NodeId = NodeId(87);
+const FIRST_DUPLICATE: NodeId = NodeId(88);
+const SECOND_DUPLICATE: NodeId = NodeId(89);
+const REPLACEMENT_DUPLICATE: NodeId = NodeId(90);
+const MUTATE_DUPLICATES: NodeId = NodeId(91);
+const DUPLICATE_COUNTS: NodeId = NodeId(92);
 /// The URL the fixture's "Docs Link" points at.
 const DOC_LINK_URL: &str = "https://example.com/docs";
 /// How long one slide takes. Long enough that a short `wait_stable` started
@@ -216,6 +221,8 @@ struct AppState {
     cherry_scroll_requests: u32,
     /// When the current slide started; `None` once it has finished.
     slide_started: Option<Instant>,
+    duplicate_stage: u8,
+    duplicate_counts: [u32; 3],
 }
 
 impl AppState {
@@ -236,6 +243,8 @@ impl AppState {
             announcement_counter: 0,
             cherry_scroll_requests: 0,
             slide_started: None,
+            duplicate_stage: 0,
+            duplicate_counts: [0; 3],
         }
     }
 }
@@ -248,6 +257,11 @@ fn build_tree(state: &AppState) -> TreeUpdate {
     // Window (root)
     let mut window = Node::new(Role::Window);
     window.set_label(WINDOW_TITLE);
+    let duplicates = match state.duplicate_stage {
+        0 => [FIRST_DUPLICATE, SECOND_DUPLICATE],
+        1 => [SECOND_DUPLICATE, FIRST_DUPLICATE],
+        _ => [REPLACEMENT_DUPLICATE, FIRST_DUPLICATE],
+    };
     window.set_children(vec![
         MENU_BAR,
         TOOLBAR,
@@ -255,6 +269,10 @@ fn build_tree(state: &AppState) -> TreeUpdate {
         MAIN_PANEL,
         LISTS_PANEL,
         EXTRA_PANEL,
+        duplicates[0],
+        duplicates[1],
+        MUTATE_DUPLICATES,
+        DUPLICATE_COUNTS,
     ]);
     window.set_bounds(Rect {
         x0: 0.0,
@@ -282,6 +300,27 @@ fn build_tree(state: &AppState) -> TreeUpdate {
 
     // ── Extra Panel ──
     build_extra_panel(state, &mut nodes);
+
+    for id in duplicates {
+        let mut button = Node::new(Role::Button);
+        button.set_label("Duplicate Action");
+        button.add_action(Action::Click);
+        nodes.push((id, button));
+    }
+    let mut mutate = Node::new(Role::Button);
+    mutate.set_label("Advance Duplicate Fixture");
+    mutate.add_action(Action::Click);
+    nodes.push((MUTATE_DUPLICATES, mutate));
+
+    let [first, second, replacement] = state.duplicate_counts;
+    let counts = format!(
+        "Duplicate counts {}: {first}/{second}/{replacement}",
+        state.duplicate_stage
+    );
+    let mut label = Node::new(Role::Label);
+    label.set_label(counts.as_str());
+    label.set_value(counts.as_str());
+    nodes.push((DUPLICATE_COUNTS, label));
 
     TreeUpdate {
         nodes,
@@ -1014,6 +1053,19 @@ fn handle_action(request: &ActionRequest, state: &mut AppState) -> bool {
     let action = request.action;
 
     match (target, action) {
+        (MUTATE_DUPLICATES, Action::Click) => {
+            state.duplicate_stage = (state.duplicate_stage + 1).min(2);
+            true
+        }
+        (FIRST_DUPLICATE | SECOND_DUPLICATE | REPLACEMENT_DUPLICATE, Action::Click) => {
+            let index = match target {
+                FIRST_DUPLICATE => 0,
+                SECOND_DUPLICATE => 1,
+                _ => 2,
+            };
+            state.duplicate_counts[index] += 1;
+            true
+        }
         // Restart the slide from its start position; `about_to_wait` drives
         // the frames.
         (id, Action::Click) if id == START_SLIDE_BTN => {

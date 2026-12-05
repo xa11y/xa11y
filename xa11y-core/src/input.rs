@@ -72,6 +72,24 @@ impl Point {
         Self { x, y }
     }
 
+    /// Internal binding conversion for computed desktop coordinates.
+    /// A coordinate inside a half-open rectangle with integer bounds stays
+    /// inside that rectangle after flooring. Rejects non-finite or out-of-range coordinates.
+    #[doc(hidden)]
+    pub fn try_from_f64(x: f64, y: f64) -> Result<Self> {
+        fn axis(value: f64, name: &str) -> Result<i32> {
+            let pixels = f64::from(i32::MIN)..(f64::from(i32::MAX) + 1.0);
+            if !pixels.contains(&value) {
+                return Err(Error::invalid_action_data(format!(
+                    "target {name} must be finite and floor to a value in the i32 range, got {value}"
+                )));
+            }
+            Ok(value.floor() as i32)
+        }
+
+        Ok(Self::new(axis(x, "x")?, axis(y, "y")?))
+    }
+
     /// Convert this **logical** point to **physical** device pixels by
     /// multiplying by `scale` (the physical-to-logical ratio). Used by input
     /// backends at the OS boundary. A non-finite or non-positive `scale`
@@ -1842,6 +1860,20 @@ mod keys_held_tests {
 mod point_scale_tests {
     use super::{anchor_point, Anchor, Point};
     use crate::element::Rect;
+
+    #[test]
+    fn computed_coordinates_floor_within_the_integer_pixel_range() {
+        let min = f64::from(i32::MIN);
+        let max = f64::from(i32::MAX);
+        assert_eq!(Point::try_from_f64(-0.25, 0.75).unwrap(), Point::new(-1, 0));
+        assert_eq!(
+            Point::try_from_f64(min, max + 0.75).unwrap(),
+            Point::new(i32::MIN, i32::MAX)
+        );
+        for invalid in [min - 0.25, max + 1.0, f64::NAN, f64::INFINITY] {
+            assert!(Point::try_from_f64(invalid, 0.0).is_err());
+        }
+    }
 
     #[test]
     fn scale_one_is_identity() {

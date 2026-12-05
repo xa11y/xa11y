@@ -130,8 +130,12 @@ selector. See [Selectors](/reference/selectors/#alternation-selector-groups).
 
 ## Element
 
-A live handle returned by `app.children()`, `element.children()`,
-`element.parent()`, `locator.element()`, or `locator.elements()`.
+An `Element` holds a reference to one accessibility node. Methods such as
+`app.children()`, `element.parent()`, and `locator.element()` return these
+references. In JavaScript, properties such as `name` and `value` come from
+the captured snapshot. Actions still contact the provider and check that
+the original node is available. A `Locator` resolves its selector again
+for each call.
 
 ### Properties
 

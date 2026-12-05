@@ -29,6 +29,18 @@ test('literal points expose plain structured checked geometry', async () => {
   });
 });
 
+test('computed points stay inside half-open display edges', async () => {
+  const input = _makeTestInput();
+  await input.click([98 + 3 / 2, 97 + 5 / 2]);
+  const start = [-5, -5];
+  const end = [0, 0];
+  await input.drag(start, start.map((value, axis) => value + (end[axis] - value) * 0.95));
+  await assert.rejects(input.click([-100.25, -0.25]), (error) => {
+    assert.deepEqual(error.pointerTarget.point, { x: -101, y: -1 });
+    return true;
+  });
+});
+
 test('element anchor survives lowering into an async task', async () => {
   const element = await back();
   await assert.rejects(_makeTestInput().click(element, { anchor: [3, 4], held: ['Shift'] }), (error) => {

@@ -142,9 +142,12 @@ test('input options and points refuse coerced numbers', async () => {
       `duration ${value}`,
     );
   }
-  for (const value of [Number.NaN, 1.5, 2 ** 31, Number.NEGATIVE_INFINITY]) {
+  const invalidPoints = [Number.NaN, 2 ** 31, -(2 ** 31) - 1, Number.NEGATIVE_INFINITY];
+  for (const value of invalidPoints) {
     await refuses(() => input.click([value, 10]), 'target x', `target ${value}`);
     await refuses(() => input.moveTo([10, value]), 'target y', `target ${value}`);
+  }
+  for (const value of [...invalidPoints, 1.5]) {
     await refuses(
       () => input.click([10, 10], { anchor: [value, 0] }),
       'anchor dx',

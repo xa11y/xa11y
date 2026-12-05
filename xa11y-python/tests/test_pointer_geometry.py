@@ -20,6 +20,23 @@ def test_literal_target_has_plain_structured_geometry():
     assert geometry["omitted_displays"] == 0
 
 
+def test_computed_points_stay_inside_half_open_display_edges():
+    simulator = _make_test_input()
+    simulator.click((98 + 3 / 2, 97 + 5 / 2))
+    start, end = (-5, -5), (0, 0)
+    simulator.drag(start, tuple(a + (b - a) * 0.95 for a, b in zip(start, end)))
+    with pytest.raises(xa11y.InvalidActionDataError) as caught:
+        simulator.click((-100.25, -0.25))
+    assert caught.value.pointer_target["point"] == {"x": -101, "y": -1}
+
+
+@pytest.mark.parametrize("coordinate", [float("nan"), float("inf"), 2**31, -(2**31) - 1])
+def test_computed_points_reject_invalid_coordinates(coordinate):
+    with pytest.raises(xa11y.InvalidActionDataError, match="target x") as caught:
+        _make_test_input().move_to((coordinate, 0))
+    assert caught.value.delivery == "not_delivered"
+
+
 def test_element_anchor_survives_lowering_and_error_projection():
     element = _make_test_app().locator('button[name="Back"]').element()
     bounds = element.bounds
