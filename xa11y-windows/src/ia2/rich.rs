@@ -111,7 +111,8 @@ fn substring(t: &AccessibleText, start: u32, end: u32) -> Result<String> {
             "IA2 Text changed length while reading a requested range",
         ));
     }
-    Ok(value.to_string())
+    let text = value.display().to_string();
+    Ok(text)
 }
 fn read(t: &AccessibleText, r: TextRange) -> Result<String> {
     let len = length(t)?;
@@ -371,10 +372,8 @@ impl State {
         if attrs.len() > 65536 {
             return Err(platform("IA2 text attribute payload exceeds 65536 units"));
         }
-        Ok(TextRun::new(
-            range,
-            attributes(&parse_attributes(&attrs.to_string())?)?,
-        ))
+        let attrs = attrs.display().to_string();
+        Ok(TextRun::new(range, attributes(&parse_attributes(&attrs)?)?))
     }
     pub(super) fn text_bounds(&mut self, e: &ElementData, r: TextRange) -> Result<Option<Rect>> {
         let t = text(&self.node(e)?, e)?;

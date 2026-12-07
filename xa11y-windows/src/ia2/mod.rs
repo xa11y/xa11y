@@ -88,7 +88,7 @@ fn msaa_role(v: &VARIANT) -> Result<MsaaRole> {
         if name.len() > 256 {
             return Err(platform("MSAA role string exceeds 256 UTF-16 units"));
         }
-        return Ok(MsaaRole::Name(name.to_string()));
+        return Ok(MsaaRole::Name(name.display().to_string()));
     }
     Err(platform(format!(
         "MSAA get_accRole returned VARIANT type {}, expected VT_I4 or VT_BSTR",
@@ -109,7 +109,7 @@ fn bstr(v: windows::core::Result<BSTR>) -> Result<Option<String>> {
     if v.len() > 65536 {
         return Err(platform("MSAA property exceeds 65536 UTF-16 units"));
     }
-    Ok((!v.is_empty()).then(|| v.to_string()))
+    Ok((!v.is_empty()).then(|| v.display().to_string()))
 }
 fn query(acc: &IAccessible) -> Result<Option<Accessible2>> {
     let service: IServiceProvider = match acc.cast() {

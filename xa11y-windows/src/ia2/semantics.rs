@@ -16,7 +16,8 @@ pub(super) fn object_attributes(node: &Node) -> Result<HashMap<String, String>> 
     if value.len() > 65536 {
         return Err(platform("IA2 object attributes exceed 65536 UTF-16 units"));
     }
-    rich::parse_attributes(&value.to_string())
+    let attrs = value.display().to_string();
+    rich::parse_attributes(&attrs)
 }
 
 pub(super) fn apply(
@@ -188,7 +189,7 @@ impl State {
             if name.len() > 256 {
                 return Err(platform("IA2 relation name exceeds 256 units"));
             }
-            let name = name.to_string();
+            let name = name.display().to_string();
             let Some(index) = wanted.iter().position(|n| *n == name) else {
                 continue;
             };
