@@ -1076,6 +1076,7 @@ impl WindowsProvider {
                             ),
                         )
                     })?
+                    .display()
                     .to_string();
                 (title, "window_title", None)
             }
@@ -1419,7 +1420,7 @@ impl WindowsProvider {
                 let metadata = read_snapshot_role(&child, Some(&self.raw_walker))?;
                 let name = unsafe { child.CachedName() }
                     .ok()
-                    .map(|value| value.to_string())
+                    .map(|value| value.display().to_string())
                     .filter(|value| !value.is_empty());
                 let mut data = ElementData::for_role(metadata.role);
                 data.name = xa11y_core::text::strip_bidi_opt(name);
@@ -2360,7 +2361,7 @@ enum ProbeMiss {
 /// straight after the send; `hung` is `IsHungAppWindow`; `exists` is
 /// `IsWindow`.
 fn classify_probe_miss(code: windows::core::HRESULT, hung: bool, exists: bool) -> ProbeMiss {
-    if code == windows::core::HRESULT::from_win32(ERROR_TIMEOUT.0) || (exists && hung) {
+    if code == ERROR_TIMEOUT.to_hresult() || (exists && hung) {
         ProbeMiss::Unresponsive
     } else if !exists {
         ProbeMiss::Closed
@@ -2611,7 +2612,7 @@ impl DesktopChildren for DesktopArray<'_> {
     }
     fn name(&self, el: &IUIAutomationElement, i: i32) -> Result<String> {
         uia_call(|| unsafe { el.CachedName() })
-            .map(|n| n.to_string())
+            .map(|n| n.display().to_string())
             .map_err(reading(|| {
                 format!("reading the name of desktop window #{i}")
             }))
@@ -3253,7 +3254,7 @@ fn uia_cached_bstr(element: &IUIAutomationElement, prop: UIA_PROPERTY_ID) -> Opt
     unsafe { element.GetCachedPropertyValue(prop) }
         .ok()
         .and_then(|v| windows::core::BSTR::try_from(&v).ok())
-        .map(|b| b.to_string())
+        .map(|b| b.display().to_string())
         .filter(|s| !s.is_empty())
 }
 
@@ -3508,7 +3509,7 @@ fn build_snapshot_data(
 
     let name = unsafe { element.CachedName() }
         .ok()
-        .map(|s| s.to_string())
+        .map(|s| s.display().to_string())
         .filter(|s| !s.is_empty());
 
     let patterns = WindowsProvider::query_patterns(role, element)?;
@@ -3551,7 +3552,9 @@ fn build_snapshot_data(
     // so a failed read is a real failure, not "the element has none": UIA
     // reports an absent AutomationId as an empty string and a windowless
     // element's handle as null.
-    let automation_id = uia_call(|| unsafe { element.CachedAutomationId() })?.to_string();
+    let automation_id = uia_call(|| unsafe { element.CachedAutomationId() })?
+        .display()
+        .to_string();
     let automation_id = (!automation_id.is_empty()).then_some(automation_id);
 
     let native_handle = cached_own_hwnd(element)?;
@@ -4837,7 +4840,7 @@ fn caret_prefix(text_pattern: &IUIAutomationTextPattern) -> Result<Option<String
         )
     })?;
     let prefix_text = unsafe { prefix.GetText(-1) }
-        .map(|s| s.to_string())
+        .map(|s| s.display().to_string())
         .map_err(|e| {
             Error::platform(
                 e.code().0 as i64,
@@ -4965,7 +4968,7 @@ impl WindowsProvider {
             // name" answer.
             window_data.name = match unsafe { el.CurrentName() } {
                 Ok(s) => {
-                    let s = s.to_string();
+                    let s = s.display().to_string();
                     if s.is_empty() {
                         None
                     } else {
@@ -6305,10 +6308,11 @@ impl Provider for WindowsProvider {
             let framework_id = unsafe { uia_element.CurrentFrameworkId() }.map_err(|e| {
                 Error::platform(e.code().0 as i64, format!("CurrentFrameworkId failed: {e}"))
             })?;
+            let default_action = default_action.display().to_string();
             if legacy_default_action_is_activation(
                 false,
-                Some(&default_action.to_string()),
-                Some(&framework_id.to_string()),
+                Some(&default_action),
+                Some(&framework_id.display().to_string()),
             ) {
                 unsafe { pattern.DoDefaultAction() }.or_else(|e| {
                     if is_event_subscriber_failure(&e) {
@@ -6877,7 +6881,7 @@ impl Provider for WindowsProvider {
             "ValuePattern",
         )? {
             let current = unsafe { value_pattern.CurrentValue() }
-                .map(|s| s.to_string())
+                .map(|s| s.display().to_string())
                 .map_err(|e| {
                     Error::platform(
                         e.code().0 as i64,
@@ -7195,7 +7199,9 @@ impl Provider for WindowsProvider {
             let max = i32::try_from(r.end.saturating_add(1)).unwrap_or(-1);
             // -1 is UIA's whole-range sentinel when the requested limit cannot
             // fit its i32 ABI. The resulting text still validates the range.
-            let prefix = uia_call(|| unsafe { doc.GetText(max) })?.to_string();
+            let prefix = uia_call(|| unsafe { doc.GetText(max) })?
+                .display()
+                .to_string();
             xa11y_core::text_api::slice_utf16(&prefix, r).map_err(|error| {
                 if let Error::InvalidTextRange {
                     start,
@@ -7494,7 +7500,7 @@ fn value_pattern_text(
     read: windows::core::Result<windows::core::BSTR>,
 ) -> Result<Option<String>> {
     match read {
-        Ok(v) => Ok(Some(v.to_string()).filter(|s| !s.is_empty())),
+        Ok(v) => Ok(Some(v.display().to_string()).filter(|s| !s.is_empty())),
         Err(e) if password && is_password_value_withheld(&e) => Ok(None),
         Err(e) => Err(pattern_read_error(site, "ValuePattern.CurrentValue", &e)),
     }
@@ -8520,13 +8526,12 @@ fn register_window_handlers(
     autom: &IUIAutomation,
     window: &IUIAutomationElement,
     hwnd: usize,
-    cache_request: &crate::coords::BoundsCacheRequest,
     ctx: &EventContext,
     handlers: &PerWindowHandlers,
     visual_states: &Mutex<HashMap<usize, i32>>,
 ) -> Result<RegisteredWindow> {
     let dpi = &crate::dpi::DpiScope::enter()?;
-    let cache = cache_request.get(dpi);
+    let cache = ctx.cache.get(dpi);
     let frame_identity = if hwnd != 0 && crate::uwp::is_frame(HWND(hwnd as *mut _)) {
         Some(frame_event_runtime_ids(autom, window)?)
     } else {
@@ -8699,7 +8704,7 @@ fn register_window_handlers(
                     }
                 };
                 if !kinds.is_empty() {
-                    let target = ctx.snapshot_or_log(window, cache_request);
+                    let target = ctx.snapshot_or_log(window);
                     for kind in kinds {
                         ctx.emit(kind, target.clone());
                     }
@@ -8776,16 +8781,11 @@ fn remove_handlers_of(
 /// subscribe-time enumeration is attached too. The caller decides whether a
 /// failure can be returned (subscribe) or should be retried and diagnosed
 /// (the asynchronous watch path).
-fn sync_registrations(
-    state: &SubscriptionState,
-    cache_request: &crate::coords::BoundsCacheRequest,
-    ctx: &EventContext,
-    pid: u32,
-) -> Result<bool> {
+fn sync_registrations(state: &SubscriptionState, ctx: &EventContext, pid: u32) -> Result<bool> {
     // Runs on the registration worker, which is per-monitor for life, so
     // this scope is the token the fetches below need rather than a switch.
     let dpi = &crate::dpi::DpiScope::enter()?;
-    let cache = cache_request.get(dpi);
+    let cache = ctx.cache.get(dpi);
     // The process-wide worker serializes native registration operations
     // across subscriptions. This per-subscription guard makes the associated
     // diff and bookkeeping one transaction as well.
@@ -8852,7 +8852,6 @@ fn sync_registrations(
             autom,
             window,
             hwnd,
-            cache_request,
             ctx,
             state.handlers.get(),
             &state.visual_states,
@@ -8929,11 +8928,13 @@ struct EventContext {
     /// is agile (free-threaded marshaler), so sharing the interface pointer
     /// with UIA callback threads is safe.
     walker: IUIAutomationTreeWalker,
+    /// Dedicated request configured before registration and shared read-only.
+    cache: crate::coords::BoundsCacheRequest,
 }
 
-// The COM walker pointer keeps EventContext from auto-deriving Send/Sync
-// (it's shared via Arc with UIA's MTA callback threads). The same agility
-// behind `unsafe impl Send for WindowsProvider` covers it.
+// SAFETY: The walker and the configured UIA cache request are agile UIA
+// client objects, under the same guarantee as WindowsProvider. Callbacks
+// and the registration worker use them from the MTA.
 unsafe impl Send for EventContext {}
 unsafe impl Sync for EventContext {}
 
@@ -9027,11 +9028,7 @@ impl EventContext {
     /// cold), the sender is refetched inside the scope so its bounds are
     /// physical. A refetch failure is the snapshot's failure, and the caller
     /// then delivers the event without a target.
-    fn snapshot(
-        &self,
-        sender: &IUIAutomationElement,
-        cache: &crate::coords::BoundsCacheRequest,
-    ) -> Result<ElementData> {
+    fn snapshot(&self, sender: &IUIAutomationElement) -> Result<ElementData> {
         // UIA calls event handlers on its own threads, whose DPI awareness
         // xa11y does not control; the snapshot reads bounds (issue #506).
         let dpi = &crate::dpi::DpiScope::enter()?;
@@ -9040,7 +9037,7 @@ impl EventContext {
         let cached_element = if prefetched_is_physical {
             sender.clone()
         } else {
-            unsafe { sender.BuildUpdatedCache(cache.get(dpi)) }.map_err(|e| {
+            unsafe { sender.BuildUpdatedCache(self.cache.get(dpi)) }.map_err(|e| {
                 Error::platform(
                     e.code().0 as i64,
                     format!("BuildUpdatedCache for the event sender failed: {e}"),
@@ -9071,12 +9068,8 @@ impl EventContext {
     /// delivers the event (the target is honestly unknown — that is the
     /// documented `None` case) while the error is diagnosed on stderr
     /// instead of being silently dropped (tenet 1).
-    fn snapshot_or_log(
-        &self,
-        el: &IUIAutomationElement,
-        cache: &crate::coords::BoundsCacheRequest,
-    ) -> Option<ElementData> {
-        match self.snapshot(el, cache) {
+    fn snapshot_or_log(&self, el: &IUIAutomationElement) -> Option<ElementData> {
+        match self.snapshot(el) {
             Ok(data) => Some(data),
             Err(e) => {
                 eprintln!(
@@ -9160,7 +9153,6 @@ fn visual_state_delta_kinds(from: i32, to: i32) -> Vec<EventKind> {
 #[implement(IUIAutomationFocusChangedEventHandler)]
 struct FocusHandler {
     ctx: Arc<EventContext>,
-    cache: crate::coords::BoundsCacheRequest,
 }
 
 impl IUIAutomationFocusChangedEventHandler_Impl for FocusHandler_Impl {
@@ -9170,7 +9162,7 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusHandler_Impl {
     ) -> windows::core::Result<()> {
         if let Some(el) = sender.as_ref() {
             if self.ctx.matches_pid(el) {
-                let target = self.ctx.snapshot_or_log(el, &self.cache);
+                let target = self.ctx.snapshot_or_log(el);
                 self.ctx.emit(EventKind::FocusChanged, target);
             }
         }
@@ -9181,7 +9173,6 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusHandler_Impl {
 #[implement(IUIAutomationEventHandler)]
 struct AutomationHandler {
     ctx: Arc<EventContext>,
-    cache: crate::coords::BoundsCacheRequest,
 }
 
 impl IUIAutomationEventHandler_Impl for AutomationHandler_Impl {
@@ -9210,7 +9201,7 @@ impl IUIAutomationEventHandler_Impl for AutomationHandler_Impl {
             UIA_LiveRegionChangedEventId | UIA_SystemAlertEventId => EventKind::Announcement,
             _ => return Ok(()),
         };
-        let target = self.ctx.snapshot_or_log(el, &self.cache);
+        let target = self.ctx.snapshot_or_log(el);
         let announcement = uia_announcement(eventid, target.as_ref());
         self.ctx.emit_with(kind, target, announcement);
         Ok(())
@@ -9260,7 +9251,6 @@ fn uia_announcement(
 #[implement(IUIAutomationNotificationEventHandler)]
 struct NotificationHandler {
     ctx: Arc<EventContext>,
-    cache: crate::coords::BoundsCacheRequest,
 }
 
 impl IUIAutomationNotificationEventHandler_Impl for NotificationHandler_Impl {
@@ -9278,11 +9268,11 @@ impl IUIAutomationNotificationEventHandler_Impl for NotificationHandler_Impl {
         if !self.ctx.matches_pid(el) {
             return Ok(());
         }
-        let target = self.ctx.snapshot_or_log(el, &self.cache);
+        let target = self.ctx.snapshot_or_log(el);
         let announcement = crate::event_plan::notification_announcement(
             notificationprocessing.0,
-            displaystring.to_string(),
-            activityid.to_string(),
+            displaystring.display().to_string(),
+            activityid.display().to_string(),
         );
         self.ctx
             .emit_with(EventKind::Announcement, target, Some(announcement));
@@ -9291,7 +9281,7 @@ impl IUIAutomationNotificationEventHandler_Impl for NotificationHandler_Impl {
 }
 
 /// Same native IID and ABI as IUIAutomationPropertyChangedEventHandler.
-/// windows 0.62's generated trampoline takes an owned VARIANT and drops the
+/// The generated trampoline owns the by-value VARIANT and drops the
 /// caller's borrowed payload after dispatch. ManuallyDrop preserves the
 /// by-value ABI while keeping VariantClear exclusively with the native caller
 /// (issue #589). The normal windows-core COM refcount/marshaling stays intact.
@@ -9308,7 +9298,6 @@ unsafe trait BorrowedPropertyChangedEventHandler: windows::core::IUnknown {
 #[implement(BorrowedPropertyChangedEventHandler)]
 struct PropertyHandler {
     ctx: Arc<EventContext>,
-    cache: crate::coords::BoundsCacheRequest,
     /// Current `WindowVisualState` per top-level window, keyed by HWND. UIA
     /// reports the whole visual state on every transition while
     /// `StateChanged` promises a *change*, so a delta is only meaningful
@@ -9450,7 +9439,7 @@ impl PropertyHandler_Impl {
 
         // Build the snapshot once and clone into each emit — cheap since
         // ElementData is just owned strings + small primitives.
-        let target = self.ctx.snapshot_or_log(el, &self.cache);
+        let target = self.ctx.snapshot_or_log(el);
         for kind in kinds {
             self.ctx.emit(kind, target.clone());
         }
@@ -9461,7 +9450,6 @@ impl PropertyHandler_Impl {
 #[implement(IUIAutomationStructureChangedEventHandler)]
 struct StructureHandler {
     ctx: Arc<EventContext>,
-    cache: crate::coords::BoundsCacheRequest,
 }
 
 impl IUIAutomationStructureChangedEventHandler_Impl for StructureHandler_Impl {
@@ -9473,7 +9461,7 @@ impl IUIAutomationStructureChangedEventHandler_Impl for StructureHandler_Impl {
     ) -> windows::core::Result<()> {
         let target = sender.as_ref().and_then(|el| {
             if self.ctx.matches_pid(el) {
-                self.ctx.snapshot_or_log(el, &self.cache)
+                self.ctx.snapshot_or_log(el)
             } else {
                 None
             }
@@ -9498,7 +9486,6 @@ impl IUIAutomationStructureChangedEventHandler_Impl for StructureHandler_Impl {
 #[implement(IUIAutomationEventHandler)]
 struct WatchHandler {
     ctx: Arc<EventContext>,
-    cache: crate::coords::BoundsCacheRequest,
     state: Arc<SubscriptionState>,
 }
 
@@ -9539,7 +9526,7 @@ impl IUIAutomationEventHandler_Impl for WatchHandler_Impl {
                     EventKind::WindowClosed
                 };
                 let target = if matched {
-                    self.ctx.snapshot_or_log(el, &self.cache)
+                    self.ctx.snapshot_or_log(el)
                 } else {
                     None
                 };
@@ -9547,7 +9534,6 @@ impl IUIAutomationEventHandler_Impl for WatchHandler_Impl {
                 let state = Arc::clone(&self.state);
                 let ctx = Arc::clone(&self.ctx);
                 let failure_ctx = Arc::clone(&self.ctx);
-                let cache = ComSend::new(self.cache.clone());
                 let pid = self.ctx.app_pid;
 
                 // Never register from a UIA callback thread. Queue the whole
@@ -9573,7 +9559,7 @@ impl IUIAutomationEventHandler_Impl for WatchHandler_Impl {
                             crate::uwp::PidFilter::for_pid(pid).owns(HWND(hwnd as *mut _))
                         });
                         match attributed {
-                            Ok(true) => ctx.snapshot_or_log(sender.get(), cache.get()),
+                            Ok(true) => ctx.snapshot_or_log(sender.get()),
                             Ok(false) => return,
                             Err(_) if !unsafe { IsWindow(Some(hwnd)) }.as_bool() => return,
                             Err(error) => {
@@ -9590,7 +9576,7 @@ impl IUIAutomationEventHandler_Impl for WatchHandler_Impl {
                     const READY_ATTEMPTS: usize = 4;
                     let mut last_error = None;
                     for attempt in 0..READY_ATTEMPTS {
-                        match sync_registrations(&state, cache.get(), &ctx, pid) {
+                        match sync_registrations(&state, &ctx, pid) {
                             Ok(true) => {
                                 ctx.emit(kind, target);
                                 return;
@@ -9748,32 +9734,19 @@ impl WindowsProvider {
             frame_runtime_ids: Arc::clone(&frame_runtime_ids),
             saved_app,
             walker: self.raw_walker.clone(),
+            cache: create_event_cache_request(&self.automation)?,
         });
 
-        // Dedicated cache request: ensures event handlers receive elements
-        // with the standard snapshot properties pre-fetched. A fresh request
-        // avoids relying on a mutable handle held elsewhere.
-        let cache = create_event_cache_request(&self.automation)?;
-
-        let focus: Option<IUIAutomationFocusChangedEventHandler> = plan.focus.then(|| {
-            FocusHandler {
-                ctx: ctx.clone(),
-                cache: cache.clone(),
-            }
-            .into()
-        });
-        let automation_handler: IUIAutomationEventHandler = AutomationHandler {
-            ctx: ctx.clone(),
-            cache: cache.clone(),
-        }
-        .into();
+        let focus: Option<IUIAutomationFocusChangedEventHandler> =
+            plan.focus.then(|| FocusHandler { ctx: ctx.clone() }.into());
+        let automation_handler: IUIAutomationEventHandler =
+            AutomationHandler { ctx: ctx.clone() }.into();
         let visual_states = Arc::new(Mutex::new(HashMap::<usize, i32>::new()));
         let property = if plan.properties.is_empty() {
             None
         } else {
             let borrowed_property: BorrowedPropertyChangedEventHandler = PropertyHandler {
                 ctx: ctx.clone(),
-                cache: cache.clone(),
                 visual_state_by_hwnd: Arc::clone(&visual_states),
             }
             .into();
@@ -9786,20 +9759,12 @@ impl WindowsProvider {
                 .collect();
             Some((property, ids))
         };
-        let structure: Option<IUIAutomationStructureChangedEventHandler> =
-            plan.structure.then(|| {
-                StructureHandler {
-                    ctx: ctx.clone(),
-                    cache: cache.clone(),
-                }
-                .into()
-            });
+        let structure: Option<IUIAutomationStructureChangedEventHandler> = plan
+            .structure
+            .then(|| StructureHandler { ctx: ctx.clone() }.into());
         let notification = automation5.map(|automation5| {
-            let handler: IUIAutomationNotificationEventHandler = NotificationHandler {
-                ctx: ctx.clone(),
-                cache: cache.clone(),
-            }
-            .into();
+            let handler: IUIAutomationNotificationEventHandler =
+                NotificationHandler { ctx: ctx.clone() }.into();
             (automation5, handler)
         });
         let handlers = PerWindowHandlers {
@@ -9831,7 +9796,6 @@ impl WindowsProvider {
         });
         let watch: IUIAutomationEventHandler = WatchHandler {
             ctx: ctx.clone(),
-            cache: cache.clone(),
             state: Arc::clone(&state),
         }
         .into();
@@ -9842,7 +9806,6 @@ impl WindowsProvider {
         // registration contract is thread-affine across subscriptions too.
         let initial_automation = ComSend::new(self.automation.clone());
         let initial_windows = ComSend::new(windows);
-        let initial_cache = ComSend::new(cache.clone());
         let initial_focus = ComSend::new(focus.clone());
         let initial_watch = ComSend::new(watch.clone());
         let initial_root = ComSend::new(root.clone());
@@ -9851,8 +9814,7 @@ impl WindowsProvider {
         on_registration_worker(move || {
             let autom = initial_automation.get();
             let dpi = &crate::dpi::DpiScope::enter()?;
-            let cache_request = initial_cache.get();
-            let cache = cache_request.get(dpi);
+            let cache = initial_ctx.cache.get(dpi);
             let focus = initial_focus.get().as_ref();
             let watch = initial_watch.get();
             let root = initial_root.get();
@@ -9876,7 +9838,6 @@ impl WindowsProvider {
                     autom,
                     window,
                     hwnd,
-                    cache_request,
                     &initial_ctx,
                     initial_state.handlers.get(),
                     &initial_state.visual_states,
@@ -9901,7 +9862,7 @@ impl WindowsProvider {
             }
 
             // Close the enumeration/watch gap before subscribe returns.
-            sync_registrations(&initial_state, cache_request, &initial_ctx, pid)
+            sync_registrations(&initial_state, &initial_ctx, pid)
                 .map(|_| ())
                 .map_err(cleanup_error)
         })?;
@@ -10343,8 +10304,8 @@ mod tests {
 
     #[test]
     fn a_probe_miss_counts_as_unresponsive_only_on_timeout_or_hung() {
-        let timeout = windows::core::HRESULT::from_win32(ERROR_TIMEOUT.0);
-        let denied = windows::core::HRESULT::from_win32(ERROR_ACCESS_DENIED.0);
+        let timeout = ERROR_TIMEOUT.to_hresult();
+        let denied = ERROR_ACCESS_DENIED.to_hresult();
         assert_eq!(
             classify_probe_miss(timeout, false, true),
             ProbeMiss::Unresponsive

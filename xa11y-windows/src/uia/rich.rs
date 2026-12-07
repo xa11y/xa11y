@@ -277,7 +277,9 @@ impl WindowsProvider {
 }
 
 pub(super) fn contents(range: &IUIAutomationTextRange) -> Result<String> {
-    Ok(uia_call(|| unsafe { range.GetText(-1) })?.to_string())
+    Ok(uia_call(|| unsafe { range.GetText(-1) })?
+        .display()
+        .to_string())
 }
 
 /// Measure endpoints from the document start. UIA character units vary by
@@ -533,6 +535,7 @@ pub(super) fn attributes(
             Some(
                 windows::core::BSTR::try_from(&font)
                     .map_err(|e| Error::platform(e.code().0 as i64, format!("UIA font name: {e}")))?
+                    .display()
                     .to_string(),
             )
         } else {

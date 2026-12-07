@@ -118,7 +118,8 @@ impl Node {
         if value.len() > 8192 {
             return Err("fixture node name exceeded 8192 UTF-16 units".into());
         }
-        Ok(value.to_string())
+        let text = value.display().to_string();
+        Ok(text)
     }
     fn state(&self) -> ProbeResult<i32> {
         integer(
@@ -381,7 +382,12 @@ pub fn probe(hwnd: HWND, pid: u32, active: &str, inactive: &str) -> ProbeResult<
                         let value = unsafe { node.object.get_accValue(&VARIANT::from(0))? };
                         observed.push(format!(
                             "document value={:?}, IA2={}, child count={}",
-                            value.to_string().chars().take(160).collect::<String>(),
+                            value
+                                .display()
+                                .to_string()
+                                .chars()
+                                .take(160)
+                                .collect::<String>(),
                             query_ia2(&node.object)?.is_some(),
                             unsafe { node.object.accChildCount()? }
                         ));
@@ -398,12 +404,18 @@ pub fn probe(hwnd: HWND, pid: u32, active: &str, inactive: &str) -> ProbeResult<
                                 "IA2 identity={:?}, name={:?}, children={}, attributes={:?}",
                                 identity(&native)?,
                                 unsafe { native_acc.get_accName(&0.into())? }
+                                    .display()
                                     .to_string()
                                     .chars()
                                     .take(160)
                                     .collect::<String>(),
                                 unsafe { native_acc.accChildCount()? },
-                                attributes.to_string().chars().take(400).collect::<String>()
+                                attributes
+                                    .display()
+                                    .to_string()
+                                    .chars()
+                                    .take(400)
+                                    .collect::<String>()
                             ));
                         }
                     }
