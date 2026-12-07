@@ -722,11 +722,14 @@ mod tests {
         let parent = object(&drops, &queries, false);
         let input = VARIANT::from("borrowed input");
         assert_eq!(
-            unsafe { parent.get_accName(&input) }.unwrap().to_string(),
+            unsafe { parent.get_accName(&input) }
+                .unwrap()
+                .display()
+                .to_string(),
             "borrowed input"
         );
         assert_eq!(
-            BSTR::try_from(&input).unwrap().to_string(),
+            BSTR::try_from(&input).unwrap().display().to_string(),
             "borrowed input"
         );
         let child = object(&drops, &queries, false);
