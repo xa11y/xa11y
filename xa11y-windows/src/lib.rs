@@ -10,7 +10,9 @@
 //! is `ActionNotSupported`, a read-only `ValuePattern.SetValue` is
 //! `TextValueNotSupported`, and a stale handle is `ElementStale`, all
 //! `NotDelivered`. Every other HRESULT from the call that performs the action,
-//! including `UIA_E_TIMEOUT`, is `Platform` and so `Unknown`. A failure after
+//! including `UIA_E_TIMEOUT`, is `Platform` and so `Unknown`. A `press` whose
+//! `Invoke` opened a modal dialog and has not returned is a `Timeout` with
+//! delivery `Unknown` that names the dialog (see `uia::invoke`). A failure after
 //! `type_text`'s `ValuePattern.SetValue` succeeded (a COM call placing the
 //! caret after the inserted text) is also `Platform`, whatever caused it,
 //! because the text is already in the control. A control that stored a

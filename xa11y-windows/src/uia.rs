@@ -1,5 +1,6 @@
 //! Windows UI Automation accessibility provider.
 
+mod invoke;
 mod rich;
 pub(crate) use rich::is_collection_role;
 
@@ -6227,14 +6228,13 @@ impl Provider for WindowsProvider {
             UIA_InvokePatternId,
             "InvokePattern",
         )? {
-            unsafe { pattern.Invoke() }.or_else(|e| {
-                if is_event_subscriber_failure(&e) {
-                    Ok(())
-                } else {
-                    Err(Error::platform(e.code().0 as i64, "Invoke failed"))
-                }
-            })?;
-            return Ok(());
+            // A provider that runs the click inside Invoke can hold the call
+            // open behind a modal dialog; see `invoke` (issue #744).
+            return invoke::invoke_watching_for_modal(
+                pattern,
+                element.pid,
+                &xa11y_core::error::stale_subject(element),
+            );
         }
         if let Some(pattern) = current_pattern::<IUIAutomationTogglePattern>(
             &uia_element,
