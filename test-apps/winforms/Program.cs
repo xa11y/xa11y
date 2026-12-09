@@ -23,6 +23,10 @@
 //     (AccessibleObject.RaiseAutomationNotification) with the text "Saved".
 //     AccessKit's Windows adapter never raises one, so this is the fixture
 //     for announcement text on Windows (issue #480).
+//   * A "Show Message" button whose click handler opens a modal MessageBox
+//     ("xa11y Modal", Yes/No) and only returns once it is dismissed. Its UIA
+//     Invoke is reached through that handler, so this is the fixture for a
+//     semantic press that opens a modal dialog (issue #744).
 //   * The WinForms UIA provider surface generally: control types come from
 //     each AccessibleObject's Role via AccessibleRoleControlTypeMap, and the
 //     top-level Form's type comes from the HWND host provider.
@@ -117,6 +121,7 @@ internal sealed class TestForm : Form
         page.Controls.Add(BuildScrollPanel());
         page.Controls.Add(BuildLongPane());
         page.Controls.Add(BuildAnnouncements());
+        page.Controls.Add(BuildModal());
         // Last, after a group that ends in a button: WinForms names an
         // unnamed control after the Label just before it in tab order, so a
         // group placed after one ending in a Label ("Panel Filler", "Legacy
@@ -334,6 +339,43 @@ internal sealed class TestForm : Form
         };
 
         return MakeGroup("Announcements", new Size(300, 80), FlowDirection.LeftToRight, announce);
+    }
+
+    /// <summary>
+    ///  A button whose click handler blocks in a modal MessageBox (issue
+    ///  #744). The label records each phase on the UI thread, so a test can
+    ///  tell "the handler ran and is showing the box" from "the box was
+    ///  dismissed and the handler returned" without reading the box itself.
+    ///  Yes/No rather than OK: a box left open by a failed test must not add
+    ///  a second "OK" button to the `button[name="OK"]` the other suites use.
+    ///  The group ends in a button so Legacy, which follows, keeps its name.
+    /// </summary>
+    private GroupBox BuildModal()
+    {
+        var status = MakeLabel("Message closed: 0");
+        var show = MakeButton("Show Message");
+        int shown = 0;
+        int closed = 0;
+        show.Click += (_, _) =>
+        {
+            shown++;
+            SetLabel(status, $"Message showing: {shown}");
+            var result = MessageBox.Show(
+                this,
+                "Modal message text",
+                "xa11y Modal",
+                MessageBoxButtons.YesNo);
+            closed++;
+            SetLabel(status, $"Message closed: {closed} ({result})");
+        };
+
+        return MakeGroup("Modal", new Size(300, 80), FlowDirection.LeftToRight, status, show);
+    }
+
+    private static void SetLabel(Label label, string text)
+    {
+        label.Text = text;
+        label.AccessibleName = text;
     }
 
     private static GroupBox BuildLegacy()
