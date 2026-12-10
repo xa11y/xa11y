@@ -130,15 +130,51 @@ Every pointer method accepts either a screen-space point or an `Element`:
 - **Point** is an absolute desktop coordinate. Windows uses physical pixels. macOS uses points. Linux uses logical pixels, or physical pixels where the HiDPI scale can't be read reliably (see [platform details](/reference/platform-details/#coordinates-and-hidpi)). Origin is the top-left of the primary display, and negative values are valid on multi-monitor setups.
 - **Element** uses the centre of the element's `bounds` at the time of the call. Rectangles are half-open. Right and bottom anchors use the last coordinate inside the bounds rather than the exclusive far edge. `InputSim` does not re-read the accessibility tree for you, so re-fetch via a locator first if the UI may have moved.
 
-Python and JavaScript accept fractional point coordinates. Pass computed
-centres and intermediate drag points directly. xa11y floors each coordinate
-before checking the display bounds. Flooring keeps a point inside the same
-half-open display rectangle, including when the origin is negative.
-Non-finite coordinates and values that floor outside the signed 32-bit
-range raise an error.
+### Pass computed coordinates
 
-Rust's `Point::new(x, y)` takes integer coordinates. You can pass an
-element directly to use the centre of its bounds.
+Python and JavaScript accept fractional point coordinates, so a computed
+centre or an interpolated drag point can be passed as is. xa11y rounds each
+coordinate down (`floor`), not to the nearest pixel, and then checks it
+against the displays. Rounding down keeps a point that lies inside a
+rectangle with integer edges inside that rectangle, so `x = 99.5` in a
+display that ends at 100 stays at 99 instead of landing on the edge. It
+also holds for negative coordinates: `-0.25` becomes `-1`, not `0`.
+NaN, infinity, and values that round down outside the signed 32-bit range
+raise `InvalidActionData`.
+
+<Tabs syncKey="lang">
+  <TabItem label="Rust">
+    `Point::new(x, y)` takes `i32`, and `Rect` is integer too, so there is
+    no fractional value to convert. To aim at an element, pass the element
+    or call `xa11y::anchor_point(&rect, Anchor::Center)`.
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    r = element.bounds
+    centre = (r.x + r.width / 2, r.y + r.height / 2)  # e.g. (101.5, 99.5)
+    sim.click(centre)                                 # clicks (101, 99)
+
+    start, end = (-5, -5), (0, 0)
+    for t in (0.25, 0.5, 0.75):
+        sim.move_to(tuple(a + (b - a) * t for a, b in zip(start, end)))
+    ```
+  </TabItem>
+  <TabItem label="JavaScript">
+    ```js
+    const r = element.bounds;
+    const centre = [r.x + r.width / 2, r.y + r.height / 2]; // e.g. [101.5, 99.5]
+    await sim.click(centre);                                // clicks (101, 99)
+
+    const start = [-5, -5], end = [0, 0];
+    for (const t of [0.25, 0.5, 0.75]) {
+      await sim.moveTo(start.map((a, i) => a + (end[i] - a) * t));
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+If you need a different rounding rule, round the coordinates yourself before
+the call. Integer coordinates pass through unchanged.
 
 ### Check a refused pointer target
 
