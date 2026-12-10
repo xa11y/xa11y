@@ -347,6 +347,25 @@ Text is inserted through the accessibility API. Keyboard events are never simula
 
 When the provider is created, xa11y sets the process-wide accessibility messaging timeout to 2 seconds per message, in place of the system default. The setting applies to every accessibility call the host process makes, including ones that don't go through xa11y. A read or action on an app that doesn't answer in time fails with `Error::Platform` carrying `kAXErrorCannotComplete` (-25204). The message names the app's PID, and for actions the app's name too. The message says whether the call ran out the timeout or was refused sooner. A timed-out action may still take effect once the app catches up.
 
+### Press that opens a modal dialog (Windows)
+
+UIA requires `Invoke` to return at once, but some providers run the click
+inside the call. A WinForms `Button` does: a `Click` handler that shows a
+`MessageBox` or calls `ShowDialog` keeps `Invoke` open until the dialog
+closes. Until then the app answers no UIA request, whichever of its windows
+the request addresses. xa11y can't read or dismiss the dialog, and neither
+can any other UIA client.
+
+xa11y runs `Invoke` on a worker thread and watches the app's top-level
+windows through the window manager until the call returns. When a new
+window appears and its owner is disabled, which is how Windows shows a
+modal dialog, `press` fails at once instead of waiting out the 20-second
+UIA transaction timeout. The error is a `Timeout` with delivery `unknown`.
+Its `pending` field names the `Invoke` call, and `last_observed` gives the
+title of the dialog. The click has most likely run, so don't press again.
+Dismiss the dialog with [input simulation](/guides/input/) or by hand. The
+app answers UIA again once the dialog closes.
+
 ### Text input simulation (Windows)
 
 `InputSim.type_text` submits each Unicode character through `SendInput`,
@@ -499,7 +518,7 @@ Each failed action reports `not_delivered` or `unknown`. See [errors](/reference
 | --- | --- | --- |
 | Linux | The element lists no matching AT-SPI action or lacks the interface the verb needs (`ActionNotSupported`). The object or its peer is gone before dispatch (`ElementStale`). `GrabFocus` (behind `focus`) answers `false` or D-Bus `NotSupported`, because the adapter declined to take focus and focusing twice is harmless. Bad arguments or an unsupported session. | A D-Bus method timeout (`Timeout`). `activate` refused: `GrabFocus` answering `false` (`Platform`), or an X11 `_NET_ACTIVE_WINDOW` request after which the window did not become active within 1 s (`Platform`, since the window manager may still apply it). A failed `DoAction`, `SetCurrentValue`, `SetTextContents` or `Select*`. `DoAction` returning `false`, because a provider that acts and then returns `false` looks the same as one that declined. A window-manager request that was sent and not confirmed. |
 | macOS | `kAXErrorActionUnsupported` (`ActionNotSupported`). Role and attribute checks made by xa11y itself. Stale handles and bad arguments. | `kAXErrorCannotComplete`, which is also what an expired messaging timeout surfaces as. Every other AX code from the dispatching call, including `kAXErrorInvalidUIElement`. A window verb that did not settle in its budget (`Timeout`). |
-| Windows | Pattern acquisition answers `E_NOINTERFACE`, `UIA_E_INVALIDOPERATION` or an empty error (`ActionNotSupported`). `ValuePattern.SetValue` answers `UIA_E_INVALIDOPERATION` for a read-only control (`TextValueNotSupported`). The handle is not in the cache or no longer matches its identity (`ElementStale`). Bad arguments. | `UIA_E_TIMEOUT` from an element-level call. Every other HRESULT, including `UIA_E_NOTSUPPORTED` and `UIA_E_ELEMENTNOTAVAILABLE`, from the pattern call that performs the action. An element `type_text` that wrote its value and then failed to place the caret (`Platform`, whose message says the text is already in the control: do not retry it). |
+| Windows | Pattern acquisition answers `E_NOINTERFACE`, `UIA_E_INVALIDOPERATION` or an empty error (`ActionNotSupported`). `ValuePattern.SetValue` answers `UIA_E_INVALIDOPERATION` for a read-only control (`TextValueNotSupported`). The handle is not in the cache or no longer matches its identity (`ElementStale`). Bad arguments. | `UIA_E_TIMEOUT` from an element-level call. A `press` whose `Invoke` opened a modal dialog and has not returned (`Timeout`, see [Press that opens a modal dialog](#press-that-opens-a-modal-dialog-windows)). Every other HRESULT, including `UIA_E_NOTSUPPORTED` and `UIA_E_ELEMENTNOTAVAILABLE`, from the pattern call that performs the action. An element `type_text` that wrote its value and then failed to place the caret (`Platform`, whose message says the text is already in the control: do not retry it). |
 
 These rules hold on every platform:
 

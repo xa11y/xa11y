@@ -23,6 +23,10 @@
 //     (AccessibleObject.RaiseAutomationNotification) with the text "Saved".
 //     AccessKit's Windows adapter never raises one, so this is the fixture
 //     for announcement text on Windows (issue #480).
+//   * A "Show Message" button whose click handler opens a modal MessageBox
+//     ("xa11y Modal", Yes/No) and only returns once it is dismissed.
+//     WinForms runs that handler inside UIA Invoke, so this is the fixture
+//     for a semantic press that opens a modal dialog (issue #744).
 //   * The WinForms UIA provider surface generally: control types come from
 //     each AccessibleObject's Role via AccessibleRoleControlTypeMap, and the
 //     top-level Form's type comes from the HWND host provider.
@@ -163,7 +167,44 @@ internal sealed class TestForm : Form
             _cancelButton.Enabled = !_cancelButton.Enabled;
         };
 
-        return MakeGroup("Buttons", new Size(300, 80), FlowDirection.LeftToRight, ok, _cancelButton);
+        return MakeGroup(
+            "Buttons",
+            new Size(300, 80),
+            FlowDirection.LeftToRight,
+            ok,
+            _cancelButton,
+            MakeModalButton());
+    }
+
+    /// <summary>
+    ///  A button whose click handler blocks in a modal MessageBox (issue
+    ///  #744). It sits in the Buttons row, which has the width for it, because
+    ///  a group of its own pushed the Legacy group off the page. Its
+    ///  accessible name records each phase on the UI thread ("Show Message
+    ///  (showing 1)", then "Show Message (closed 1: No)"), so a test can tell
+    ///  that the handler ran and that it returned without reading the box.
+    ///  The visible text stays the same so the layout does not shift. Yes/No
+    ///  rather than OK: a box left open by a failed test must not add a
+    ///  second "OK" button to the `button[name="OK"]` the other suites use.
+    /// </summary>
+    private Button MakeModalButton()
+    {
+        var show = MakeButton("Show Message");
+        int shown = 0;
+        int closed = 0;
+        show.Click += (_, _) =>
+        {
+            shown++;
+            show.AccessibleName = $"Show Message (showing {shown})";
+            var result = MessageBox.Show(
+                this,
+                "Modal message text",
+                "xa11y Modal",
+                MessageBoxButtons.YesNo);
+            closed++;
+            show.AccessibleName = $"Show Message (closed {closed}: {result})";
+        };
+        return show;
     }
 
     private static GroupBox BuildCheckBoxes()
