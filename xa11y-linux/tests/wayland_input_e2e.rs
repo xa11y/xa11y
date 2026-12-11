@@ -325,7 +325,7 @@ fn type_text_holds_shift_for_uppercase() {
     drive(|sim, dev| {
         sim.type_text("Hi").expect("type_text");
         let events = collect_events(dev, &[EventType::KEY], 6, Duration::from_secs(1));
-        // Expected sequence for "Hi" on a US layout:
+        // Expected sequence for "Hi", which a French layout types as a US layout does:
         //   shift_down, H_down, H_up, shift_up, i_down, i_up
         // We don't know the exact xkb keycodes for H / i (depends on
         // the active keymap), but we DO know the shift keycode is the
