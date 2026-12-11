@@ -580,7 +580,11 @@ fn collect_sway_candidates(node: &serde_json::Value, output: &mut Vec<SwayCandid
         .get("pid")
         .and_then(serde_json::Value::as_u64)
         .and_then(|value| u32::try_from(value).ok());
-    let is_container = node.get("type").and_then(serde_json::Value::as_str) == Some("con");
+    // Sway gives a floating window the type "floating_con".
+    let is_container = matches!(
+        node.get("type").and_then(serde_json::Value::as_str),
+        Some("con" | "floating_con")
+    );
     let is_toplevel = node.get("app_id").is_some_and(|value| !value.is_null())
         || node.get("window").is_some_and(|value| !value.is_null())
         || node.get("shell").is_some_and(|value| !value.is_null());
@@ -2444,10 +2448,12 @@ mod tests {
                         "rect": {"x": 0, "y": 0, "width": 800, "height": 600},
                         "nodes": [],
                         "floating_nodes": []
-                    },
+                    }
+                ],
+                "floating_nodes": [
                     {
                         "id": 21,
-                        "type": "con",
+                        "type": "floating_con",
                         "pid": 43,
                         "name": "XWayland",
                         "app_id": null,
@@ -2458,8 +2464,7 @@ mod tests {
                         "nodes": [],
                         "floating_nodes": []
                     }
-                ],
-                "floating_nodes": []
+                ]
             }],
             "floating_nodes": []
         });
