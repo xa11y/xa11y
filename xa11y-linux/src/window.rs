@@ -231,6 +231,7 @@ fn window_unavailable(reason: &str) -> Error {
 const SWAY_IPC_MAGIC: &[u8; 6] = b"i3-ipc";
 const SWAY_IPC_COMMAND: u32 = 0;
 const SWAY_IPC_GET_TREE: u32 = 4;
+const SWAY_IPC_GET_INPUTS: u32 = 100;
 const MAX_SWAY_REPLY: usize = 32 * 1024 * 1024;
 
 /// Sway is the first native Wayland backend. Capability detection requires
@@ -516,12 +517,26 @@ impl SwayWindowBackend {
         payload: &[u8],
         expected: Option<ServerIdentity>,
     ) -> Result<(serde_json::Value, ServerIdentity)> {
-        let mut stream = UnixStream::connect(&self.socket).map_err(|error| {
+        Self::request_at(&self.socket, message_type, payload, expected, None)
+    }
+
+    /// One request to the Sway at `socket`. With a `timeout`, a Sway that
+    /// does not answer in that time fails the request.
+    fn request_at(
+        socket: &std::path::Path,
+        message_type: u32,
+        payload: &[u8],
+        expected: Option<ServerIdentity>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(serde_json::Value, ServerIdentity)> {
+        let mut stream = UnixStream::connect(socket).map_err(|error| {
             Error::platform(
                 -1,
-                format!("connect Sway IPC {}: {error}", self.socket.display()),
+                format!("connect Sway IPC {}: {error}", socket.display()),
             )
         })?;
+        stream.set_read_timeout(timeout).map_err(sway_io)?;
+        stream.set_write_timeout(timeout).map_err(sway_io)?;
         let server_identity = sway_server_identity(&stream)?;
         if expected.is_some_and(|identity| identity != server_identity) {
             return Err(Error::Unsupported {
@@ -572,6 +587,15 @@ impl SwayWindowBackend {
             .map_err(|error| Error::platform(-1, format!("decode Sway IPC JSON: {error}")))?;
         Ok((value, server_identity))
     }
+}
+
+/// Sway's list of input devices, each keyboard with its active layout.
+pub(crate) fn sway_inputs(
+    socket: &std::path::Path,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value> {
+    SwayWindowBackend::request_at(socket, SWAY_IPC_GET_INPUTS, &[], None, Some(timeout))
+        .map(|(inputs, _)| inputs)
 }
 
 fn collect_sway_candidates(node: &serde_json::Value, output: &mut Vec<SwayCandidate>) {

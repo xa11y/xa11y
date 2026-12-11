@@ -14,8 +14,10 @@
 //!
 //! A keymap can hold several layouts, and the compositor tells only the
 //! client with keyboard focus which one is active. A keysym that every layout
-//! of the keymap puts on the same key is sent; one the layouts disagree on is
-//! refused, since either choice could type another character.
+//! of the keymap puts on the same key is sent. For one the layouts disagree
+//! on, the desktop is asked which layout is active (see
+//! [`crate::wayland_layout`]), and without an answer the keysym is refused,
+//! since either choice could type another character.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -28,6 +30,7 @@ use xa11y_core::{Error, Result};
 use xkbcommon::xkb;
 
 use crate::input::{char_keysym, XK_SHIFT_L};
+use crate::wayland_layout::Active;
 
 pub(crate) const LAYOUT_VAR: &str = "XA11Y_XKB_LAYOUT";
 
@@ -145,9 +148,14 @@ impl LayoutKeymap {
         Self { source, layouts }
     }
 
-    /// The stroke for `keysym`, or `None` when no layout has it. The error
-    /// says why the layouts leave it undecided.
-    pub(crate) fn stroke(&self, keysym: u32) -> std::result::Result<Option<Stroke>, String> {
+    /// The stroke for `keysym`, or `None` when the layout has none. `active`
+    /// is asked for the active layout only when the layouts put the keysym on
+    /// different keys, and the error says why that leaves it undecided.
+    pub(crate) fn stroke(
+        &self,
+        keysym: u32,
+        active: impl FnOnce() -> Active,
+    ) -> std::result::Result<Option<Stroke>, String> {
         let mut strokes = self
             .layouts
             .iter()
@@ -156,16 +164,32 @@ impl LayoutKeymap {
         if strokes.all(|stroke| stroke == first) {
             return Ok(first);
         }
-        let names: Vec<&str> = self.layouts.iter().map(|(name, _)| name.as_str()).collect();
-        Err(format!(
-            "keysym {} (0x{keysym:04x}): the layouts of the {} ({}) do not put it on the same \
-             key, and the compositor tells only the focused client which layout is active; set \
-             {LAYOUT_VAR} to the active layout",
-            xkb::keysym_get_name(xkb::Keysym::new(keysym)),
-            self.source,
-            names.join(", ")
-        ))
+        let undecided = |why: String| {
+            let names: Vec<&str> = self.layouts.iter().map(|(name, _)| name.as_str()).collect();
+            format!(
+                "keysym {} (0x{keysym:04x}): the layouts of the {} ({}) do not put it on the \
+                 same key, and {why}; set {LAYOUT_VAR} to the active layout",
+                xkb::keysym_get_name(xkb::Keysym::new(keysym)),
+                self.source,
+                names.join(", ")
+            )
+        };
+        let active = active()
+            .map_err(|why| undecided(format!("which one is active is not known: {why}")))?;
+        self.layouts
+            .iter()
+            .find(|(name, _)| *name == active)
+            .map(|(_, table)| table.get(&keysym).copied())
+            .ok_or_else(|| undecided(format!("the active layout {active:?} is not one of them")))
     }
+}
+
+/// The name xkb gives a layout, as a keymap that holds it names it.
+pub(crate) fn layout_name(layout: &str, variant: &str) -> Option<String> {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
+    xkb::Keymap::new_from_names(&context, "", "", layout, variant, None, flags)
+        .map(|keymap| keymap.layout_get_name(0).to_owned())
 }
 
 /// Keysym → stroke for one layout. Keys are tried in key code order, and for
@@ -354,8 +378,14 @@ mod tests {
             .expect("xkbcommon ships this layout")
     }
 
+    fn no_desktop() -> Active {
+        Err("the test has no desktop".to_owned())
+    }
+
     fn stroke(keymap: &LayoutKeymap, c: char) -> Option<Stroke> {
-        keymap.stroke(char_keysym(c)).expect("the layouts agree")
+        keymap
+            .stroke(char_keysym(c), no_desktop)
+            .expect("the layouts agree")
     }
 
     fn keys(key: KeyCode, held: &[KeyCode]) -> Option<Stroke> {
@@ -401,13 +431,42 @@ mod tests {
         assert_eq!(stroke(&keymap, 'a'), keys(KeyCode::KEY_A, &[]));
         for c in ['z', '@', '\u{f6}'] {
             let message = keymap
-                .stroke(char_keysym(c))
+                .stroke(char_keysym(c), no_desktop)
                 .expect_err("US and German differ here");
             assert!(
-                message.contains("English (US), German") && message.contains(LAYOUT_VAR),
+                message.contains("English (US), German")
+                    && message.contains("the test has no desktop")
+                    && message.contains(LAYOUT_VAR),
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn a_character_the_layouts_disagree_on_is_the_key_of_the_active_layout() {
+        let keymap = layout("us,de(nodeadkeys)");
+        let z = char_keysym('z');
+        for (active, key) in [
+            ("English (US)", KeyCode::KEY_Z),
+            ("German (no dead keys)", KeyCode::KEY_Y),
+        ] {
+            assert_eq!(
+                keymap.stroke(z, || Ok(active.to_owned())),
+                Ok(keys(key, &[])),
+                "{active}"
+            );
+        }
+        let message = keymap
+            .stroke(z, || Ok("French".to_owned()))
+            .expect_err("the keymap has no French layout");
+        assert!(
+            message.contains("\"French\" is not one of them"),
+            "{message}"
+        );
+        assert_eq!(
+            layout_name("de", "nodeadkeys").as_deref(),
+            Some("German (no dead keys)")
+        );
     }
 
     #[test]
@@ -593,7 +652,7 @@ mod compositor_mock_tests {
         let stroke = Spec::Compositor(text)
             .compile()
             .expect("the compositor's keymap compiles")
-            .stroke(char_keysym('a'))
+            .stroke(char_keysym('a'), || Err("no desktop".to_owned()))
             .expect("one layout")
             .expect("French has an a");
         assert_eq!(stroke.key, KeyCode::KEY_Q.code());

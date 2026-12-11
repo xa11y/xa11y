@@ -46,7 +46,7 @@
 //! override and no usable compositor answer is an error that says to set
 //! them. There is no assumed default size.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -66,6 +66,10 @@ use xa11y_core::{Error, Rect, Result};
 
 use crate::input::{key_to_keysym, plan_keystrokes, MULTI_CLICK_GAP};
 use crate::wayland_keymap::{LayoutKeymap, Spec, Stroke, LAST_KEY};
+use crate::wayland_layout::{Active, Desktop};
+
+/// The name of the virtual device, which is how a compositor lists it.
+const KEYBOARD_NAME: &str = "xa11y virtual input";
 
 /// Virtual coordinate range for the absolute pointer. Compositors scale
 /// this onto the active virtual screen — same convention used by graphics
@@ -164,27 +168,30 @@ fn bounding_box(outputs: &[Rect]) -> Option<Rect> {
 struct UinputState {
     device: VirtualDevice,
     keymap: Option<(Spec, LayoutKeymap)>,
+    desktop: Desktop,
     /// The key each held keysym went down as, so its release is that key
     /// even if the layout changes in between.
     down: HashMap<u32, u16>,
 }
 
-impl UinputState {
-    /// The keymap to type through now, compiled again only when it changed.
-    fn keymap(&mut self) -> Result<&LayoutKeymap> {
-        let spec = Spec::current()?;
-        let keymap = match self.keymap.take() {
-            Some((known, keymap)) if known == spec => keymap,
-            _ => spec.compile()?,
-        };
-        Ok(&self.keymap.insert((spec, keymap)).1)
-    }
+/// The keymap to type through now, compiled again only when it changed.
+fn current_keymap(known: &mut Option<(Spec, LayoutKeymap)>) -> Result<&LayoutKeymap> {
+    let spec = Spec::current()?;
+    let keymap = match known.take() {
+        Some((compiled, keymap)) if compiled == spec => keymap,
+        _ => spec.compile()?,
+    };
+    Ok(&known.insert((spec, keymap)).1)
+}
 
+impl UinputState {
     fn key(&mut self, keysym: u32) -> Result<u16> {
-        let feature = match self.keymap()?.stroke(keysym) {
+        let keymap = current_keymap(&mut self.keymap)?;
+        let desktop = &mut self.desktop;
+        let feature = match keymap.stroke(keysym, || desktop.active_layout(KEYBOARD_NAME)) {
             Ok(Some(stroke)) => return Ok(stroke.key),
             Ok(None) => format!("keysym 0x{keysym:04x} not in xkb keymap"),
-            Err(differs) => differs,
+            Err(undecided) => undecided,
         };
         Err(Error::Unsupported { feature })
     }
@@ -245,7 +252,7 @@ impl WaylandInputBackend {
 
         let device = VirtualDevice::builder()
             .map_err(map_open_err)?
-            .name("xa11y virtual input")
+            .name(KEYBOARD_NAME)
             .input_id(InputId::new(BusType::BUS_VIRTUAL, 0x1209, 0xa11a, 1))
             .with_keys(&keys)
             .map_err(map_io)?
@@ -264,6 +271,7 @@ impl WaylandInputBackend {
             inner: Mutex::new(UinputState {
                 device,
                 keymap: None,
+                desktop: Desktop::default(),
                 down: HashMap::new(),
             }),
             extent: Mutex::new(None),
@@ -396,10 +404,13 @@ impl WaylandInputBackend {
     }
 
     pub(crate) fn type_text(&self, text: &str) -> Result<()> {
-        let mut s = self.lock();
+        let mut state = self.lock();
+        let s = &mut *state;
+        let keymap = current_keymap(&mut s.keymap)?;
+        let desktop = &mut s.desktop;
         // Resolve the whole string before emitting anything, so an
         // untypeable character fails the call with nothing typed.
-        let frames = typing_frames(s.keymap()?, text)?;
+        let frames = typing_frames(keymap, text, || desktop.active_layout(KEYBOARD_NAME))?;
         for frame in frames {
             emit(&mut s.device, &frame)?;
         }
@@ -410,11 +421,20 @@ impl WaylandInputBackend {
 /// The evdev frames that type `text`, one per character (modifier presses,
 /// key press, key release, modifier releases). Fails without producing any
 /// frame if one character is missing from the keymap, or is on different
-/// keys in its layouts; see [`crate::input::plan_keystrokes`].
-fn typing_frames(keymap: &LayoutKeymap, text: &str) -> Result<Vec<Vec<InputEvent>>> {
+/// keys in its layouts while the active one is not known; see
+/// [`crate::input::plan_keystrokes`]. `active` is asked for the active layout
+/// at most one time for the whole text.
+fn typing_frames(
+    keymap: &LayoutKeymap,
+    text: &str,
+    active: impl FnMut() -> Active,
+) -> Result<Vec<Vec<InputEvent>>> {
+    let ask = RefCell::new(active);
+    let answer = OnceCell::new();
+    let active = || answer.get_or_init(|| (ask.borrow_mut())()).clone();
     let differs = RefCell::new(None);
     let plan = plan_keystrokes(text, "xkb keyboard layout", |keysym| {
-        match keymap.stroke(keysym) {
+        match keymap.stroke(keysym, active) {
             // The stroke holds its own modifiers, so the plan adds no Shift.
             Ok(stroke) => stroke.map(|stroke| (stroke, false)),
             Err(reason) => {
@@ -899,6 +919,10 @@ mod tests {
             .expect("xkbcommon ships this layout")
     }
 
+    fn no_desktop() -> Active {
+        Err("the test has no desktop".to_owned())
+    }
+
     fn key_events(frame: &[InputEvent]) -> Vec<(u16, i32)> {
         frame.iter().map(|e| (e.code(), e.value())).collect()
     }
@@ -906,9 +930,10 @@ mod tests {
     #[test]
     fn typing_frames_reject_an_unmapped_character_with_no_frames() {
         let us = layout("us");
-        assert_eq!(typing_frames(&us, "aB").expect("US letters type").len(), 2);
-        let err =
-            typing_frames(&us, "ab\u{65e5}c").expect_err("a CJK character is not in the US layout");
+        let typed = typing_frames(&us, "aB", no_desktop).expect("US letters type");
+        assert_eq!(typed.len(), 2);
+        let err = typing_frames(&us, "ab\u{65e5}c", no_desktop)
+            .expect_err("a CJK character is not in the US layout");
         let msg = err.to_string();
         assert!(
             msg.contains("index 2") && msg.contains("nothing was typed"),
@@ -921,7 +946,7 @@ mod tests {
         let us = layout("us");
         let enter = KeyCode::KEY_ENTER.code();
         for text in ["\n", "\r", "\r\n"] {
-            let frames = typing_frames(&us, text).expect("a line break types");
+            let frames = typing_frames(&us, text, no_desktop).expect("a line break types");
             assert_eq!(frames.len(), 1, "{text:?} is one key press");
             assert_eq!(key_events(&frames[0]), [(enter, 1), (enter, 0)], "{text:?}");
         }
@@ -933,7 +958,7 @@ mod tests {
         let altgr = KeyCode::KEY_RIGHTALT.code();
         let zero = KeyCode::KEY_0.code();
         for (text, held) in [("0", shift), ("@", altgr)] {
-            let frames = typing_frames(&layout("fr"), text).expect("French types it");
+            let frames = typing_frames(&layout("fr"), text, no_desktop).expect("French types it");
             assert_eq!(
                 key_events(&frames[0]),
                 [(held, 1), (zero, 1), (zero, 0), (held, 0)],
@@ -944,13 +969,29 @@ mod tests {
 
     #[test]
     fn typing_frames_refuse_a_character_the_layouts_disagree_on_with_no_frames() {
-        let msg = typing_frames(&layout("us,de"), "az")
+        let msg = typing_frames(&layout("us,de"), "az", no_desktop)
             .expect_err("z is another key on the German layout")
             .to_string();
         assert!(
-            msg.contains("keysym z") && msg.contains("nothing was typed"),
+            msg.contains("keysym z")
+                && msg.contains("the test has no desktop")
+                && msg.contains("nothing was typed"),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn typing_frames_take_the_layout_the_desktop_names_and_ask_it_one_time() {
+        let asked = std::cell::Cell::new(0);
+        let german = || {
+            asked.set(asked.get() + 1);
+            Ok("German".to_owned())
+        };
+        let frames = typing_frames(&layout("us,de"), "zyz", german).expect("German types it");
+        let keys: Vec<u16> = frames.iter().map(|frame| frame[0].code()).collect();
+        let (y, z) = (KeyCode::KEY_Y.code(), KeyCode::KEY_Z.code());
+        assert_eq!(keys, [y, z, y]);
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]
@@ -966,7 +1007,7 @@ mod tests {
         ] {
             let sym = key_to_keysym(&key).expect("named keys map to keysyms");
             assert!(
-                us.stroke(sym).expect("one layout").is_some(),
+                us.stroke(sym, no_desktop).expect("one layout").is_some(),
                 "{key:?} (keysym 0x{sym:04x}) missing from US keymap"
             );
         }
