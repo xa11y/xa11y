@@ -36,7 +36,7 @@ log = "0.4"
 evdev = "0.13"
 # xkbcommon for keysym → evdev-keycode lookup. The X11 backend's
 # `keysym_for(Key)` mapping is reused; we then translate that keysym to
-# an evdev keycode through the system's default xkb keymap.
+# an evdev keycode through the compositor's xkb keymap.
 xkbcommon = "0.9"
 # wayland-client + the xdg-output protocol to query the live output scale so
 # the screenshot backend can report an honest HiDPI scale on Wayland sessions.

@@ -22,11 +22,10 @@
 //!
 //! ## Keymap
 //!
-//! Keysym → evdev-keycode translation goes through `xkbcommon` against
-//! the system's default xkb keymap (rules=evdev, model=pc105, layout=us
-//! when names are empty). We declare every keycode in the keymap as
-//! emittable on the virtual device, so a future user-layout-aware path
-//! can swap the keymap without restructuring the device.
+//! Keysym → evdev-keycode translation goes through `xkbcommon` against the
+//! keymap the compositor types with, read again for each key press and each
+//! typed text; see [`crate::wayland_keymap`]. The virtual device declares
+//! every keyboard key code, so any layout's keys can be sent.
 //!
 //! ## Coordinate space
 //!
@@ -47,6 +46,8 @@
 //! override and no usable compositor answer is an error that says to set
 //! them. There is no assumed default size.
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use evdev::uinput::VirtualDevice;
@@ -54,7 +55,6 @@ use evdev::{
     AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode,
     PropType, RelativeAxisCode, UinputAbsSetup,
 };
-use xkbcommon::xkb;
 
 use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -65,6 +65,11 @@ use xa11y_core::input::{
 use xa11y_core::{Error, Rect, Result};
 
 use crate::input::{key_to_keysym, plan_keystrokes, MULTI_CLICK_GAP};
+use crate::wayland_keymap::{LayoutKeymap, Spec, Stroke, LAST_KEY};
+use crate::wayland_layout::{Active, Desktop};
+
+/// The name of the virtual device, which is how a compositor lists it.
+const KEYBOARD_NAME: &str = "xa11y virtual input";
 
 /// Virtual coordinate range for the absolute pointer. Compositors scale
 /// this onto the active virtual screen — same convention used by graphics
@@ -162,45 +167,33 @@ fn bounding_box(outputs: &[Rect]) -> Option<Rect> {
 
 struct UinputState {
     device: VirtualDevice,
-    keymap: ReverseKeymap,
+    keymap: Option<(Spec, LayoutKeymap)>,
+    desktop: Desktop,
+    /// The key each held keysym went down as, so its release is that key
+    /// even if the layout changes in between.
+    down: HashMap<u32, u16>,
 }
 
-/// keysym → (evdev keycode, needs_shift). The X11 backend has its own
-/// equivalent; this one builds against an xkb keymap so we honour the
-/// user's actual layout.
-struct ReverseKeymap {
-    table: std::collections::HashMap<u32, (u16, bool)>,
+/// The keymap to type through now, compiled again only when it changed.
+fn current_keymap(known: &mut Option<(Spec, LayoutKeymap)>) -> Result<&LayoutKeymap> {
+    let spec = Spec::current()?;
+    let keymap = match known.take() {
+        Some((compiled, keymap)) if compiled == spec => keymap,
+        _ => spec.compile()?,
+    };
+    Ok(&known.insert((spec, keymap)).1)
 }
 
-impl ReverseKeymap {
-    fn from_xkb(keymap: &xkb::Keymap) -> Self {
-        let mut table = std::collections::HashMap::new();
-        let min: u32 = keymap.min_keycode().into();
-        let max: u32 = keymap.max_keycode().into();
-        for kc_raw in min..=max {
-            let kc_xkb = xkb::Keycode::from(kc_raw);
-            // Levels 0 (unshifted) and 1 (shifted). Higher AltGr/level3
-            // stuff isn't reachable from xa11y's `Key` today.
-            for level in 0..2u32 {
-                for sym in keymap.key_get_syms_by_level(kc_xkb, 0, level) {
-                    let raw: u32 = (*sym).into();
-                    if raw == 0 {
-                        continue;
-                    }
-                    // evdev keycode = xkb keycode − 8 (Linux convention).
-                    let evdev_kc = kc_raw.wrapping_sub(8);
-                    if evdev_kc > u16::MAX as u32 {
-                        continue;
-                    }
-                    table.entry(raw).or_insert((evdev_kc as u16, level == 1));
-                }
-            }
-        }
-        Self { table }
-    }
-
-    fn lookup(&self, keysym: u32) -> Option<(u16, bool)> {
-        self.table.get(&keysym).copied()
+impl UinputState {
+    fn key(&mut self, keysym: u32) -> Result<u16> {
+        let keymap = current_keymap(&mut self.keymap)?;
+        let desktop = &mut self.desktop;
+        let feature = match keymap.stroke(keysym, || desktop.active_layout(KEYBOARD_NAME)) {
+            Ok(Some(stroke)) => return Ok(stroke.key),
+            Ok(None) => format!("keysym 0x{keysym:04x} not in xkb keymap"),
+            Err(undecided) => undecided,
+        };
+        Err(Error::Unsupported { feature })
     }
 }
 
@@ -233,25 +226,9 @@ impl WaylandInputBackend {
     }
 
     pub(crate) fn new() -> Result<Self> {
-        // Build an xkb keymap from system defaults and enumerate every
-        // keycode that maps to a keysym we might emit. The kernel needs
-        // an explicit set of `KEY_*` codes the device can produce.
-        let xkb_ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let keymap = xkb::Keymap::new_from_names(
-            &xkb_ctx,
-            "",
-            "",
-            "",
-            "",
-            None,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )
-        .ok_or_else(|| Error::platform(-1, "xkbcommon: failed to compile default keymap"))?;
-        let reverse = ReverseKeymap::from_xkb(&keymap);
-
         let mut keys = AttributeSet::<KeyCode>::new();
-        for &(evdev_kc, _shift) in reverse.table.values() {
-            keys.insert(KeyCode(evdev_kc));
+        for key in 1..=LAST_KEY {
+            keys.insert(KeyCode(key));
         }
         for btn in [KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT, KeyCode::BTN_MIDDLE] {
             keys.insert(btn);
@@ -275,7 +252,7 @@ impl WaylandInputBackend {
 
         let device = VirtualDevice::builder()
             .map_err(map_open_err)?
-            .name("xa11y virtual input")
+            .name(KEYBOARD_NAME)
             .input_id(InputId::new(BusType::BUS_VIRTUAL, 0x1209, 0xa11a, 1))
             .with_keys(&keys)
             .map_err(map_io)?
@@ -293,7 +270,9 @@ impl WaylandInputBackend {
         Ok(Self {
             inner: Mutex::new(UinputState {
                 device,
-                keymap: reverse,
+                keymap: None,
+                desktop: Desktop::default(),
+                down: HashMap::new(),
             }),
             extent: Mutex::new(None),
         })
@@ -409,26 +388,29 @@ impl WaylandInputBackend {
     pub(crate) fn key_down(&self, key: &XaKey) -> Result<()> {
         let keysym = key_to_keysym(key)?;
         let mut s = self.lock();
-        let (kc, _shift) = s.keymap.lookup(keysym).ok_or_else(|| Error::Unsupported {
-            feature: format!("keysym 0x{keysym:04x} not in xkb keymap"),
-        })?;
+        let kc = s.key(keysym)?;
+        s.down.insert(keysym, kc);
         emit(&mut s.device, &[InputEvent::new(EventType::KEY.0, kc, 1)])
     }
 
     pub(crate) fn key_up(&self, key: &XaKey) -> Result<()> {
         let keysym = key_to_keysym(key)?;
         let mut s = self.lock();
-        let (kc, _shift) = s.keymap.lookup(keysym).ok_or_else(|| Error::Unsupported {
-            feature: format!("keysym 0x{keysym:04x} not in xkb keymap"),
-        })?;
+        let kc = match s.down.remove(&keysym) {
+            Some(kc) => kc,
+            None => s.key(keysym)?,
+        };
         emit(&mut s.device, &[InputEvent::new(EventType::KEY.0, kc, 0)])
     }
 
     pub(crate) fn type_text(&self, text: &str) -> Result<()> {
-        let mut s = self.lock();
+        let mut state = self.lock();
+        let s = &mut *state;
+        let keymap = current_keymap(&mut s.keymap)?;
+        let desktop = &mut s.desktop;
         // Resolve the whole string before emitting anything, so an
         // untypeable character fails the call with nothing typed.
-        let frames = typing_frames(&s.keymap, text)?;
+        let frames = typing_frames(keymap, text, || desktop.active_layout(KEYBOARD_NAME))?;
         for frame in frames {
             emit(&mut s.device, &frame)?;
         }
@@ -436,24 +418,45 @@ impl WaylandInputBackend {
     }
 }
 
-/// The evdev frames that type `text`, one per character (Shift press, key
-/// press, key release, Shift release). Fails without producing any frame if
-/// one character is missing from the keymap; see
-/// [`crate::input::plan_keystrokes`].
-fn typing_frames(keymap: &ReverseKeymap, text: &str) -> Result<Vec<Vec<InputEvent>>> {
-    let plan = plan_keystrokes(text, "xkb keyboard layout", |keysym| keymap.lookup(keysym))?;
-    Ok(plan
+/// The evdev frames that type `text`, one per character (modifier presses,
+/// key press, key release, modifier releases). Fails without producing any
+/// frame if one character is missing from the keymap, or is on different
+/// keys in its layouts while the active one is not known; see
+/// [`crate::input::plan_keystrokes`]. `active` is asked for the active layout
+/// at most one time for the whole text.
+fn typing_frames(
+    keymap: &LayoutKeymap,
+    text: &str,
+    active: impl FnMut() -> Active,
+) -> Result<Vec<Vec<InputEvent>>> {
+    let ask = RefCell::new(active);
+    let answer = OnceCell::new();
+    let active = || answer.get_or_init(|| (ask.borrow_mut())()).clone();
+    let differs = RefCell::new(None);
+    let plan = plan_keystrokes(text, "xkb keyboard layout", |keysym| {
+        match keymap.stroke(keysym, active) {
+            // The stroke holds its own modifiers, so the plan adds no Shift.
+            Ok(stroke) => stroke.map(|stroke| (stroke, false)),
+            Err(reason) => {
+                differs.borrow_mut().get_or_insert(reason);
+                None
+            }
+        }
+    });
+    if let Some(reason) = differs.into_inner() {
+        return Err(Error::Unsupported {
+            feature: format!("typing text: {reason}; nothing was typed"),
+        });
+    }
+    Ok(plan?
         .into_iter()
-        .map(|(kc, shift)| {
-            let mut frame = Vec::with_capacity(4);
-            if let Some(shift) = shift {
-                frame.push(InputEvent::new(EventType::KEY.0, shift, 1));
-            }
-            frame.push(InputEvent::new(EventType::KEY.0, kc, 1));
-            frame.push(InputEvent::new(EventType::KEY.0, kc, 0));
-            if let Some(shift) = shift {
-                frame.push(InputEvent::new(EventType::KEY.0, shift, 0));
-            }
+        .map(|(Stroke { key, held }, _)| {
+            let key_event = |code: u16, value: i32| InputEvent::new(EventType::KEY.0, code, value);
+            let held = held.into_iter().flatten();
+            let mut frame: Vec<InputEvent> = held.clone().map(|code| key_event(code, 1)).collect();
+            frame.push(key_event(key, 1));
+            frame.push(key_event(key, 0));
+            frame.extend(held.rev().map(|code| key_event(code, 0)));
             frame
         })
         .collect())
@@ -749,7 +752,6 @@ fn compositor_extent(conn: Connection) -> Result<PointerExtent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{char_keysym, XK_SHIFT_L};
     use xa11y_core::input::Key as XaKey;
 
     fn os(value: &str) -> Option<std::ffi::OsString> {
@@ -911,22 +913,26 @@ mod tests {
         assert!(error.to_string().contains("XA11Y_SCREEN_WIDTH"), "{error}");
     }
 
-    fn default_keymap() -> xkb::Keymap {
-        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        xkb::Keymap::new_from_names(&ctx, "", "", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)
-            .expect("US keymap should compile from xkbcommon defaults")
+    fn layout(names: &str) -> LayoutKeymap {
+        Spec::Layout(names.into())
+            .compile()
+            .expect("xkbcommon ships this layout")
+    }
+
+    fn no_desktop() -> Active {
+        Err("the test has no desktop".to_owned())
+    }
+
+    fn key_events(frame: &[InputEvent]) -> Vec<(u16, i32)> {
+        frame.iter().map(|e| (e.code(), e.value())).collect()
     }
 
     #[test]
     fn typing_frames_reject_an_unmapped_character_with_no_frames() {
-        let reverse = ReverseKeymap::from_xkb(&default_keymap());
-        assert_eq!(
-            typing_frames(&reverse, "aB")
-                .expect("US letters type")
-                .len(),
-            2
-        );
-        let err = typing_frames(&reverse, "ab\u{65e5}c")
+        let us = layout("us");
+        let typed = typing_frames(&us, "aB", no_desktop).expect("US letters type");
+        assert_eq!(typed.len(), 2);
+        let err = typing_frames(&us, "ab\u{65e5}c", no_desktop)
             .expect_err("a CJK character is not in the US layout");
         let msg = err.to_string();
         assert!(
@@ -937,58 +943,74 @@ mod tests {
 
     #[test]
     fn line_breaks_type_key_enter() {
-        let reverse = ReverseKeymap::from_xkb(&default_keymap());
+        let us = layout("us");
         let enter = KeyCode::KEY_ENTER.code();
         for text in ["\n", "\r", "\r\n"] {
-            let frames = typing_frames(&reverse, text).expect("a line break types");
+            let frames = typing_frames(&us, text, no_desktop).expect("a line break types");
             assert_eq!(frames.len(), 1, "{text:?} is one key press");
-            let codes: Vec<u16> = frames[0].iter().map(|e| e.code()).collect();
-            assert_eq!(codes, vec![enter, enter], "{text:?}");
+            assert_eq!(key_events(&frames[0]), [(enter, 1), (enter, 0)], "{text:?}");
         }
     }
 
     #[test]
-    fn reverse_keymap_maps_lowercase_letter() {
-        let reverse = ReverseKeymap::from_xkb(&default_keymap());
-        let (_kc, needs_shift) = reverse.lookup(char_keysym('a')).expect("'a' in US keymap");
-        assert!(!needs_shift, "'a' should be on the unshifted level");
+    fn typing_frames_hold_the_modifiers_of_the_layout_around_the_key() {
+        let shift = KeyCode::KEY_LEFTSHIFT.code();
+        let altgr = KeyCode::KEY_RIGHTALT.code();
+        let zero = KeyCode::KEY_0.code();
+        for (text, held) in [("0", shift), ("@", altgr)] {
+            let frames = typing_frames(&layout("fr"), text, no_desktop).expect("French types it");
+            assert_eq!(
+                key_events(&frames[0]),
+                [(held, 1), (zero, 1), (zero, 0), (held, 0)],
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
-    fn reverse_keymap_maps_uppercase_letter_to_same_keycode_with_shift() {
-        let reverse = ReverseKeymap::from_xkb(&default_keymap());
-        let lower = reverse.lookup(char_keysym('a')).expect("'a'");
-        let upper = reverse.lookup(char_keysym('A')).expect("'A'");
-        assert_eq!(lower.0, upper.0, "'a' and 'A' must share a keycode");
-        assert!(!lower.1);
-        assert!(upper.1, "'A' must require shift");
+    fn typing_frames_refuse_a_character_the_layouts_disagree_on_with_no_frames() {
+        let msg = typing_frames(&layout("us,de"), "az", no_desktop)
+            .expect_err("z is another key on the German layout")
+            .to_string();
+        assert!(
+            msg.contains("keysym z")
+                && msg.contains("the test has no desktop")
+                && msg.contains("nothing was typed"),
+            "{msg}"
+        );
     }
 
     #[test]
-    fn reverse_keymap_resolves_named_keys() {
-        let reverse = ReverseKeymap::from_xkb(&default_keymap());
+    fn typing_frames_take_the_layout_the_desktop_names_and_ask_it_one_time() {
+        let asked = std::cell::Cell::new(0);
+        let german = || {
+            asked.set(asked.get() + 1);
+            Ok("German".to_owned())
+        };
+        let frames = typing_frames(&layout("us,de"), "zyz", german).expect("German types it");
+        let keys: Vec<u16> = frames.iter().map(|frame| frame[0].code()).collect();
+        let (y, z) = (KeyCode::KEY_Y.code(), KeyCode::KEY_Z.code());
+        assert_eq!(keys, [y, z, y]);
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn the_layout_resolves_named_keys_and_shift() {
+        let us = layout("us");
         for key in [
             XaKey::Enter,
             XaKey::Escape,
             XaKey::Tab,
             XaKey::Backspace,
             XaKey::Space,
+            XaKey::Shift,
         ] {
             let sym = key_to_keysym(&key).expect("named keys map to keysyms");
             assert!(
-                reverse.lookup(sym).is_some(),
+                us.stroke(sym, no_desktop).expect("one layout").is_some(),
                 "{key:?} (keysym 0x{sym:04x}) missing from US keymap"
             );
         }
-    }
-
-    #[test]
-    fn reverse_keymap_resolves_shift_l() {
-        let reverse = ReverseKeymap::from_xkb(&default_keymap());
-        assert!(
-            reverse.lookup(XK_SHIFT_L).is_some(),
-            "Shift_L must be in any keymap"
-        );
     }
 
     #[test]

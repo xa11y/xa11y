@@ -43,6 +43,11 @@ mod input;
 mod wayland_input;
 
 #[cfg(target_os = "linux")]
+mod wayland_keymap;
+#[cfg(target_os = "linux")]
+mod wayland_layout;
+
+#[cfg(target_os = "linux")]
 mod scale;
 
 #[cfg(target_os = "linux")]

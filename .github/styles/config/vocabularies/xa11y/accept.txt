@@ -45,6 +45,7 @@ evdev
 flyouts?
 frontmost
 fullscreen
+keymaps?
 libei
 libevdev
 taskbars?
@@ -58,6 +59,7 @@ widget
 winit
 wlroots
 wlr
+xkb
 
 # ── Tooling and ecosystem names ─────────────────────────────────────
 Appium
