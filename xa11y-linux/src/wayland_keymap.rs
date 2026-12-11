@@ -228,7 +228,7 @@ fn layout_strokes(keymap: &xkb::Keymap, layout: xkb::LayoutIndex) -> HashMap<u32
                 held: [held.first().copied(), held.get(1).copied()],
             };
             let typed = char::from_u32(xkb::keysym_to_utf32(xkb::Keysym::new(sym)))
-                .filter(|c| *c != '\0')
+                .filter(|c| !c.is_control())
                 .map(char_keysym);
             for keysym in [Some(sym).filter(|sym| *sym != 0), typed]
                 .into_iter()
