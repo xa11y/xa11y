@@ -304,7 +304,7 @@ Modifier keys (`Shift`, `Ctrl`, `Alt`, `Meta`) are ordinary keys, so pass them a
 
 On Windows, letters and digits are positional virtual keys (`VK_A`, `VK_1`), as keyboard shortcuts expect. Any other character key is looked up on the keyboard layout of the foreground window. If the layout needs a modifier to type the character (Shift for `/` on a German layout), the call returns `Unsupported`. xa11y does not add the modifier for you.
 
-On Linux with uinput (Wayland), keys and text go through the keyboard layout that the compositor reports, or the `XA11Y_XKB_LAYOUT` override. When the keymap holds more than one layout, xa11y asks the desktop which one is active: Sway through its IPC socket, GNOME when it has a single input source. See [platform details](/reference/platform-details/) for the cases with no answer.
+On Linux with uinput (Wayland), keys and text go through the keyboard layout that the compositor reports, or the `XA11Y_XKB_LAYOUT` override. For a keymap with more than one layout, xa11y asks Sway through its IPC socket, or GNOME when it has a single input source, which layout is active. See [platform details](/reference/platform-details/) for the cases with no answer.
 
 <Tabs syncKey="lang">
   <TabItem label="Rust">
