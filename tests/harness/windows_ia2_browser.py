@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 MARKERS = ("xa11y IA2 document A", "xa11y IA2 document B")
+BROWSER_STARTUP_TIMEOUT = 60
 BROWSER_FLAGS = (
     "--force-renderer-accessibility=complete",
     # Keep this owned fixture's document published when its window is occluded.
@@ -354,15 +355,22 @@ def run_fixture(
             *urls,
         ]
         job = backend()
+        started = time.monotonic()
         job.start(command)
-        deadline = time.monotonic() + 20
+        deadline = started + BROWSER_STARTUP_TIMEOUT
         while (window := job.window(MARKERS)) is None:
             if time.monotonic() >= deadline:
                 raise TimeoutError(
-                    "No visible owned IA2 browser fixture window within 20s"
+                    "No visible owned IA2 browser fixture window within "
+                    f"{BROWSER_STARTUP_TIMEOUT}s"
                 )
             time.sleep(0.1)
         hwnd, pid = window
+        print(
+            f"IA2 fixture window ready after {time.monotonic() - started:.2f}s",
+            file=sys.stderr,
+            flush=True,
+        )
         reports = []
         for active, inactive in (MARKERS, MARKERS[::-1]):
             result = _run_phase(
