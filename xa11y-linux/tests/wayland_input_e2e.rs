@@ -136,6 +136,8 @@ where
         std::env::set_var("XA11Y_SCREEN_WIDTH", "1920");
         std::env::set_var("XA11Y_SCREEN_HEIGHT", "1080");
     }
+    // Nor is there a keymap to read, so the layout is the override too.
+    unsafe { std::env::set_var("XA11Y_XKB_LAYOUT", "fr") };
 
     let sim =
         LinuxInputProvider::new().expect("uinput backend should construct in the e2e container");
@@ -338,6 +340,22 @@ fn type_text_holds_shift_for_uppercase() {
             shift_events,
             vec![1, 0],
             "shift held once around the uppercase 'H', got {shift_events:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore]
+fn type_text_sends_the_keys_of_the_layout() {
+    drive(|sim, dev| {
+        sim.type_text("a@").expect("type_text");
+        let events = collect_events(dev, &[EventType::KEY], 6, Duration::from_secs(1));
+        let sent: Vec<(u16, i32)> = events.iter().map(|e| (e.code(), e.value())).collect();
+        // French: `a` is the key a US keyboard labels Q, and `@` is AltGr+0.
+        let (q, altgr, zero) = (KeyCode::KEY_Q.0, KeyCode::KEY_RIGHTALT.0, KeyCode::KEY_0.0);
+        assert_eq!(
+            sent,
+            [(q, 1), (q, 0), (altgr, 1), (zero, 1), (zero, 0), (altgr, 0)]
         );
     });
 }
