@@ -291,3 +291,99 @@ fn focused_app_skips_an_app_that_exits_while_its_windows_are_read() {
 
     assert_eq!(app.name.as_deref(), Some("Focused"));
 }
+
+struct EventRegistry;
+
+#[zbus::interface(name = "org.a11y.atspi.Registry")]
+impl EventRegistry {
+    fn register_event(&self, _event: &str) {}
+    fn deregister_event(&self, _event: &str) {}
+}
+
+struct BurstTarget {
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+const BURST: usize = 80;
+
+async fn emit_focus(conn: &zbus::Connection) {
+    let props = HashMap::<String, zbus::zvariant::OwnedValue>::new();
+    conn.emit_signal(
+        None::<&str>,
+        "/button",
+        "org.a11y.atspi.Event.Focus",
+        "Focus",
+        &("", 0i32, 0i32, zbus::zvariant::Value::from(0i32), props),
+    )
+    .await
+    .expect("focus signal");
+}
+
+#[zbus::interface(name = "org.a11y.atspi.Accessible")]
+impl BurstTarget {
+    async fn get_role(&self, #[zbus(connection)] conn: &zbus::Connection) -> u32 {
+        // Put more than zbus's 64 queued signals ahead of the first
+        // snapshot reply, independent of how quickly the worker runs.
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            for _ in 0..BURST {
+                emit_focus(conn).await;
+            }
+        }
+        43 // ATSPI_ROLE_PUSH_BUTTON
+    }
+
+    #[zbus(property)]
+    fn name(&self) -> &str {
+        "Submit"
+    }
+}
+
+#[test]
+fn event_burst_during_snapshot_survives_resubscription() {
+    use std::time::{Duration, Instant};
+    let bus = TestBus::start("event-burst");
+    let app = bus.connect();
+    let registry = serve_registry(&bus, vec![unique_name(&app)]);
+    registry
+        .object_server()
+        .at("/org/a11y/atspi/registry", EventRegistry)
+        .unwrap();
+    app.object_server()
+        .at(ROOT, Registry { apps: vec![] })
+        .unwrap();
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    app.object_server()
+        .at(
+            "/button",
+            BurstTarget {
+                armed: armed.clone(),
+            },
+        )
+        .unwrap();
+    let provider = bus.provider();
+    for _ in 0..2 {
+        let sub =
+            crate::events::subscribe_with(&provider, std::process::id(), "App".into(), || {
+                Ok(bus.connect())
+            })
+            .unwrap();
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        futures_lite::future::block_on(emit_focus(app.inner()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for _ in 0..=BURST {
+            let event = sub
+                .recv(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            assert_eq!(event.kind, xa11y_core::EventKind::FocusChanged);
+            assert_eq!(event.target.unwrap().name.as_deref(), Some("Submit"));
+        }
+        let (done, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(sub);
+            done.send(()).unwrap();
+        });
+        closed
+            .recv_timeout(Duration::from_secs(5))
+            .expect("unsubscribe");
+    }
+}

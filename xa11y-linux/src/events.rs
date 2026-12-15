@@ -68,6 +68,15 @@ pub(crate) fn subscribe_for_pid(
     pid: u32,
     app_name: String,
 ) -> Result<Subscription> {
+    subscribe_with(provider, pid, app_name, LinuxProvider::connect_a11y_bus)
+}
+
+pub(crate) fn subscribe_with(
+    provider: &LinuxProvider,
+    pid: u32,
+    app_name: String,
+    connect: impl Fn() -> Result<Connection>,
+) -> Result<Subscription> {
     let sender_buses: Vec<String> = provider
         .find_apps_by_pid(pid)?
         .into_iter()
@@ -83,7 +92,11 @@ pub(crate) fn subscribe_for_pid(
     // Dedicated Connection per subscription. Dropping it (after we've
     // removed every match rule) cleanly tears the subscription down and
     // forbids any stale signal from arriving at the previous owner.
-    let conn = LinuxProvider::connect_a11y_bus()?;
+    let conn = connect()?;
+    // A clone shares the iterator's socket. If a burst fills its queue while
+    // dispatch waits for a snapshot reply, zbus stops reading that socket
+    // and only the waiting worker can drain it. Give reads their own socket.
+    let reads = connect()?;
 
     // Match-rule management goes through the DBusProxy — the blocking
     // Connection itself doesn't expose AddMatch/RemoveMatch.
@@ -120,7 +133,7 @@ pub(crate) fn subscribe_for_pid(
         // form the registry declares for `DeregisterEvent`, and the registry
         // also drops them when the connection closes.
         let registered = register_events(&conn, &sender_buses)?;
-        match build_event_context(provider, &conn, &sender_buses, pid, app_name) {
+        match build_event_context(provider, &reads, &sender_buses, pid, app_name) {
             Ok(ctx) => Ok((registered, ctx)),
             Err(e) => {
                 deregister_events(&conn, &registered);
@@ -363,9 +376,7 @@ struct EventContext {
     app_pid: u32,
     tx: xa11y_core::EventSender,
     /// Used for D-Bus property/method calls to build target snapshots.
-    /// Cloned from the subscription's owning Connection, so it stays alive
-    /// until every `Arc<EventContext>` (including the one held by the
-    /// spawned thread) is dropped.
+    /// Independent of the connection drained by the signal iterator.
     conn: Connection,
     /// Each tracked top-level window (keyed `bus` + `path`): whether it is
     /// currently listed in `App::windows()`, so `WindowOpened` /
