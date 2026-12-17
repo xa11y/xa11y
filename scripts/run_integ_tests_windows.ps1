@@ -43,18 +43,22 @@ try {
     $trayFixture = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-File", ".\test-apps\windows-tray\app.ps1" -PassThru -WindowStyle Hidden
 
     Write-Host "Launching native rich fixture..."
+    $richStartup = [System.Diagnostics.Stopwatch]::StartNew()
     $richFixture = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-STA", "-File", ".\test-apps\rich\windows.ps1" -PassThru -WindowStyle Hidden
     $env:XA11Y_WINDOWS_RICH_PID = "$($richFixture.Id)"
     # Wait for WPF initialization before the AccessKit app takes foreground.
     # Hidden hides the console, not the fixture's native window.
-    $readyDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    $richTimeoutSeconds = 60
     do {
         $richFixture.Refresh()
         if ($richFixture.HasExited) { throw "Rich fixture exited before its window was ready" }
         if ($richFixture.MainWindowHandle -ne [IntPtr]::Zero) { break }
-        if ([DateTime]::UtcNow -ge $readyDeadline) { throw "Timed out waiting for rich fixture window" }
+        if ($richStartup.Elapsed.TotalSeconds -ge $richTimeoutSeconds) {
+            throw "Timed out waiting for rich fixture window after ${richTimeoutSeconds}s (PID $($richFixture.Id))"
+        }
         Start-Sleep -Milliseconds 100
     } while ($true)
+    Write-Host ("Rich fixture window ready after {0:F2}s" -f $richStartup.Elapsed.TotalSeconds)
     Write-Host "Launching xa11y-test-app..."
     $testApp = Start-Process -FilePath (Join-Path $targetBinDir "xa11y-test-app.exe") -ArgumentList "--headless" -PassThru -WindowStyle Hidden
 
