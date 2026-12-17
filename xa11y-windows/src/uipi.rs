@@ -120,6 +120,16 @@ pub fn check_target(hwnd: HWND, input: &str) -> Result<()> {
     Ok(())
 }
 
+/// Diagnose a failed UIA call only when we can establish an integrity gap.
+/// If either token is unreadable, keep the original UIA failure.
+pub(crate) fn higher_integrity_target(pid: u32) -> Option<(u32, u32)> {
+    let sender = sender().ok()?;
+    let target = ProcessToken::of_pid(pid)
+        .and_then(|t| t.integrity_level())
+        .ok()?;
+    blocked_by_uipi(sender.level, sender.ui_access, target).then_some((sender.level, target))
+}
+
 /// UIPI drops input sent to a higher integrity level, unless the sender
 /// holds `uiAccess`.
 pub(crate) fn blocked_by_uipi(sender: u32, ui_access: bool, target: u32) -> bool {

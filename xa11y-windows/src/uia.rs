@@ -1605,9 +1605,14 @@ impl WindowsProvider {
         let context =
             |message: String| format!("GetRuntimeId for element handle {handle}: {message}");
         let sa: *mut SAFEARRAY =
-            uia_call(|| unsafe { element.GetRuntimeId() }).map_err(|e| match e {
-                Error::Platform { code, message, .. } => Error::platform(code, context(message)),
-                other => other,
+            retry_transient(|| unsafe { element.GetRuntimeId() }).map_err(|err| {
+                runtime_id_error(err.code(), context(err.to_string()), || {
+                    // The PID is diagnostic only. Preserve the original failure if
+                    // the element has disappeared or cannot report its process.
+                    let pid = u32::try_from(unsafe { element.CurrentProcessId() }.ok()?).ok()?;
+                    let (caller, target) = crate::uipi::higher_integrity_target(pid)?;
+                    Some((pid, caller, target))
+                })
             })?;
         if sa.is_null() {
             // UIA documents a null array for an element without a RuntimeId.
@@ -1938,6 +1943,36 @@ fn retry_transient<T>(f: impl Fn() -> windows::core::Result<T>) -> windows::core
 /// Any other error is returned immediately.
 fn uia_call<T>(f: impl Fn() -> windows::core::Result<T>) -> Result<T> {
     retry_transient(f).map_err(|e| Error::platform(e.code().0 as i64, e.to_string()))
+}
+
+/// GetRuntimeId can report a process token failure as generic E_FAIL (#758).
+/// Never classify it from localized message text or elevation alone.
+fn runtime_id_error(
+    code: windows::core::HRESULT,
+    message: String,
+    higher_target: impl FnOnce() -> Option<(u32, u32, u32)>,
+) -> Error {
+    use crate::uipi::integrity_name;
+    use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
+
+    if code == E_ACCESSDENIED {
+        return Error::PermissionDenied {
+            instructions: format!("{message}. Check access to the target process."),
+        };
+    }
+    if code == E_FAIL {
+        if let Some((pid, caller, target)) = higher_target() {
+            return Error::PermissionDenied {
+                instructions: format!(
+                    "{message}. Target pid {pid} runs at {} integrity and this process at {} integrity. \
+                     Run both at the same integrity level or skip this target.",
+                    integrity_name(target),
+                    integrity_name(caller),
+                ),
+            };
+        }
+    }
+    Error::platform(i64::from(code.0), message)
 }
 
 /// HRESULTs that mean the element, or the process serving it, is gone:
@@ -9896,6 +9931,41 @@ impl WindowsProvider {
 #[cfg(test)]
 #[allow(non_upper_case_globals)]
 mod tests {
+    #[test]
+    fn runtime_id_token_failure_on_elevated_target_reports_both_levels() {
+        let err = runtime_id_error(
+            windows::Win32::Foundation::E_FAIL,
+            "GetRuntimeId for element handle 702: 0x80004005".into(),
+            || Some((42, 0x2000, 0x3000)),
+        );
+        let Error::PermissionDenied { instructions } = err else {
+            panic!("expected a permission error");
+        };
+        for detail in ["handle 702", "0x80004005", "pid 42", "medium", "high"] {
+            assert!(instructions.contains(detail), "{instructions}");
+        }
+    }
+
+    #[test]
+    fn runtime_id_preserves_unconfirmed_failures_and_only_probes_on_e_fail() {
+        use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG};
+        let no_probe = || panic!("unexpected process lookup");
+        assert!(matches!(
+            runtime_id_error(E_ACCESSDENIED, "denied".into(), no_probe),
+            Error::PermissionDenied { .. }
+        ));
+        for (hr, err) in [
+            (E_FAIL, runtime_id_error(E_FAIL, "original".into(), || None)),
+            (
+                E_INVALIDARG,
+                runtime_id_error(E_INVALIDARG, "original".into(), no_probe),
+            ),
+        ] {
+            assert!(matches!(err, Error::Platform { code, message, .. }
+                if code == i64::from(hr.0) && message == "original"));
+        }
+    }
+
     #[test]
     fn only_registered_frame_runtime_ids_match_host_process_events() {
         let mut frames =
