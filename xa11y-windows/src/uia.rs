@@ -2290,6 +2290,17 @@ fn uia_timeout_message(err: &Error) -> Option<&str> {
     }
 }
 
+/// A desktop provider can time out mid-walk as shell popups change. Restart
+/// this read-only scan once from the root, discarding the partial list. The
+/// previous sibling may already be gone. Keep timeouts out of the general
+/// COM retry policy because actions may already have taken effect.
+fn retry_shell_scan<T>(mut scan: impl FnMut() -> Result<T>) -> Result<T> {
+    match scan() {
+        Err(e) if uia_timeout_message(&e).is_some() => scan(),
+        result => result,
+    }
+}
+
 /// Which of the two UIA limits a `UIA_E_TIMEOUT` after `elapsed` fits.
 ///
 /// The HRESULT is the same for both, so this is read off the wait itself. A
@@ -5289,7 +5300,7 @@ impl Provider for WindowsProvider {
         uia_gate("list_shell_surfaces")?;
         let dpi = &crate::dpi::DpiScope::enter()?;
         let root = uia_call(|| unsafe { self.automation.GetRootElement() })?;
-        let found = self.raw_children_with_cache(dpi, &root)?;
+        let found = retry_shell_scan(|| self.raw_children_with_cache(dpi, &root))?;
 
         // (rank, kind, data) — rank groups the output; the stable sort below
         // keeps enumeration order within a group.
@@ -10337,6 +10348,22 @@ mod tests {
         // Bounded: ten listed plus a remainder line.
         assert_eq!(d.candidates.len(), DIAG_HUNG_WINDOW_LIMIT + 1);
         assert!(d.candidates.last().is_some_and(|c| c.contains("+2 more")));
+    }
+
+    #[test]
+    fn shell_scan_retries_only_a_uia_timeout_and_only_once() {
+        let timeout = || Error::platform(i64::from(UIA_E_TIMEOUT as i32), "next sibling");
+        let mut attempts = [Err(timeout()), Ok(42)].into_iter();
+        assert_eq!(retry_shell_scan(|| attempts.next().unwrap()).unwrap(), 42);
+
+        let mut attempts = [Err(timeout()), Err(timeout()), Ok(())].into_iter();
+        let err = retry_shell_scan(|| attempts.next().unwrap()).unwrap_err();
+        assert_eq!(uia_timeout_message(&err), Some("next sibling"));
+        assert_eq!(attempts.len(), 1);
+
+        let mut attempts = [Err(Error::platform(-1, "other")), Ok(())].into_iter();
+        let err = retry_shell_scan(|| attempts.next().unwrap()).unwrap_err();
+        assert!(matches!(err, Error::Platform { code: -1, .. }));
     }
 
     #[test]
