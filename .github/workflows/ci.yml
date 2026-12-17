@@ -169,12 +169,16 @@ jobs:
   # ── macOS: unit tests ──────────────────────────────────────────────
   macos:
     name: macOS
-    runs-on: macos-latest
+    # macos-latest repeatedly failed to acquire a runner for this job
+    # (run 49957432885). Keep ARM64 and leave live desktop tests on latest.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
 
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
+        with:
+          cache-namespace: macos15-arm64
 
       - uses: actions/setup-python@v7
         with:
