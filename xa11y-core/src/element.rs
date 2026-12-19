@@ -488,9 +488,12 @@ impl Element {
     /// Capture the subtree rooted at this element as a recursive snapshot.
     ///
     /// `max_depth` limits traversal depth: `0` = only this node (no children),
-    /// `1` = node + direct children, and so on. `None` traverses the full subtree.
+    /// `1` = node + direct children, and so on. `None` requests the full subtree.
+    /// Edges back to an ancestor are omitted when identities are available.
+    /// A result deeper than 128 (root at 0) returns an error. Use `capture`
+    /// for a flat snapshot of deeper trees.
     pub fn tree(&self, max_depth: Option<usize>) -> crate::error::Result<TreeNode> {
-        build_tree_node(self, max_depth, 0)
+        build_tree_node(self, max_depth, || self.children())
     }
 
     /// Render the subtree rooted at this element as an indented string.
@@ -967,34 +970,86 @@ fn supported_relation_kinds(
         .collect())
 }
 
-fn build_tree_node(
+// The walk uses heap frames, but TreeNode still nests recursively for
+// rendering, binding conversion, serialization and drop. Bound the actual
+// result even when the provider cannot supply stable identities.
+const TREE_DEPTH_LIMIT: usize = 128;
+
+struct TreeFrame {
+    identity: Option<crate::NodeIdentity>,
+    node: TreeNode,
+    remaining: std::vec::IntoIter<Element>,
+}
+
+pub(crate) fn build_tree_node(
     element: &Element,
     max_depth: Option<usize>,
-    depth: usize,
+    root_children: impl FnOnce() -> crate::error::Result<Vec<Element>>,
 ) -> crate::error::Result<TreeNode> {
-    let children = if max_depth.is_none_or(|d| depth < d) {
-        let mut nodes = Vec::new();
-        for child in element.children()? {
-            match build_tree_node(&child, max_depth, depth + 1) {
-                Ok(node) => nodes.push(node),
-                // The child went away between being listed and being read,
-                // so it is not in the tree. An eviction is the walk's own
-                // doing, not the node's absence, and stays an error.
-                Err(Error::ElementStale { reason, .. })
-                    if reason != crate::error::StaleReason::Evicted => {}
-                Err(e) => return Err(e),
+    let mut path: Vec<TreeFrame> = Vec::new();
+    let mut next = element.clone();
+    let mut root_children = Some(root_children);
+    loop {
+        let depth = path.len();
+        let mut enter = || -> crate::error::Result<Option<TreeFrame>> {
+            // A root-only snapshot needs no provider reads.
+            let identity = if max_depth == Some(0) {
+                None
+            } else {
+                match next.identity() {
+                    Ok(id) => Some(id),
+                    Err(Error::Unsupported { .. }) => None,
+                    Err(e) => return Err(e),
+                }
+            };
+            if identity.is_some() && path.iter().any(|frame| frame.identity == identity) {
+                return Ok(None);
+            }
+            if depth > TREE_DEPTH_LIMIT {
+                return Err(Error::platform(0, format!(
+                    "tree exceeds safe depth {TREE_DEPTH_LIMIT} at role {}. Use max_depth or capture()",
+                    next.data.role.to_snake_case()
+                )));
+            }
+            let children = if max_depth == Some(depth) {
+                Vec::new()
+            } else if let Some(read) = root_children.take() {
+                read()?
+            } else {
+                next.children()?
+            };
+            Ok(Some(TreeFrame {
+                identity,
+                node: TreeNode {
+                    role: next.data.role.to_snake_case().to_string(),
+                    name: next.data.name.clone(),
+                    value: next.data.value.clone(),
+                    children: Vec::new(),
+                },
+                remaining: children.into_iter(),
+            }))
+        };
+        match enter() {
+            Ok(Some(frame)) => path.push(frame),
+            Ok(None) => {}
+            // A vanished child is absent. Eviction is the walk's own error.
+            Err(Error::ElementStale { reason, .. })
+                if depth != 0 && reason != crate::error::StaleReason::Evicted => {}
+            Err(e) => return Err(e),
+        }
+        loop {
+            let frame = path.last_mut().expect("the root was entered");
+            if let Some(child) = frame.remaining.next() {
+                next = child;
+                break;
+            }
+            let node = path.pop().expect("the completed frame").node;
+            match path.last_mut() {
+                Some(parent) => parent.node.children.push(node),
+                None => return Ok(node),
             }
         }
-        nodes
-    } else {
-        vec![]
-    };
-    Ok(TreeNode {
-        role: element.data.role.to_snake_case().to_string(),
-        name: element.data.name.clone(),
-        value: element.data.value.clone(),
-        children,
-    })
+    }
 }
 
 pub(crate) fn write_tree_node(node: &TreeNode, depth: usize, out: &mut String) {
@@ -1464,6 +1519,26 @@ mod tests {
     use super::*;
     use crate::mock::{build_provider, MockProvider};
     use crate::selector::Selector;
+
+    #[test]
+    fn legacy_tree_bounds_the_result_even_without_identities() {
+        let provider = crate::mock::build_web_area_provider(&[false; TREE_DEPTH_LIMIT + 2]);
+        let root = find_element(&provider, r#"web_area[name="Page 0"]"#);
+        for i in 0..=TREE_DEPTH_LIMIT {
+            let name = format!("Page {i}");
+            provider.link_child(&name, &format!("Page {}", i + 1));
+            provider.fail_identity(
+                &name,
+                Error::Unsupported {
+                    feature: "identity".into(),
+                },
+            );
+        }
+        let dump = root.dump(Some(TREE_DEPTH_LIMIT)).expect("depth boundary");
+        assert_eq!(dump.lines().count(), TREE_DEPTH_LIMIT + 1);
+        let err = root.tree(None).expect_err("one level beyond the limit");
+        assert!(err.to_string().contains("safe depth"), "{err}");
+    }
 
     /// Resolve `selector` against the mock tree and return the first match
     /// wrapped in an `Element`. Panics on no match — these are unit tests, not
