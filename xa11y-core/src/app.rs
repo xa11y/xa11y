@@ -668,21 +668,7 @@ impl App {
     /// Includes children from every native registration of the process. See
     /// [`Element::tree`] for `max_depth` semantics.
     pub fn tree(&self, max_depth: Option<usize>) -> Result<TreeNode> {
-        let mut tree = self.as_element().tree(Some(0))?;
-        if max_depth != Some(0) {
-            let child_depth = max_depth.map(|depth| depth - 1);
-            for child in self.children()? {
-                match child.tree(child_depth) {
-                    Ok(node) => tree.children.push(node),
-                    // Gone since it was listed: not in the tree (as
-                    // `Element::tree` prunes it).
-                    Err(Error::ElementStale { reason, .. })
-                        if reason != crate::error::StaleReason::Evicted => {}
-                    Err(e) => return Err(e),
-                }
-            }
-        }
-        Ok(tree)
+        crate::element::build_tree_node(&self.as_element(), max_depth, || self.children())
     }
 
     /// Read the application's accessibility tree into a bounded, flat
@@ -1803,6 +1789,22 @@ mod tests {
             calls_after_by_pid,
             "windows_with must not re-enumerate list_apps on a one-entry-per-pid provider"
         );
+    }
+
+    #[test]
+    fn legacy_tree_prunes_only_ancestor_edges() {
+        let provider = build_provider();
+        provider.link_child("Content", "Back");
+        provider.link_child("Back", "Back");
+        let app = App::by_name_with(provider, "TestApp", Duration::ZERO).expect("app");
+        let dump = app.dump(None).expect("shared child on both paths");
+        assert_eq!(dump.matches("\"Back\"").count(), 2, "{dump}");
+        let root = app.as_element();
+        assert_eq!(root.dump(Some(usize::MAX)).expect("large limit"), dump);
+        let shallow = root.tree(Some(1)).expect("direct children");
+        assert!(!shallow.children.is_empty());
+        assert!(shallow.children.iter().all(|n| n.children.is_empty()));
+        assert!(root.tree(Some(0)).expect("root").children.is_empty());
     }
 
     #[test]
