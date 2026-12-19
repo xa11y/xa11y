@@ -327,6 +327,23 @@ Both of the following are confirmed against live trees:
   own subtree. When the owner is unpredictable, search from the system root
   (module-level `xa11y.locator(...)`) and wait for the popup's body text.
 
+### Linux: which PID does App.by_pid match?
+
+On Linux, `App.by_pid` (JS `App.byPid`, Rust `App::by_pid`) matches the
+PID of the process that owns the AT-SPI D-Bus connection. If the bus
+cannot supply a PID, xa11y accepts a positive `Application.Id` only if
+that process exists. This check has limits because some toolkits use a
+registry index for that field.
+
+A Flatpak proxy can own the connection while the Wayland compositor
+reports the window owner's PID. In that case, lookup by the compositor
+PID can time out. PID lookup never guesses from a window title.
+
+Use `App.list()` to see which PIDs the accessibility bus reports. Inspect
+each candidate's `windows()` and look for a control that identifies your
+target. If two windows share a title and you cannot establish which one
+belongs to the target, stop before acting.
+
 ### Linux: more than one app node per PID
 
 Linux can surface **more than one application node for one host PID**: the

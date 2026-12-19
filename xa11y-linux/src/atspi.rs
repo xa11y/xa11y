@@ -2344,26 +2344,10 @@ impl LinuxProvider {
             if child.path == "/org/a11y/atspi/null" {
                 continue;
             }
-            // Prefer D-Bus connection PID — it's authoritative for the
-            // process owning the bus connection. Application.Id is *not* a
-            // process pid: AT-SPI assigns it as a registry-local index
-            // (1, 2, 3, …) for some bridges (notably GTK4), so matching
-            // against Application.Id alone misses real processes.
-            if let Some(app_pid) = self.get_dbus_pid(&child.bus_name) {
-                if app_pid == pid {
-                    matches.push(child.clone());
-                    continue;
-                }
-            }
-            // Fall back to Application.Id for adapters that do set it to pid.
-            if let Ok(proxy) =
-                self.make_proxy(&child.bus_name, &child.path, "org.a11y.atspi.Application")
-            {
-                if let Ok(app_pid) = proxy.get_property::<i32>("Id") {
-                    if app_pid as u32 == pid {
-                        matches.push(child.clone());
-                    }
-                }
+            // Use the same identity as app_by_pid. Application.Id can be
+            // a registry index and must never override a known connection PID.
+            if self.get_app_pid(child) == Some(pid) {
+                matches.push(child.clone());
             }
         }
 
@@ -2756,10 +2740,10 @@ impl LinuxProvider {
     /// reading it first produces apps whose `pid` property doesn't match the
     /// process the user launched.
     fn get_app_pid(&self, aref: &AccessibleRef) -> Option<u32> {
-        if let Some(pid) = self.get_dbus_pid(&aref.bus_name) {
-            return Some(pid);
-        }
+        resolved_app_pid(self.get_dbus_pid(&aref.bus_name), || self.adapter_pid(aref))
+    }
 
+    fn adapter_pid(&self, aref: &AccessibleRef) -> Option<u32> {
         // Fall back to Application.Id for adapters that set it to pid.
         // Require that a process with that id actually exists — a registry
         // index from a misbehaving bridge usually names a long-dead or absurd
@@ -5539,6 +5523,12 @@ fn carry_deadline<T, R>(f: impl Fn(T) -> R + Sync + Send) -> impl Fn(T) -> R + S
     move |item| xa11y_core::Deadline::scope_opt(deadline.clone(), || f(item))
 }
 
+/// A Flatpak proxy can own the AT-SPI connection. Its PID takes
+/// precedence even when the adapter reports another live process.
+fn resolved_app_pid(connection: Option<u32>, adapter: impl FnOnce() -> Option<u32>) -> Option<u32> {
+    connection.or_else(adapter)
+}
+
 /// The reads [`identify_foreground`] makes, so its rule can be tested
 /// without a bus or a window manager.
 trait ForegroundReads {
@@ -6060,6 +6050,31 @@ mod tests {
     fn foreground(registry: &FakeRegistry, active: ActiveWindow) -> Result<ElementData> {
         let apps: Vec<usize> = (0..registry.0.len()).collect();
         identify_foreground(registry, &apps, active)
+    }
+
+    #[test]
+    fn proxy_pid_takes_precedence_over_a_colliding_adapter_id() {
+        let compositor = 4242;
+        let proxy = resolved_app_pid(Some(10), || Some(compositor));
+        assert_eq!(proxy, Some(10));
+        assert_eq!(resolved_app_pid(None, || Some(30)), Some(30));
+        assert_eq!(resolved_app_pid(None, || None), None);
+
+        let registry = FakeRegistry(vec![
+            FakeApp {
+                name: "proxied",
+                pid: proxy,
+                active: vec!["Untitled"],
+            },
+            FakeApp {
+                name: "other",
+                pid: Some(30),
+                active: vec!["Untitled"],
+            },
+        ]);
+        let error = foreground(&registry, active_x11(Some(compositor), Some("Untitled")))
+            .expect_err("neither same-title window proves ownership");
+        assert!(observed(&error).contains("ambiguous"));
     }
 
     fn active_x11(pid: Option<u32>, title: Option<&str>) -> ActiveWindow {
