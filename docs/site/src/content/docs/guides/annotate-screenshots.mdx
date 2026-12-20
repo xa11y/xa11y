@@ -135,6 +135,47 @@ An element that matches a selector while falling outside the crop is reported
 under `omitted` instead. Boxes are never clamped to the edge, because a clamped
 box claims pixels that belong to something else.
 
+### Convert an X11 rectangle for JavaScript
+
+When upgrading from 0.15.4 to 0.16.1, check any code that passes fractional
+values to `screenshot({ region })`. The older binding truncated them. They now
+raise `InvalidActionDataError`. Pointer targets still round down, but applying
+that rule to a crop can include pixels outside its left or top edge.
+
+Use the desktop geometry scale for the display. A fractional font setting
+alone does not mean X11 desktop coordinates are scaled. This example assumes
+two physical pixels per logical unit on both axes and a shared origin.
+To keep the capture inside the source rectangle, round the left and top
+edges up and the exclusive right and bottom edges down. Derive the size
+from those edges.
+
+```js
+function insideAt2x({ x, y, width, height }) {
+  if (![x, y, width, height, x + width, y + height].every(Number.isSafeInteger)) {
+    throw new RangeError('Expected safe integer pixel geometry');
+  }
+  const left = Math.ceil(x / 2);
+  const top = Math.ceil(y / 2);
+  const right = Math.floor((x + width) / 2);
+  const bottom = Math.floor((y + height) / 2);
+  const w = right - left;
+  const h = bottom - top;
+  if ([left, top].some(n => n < -2147483648 || n > 2147483647) ||
+      [w, h].some(n => n <= 0 || n > 4294967295)) {
+    throw new RangeError('Empty or out-of-range screenshot region');
+  }
+  return { x: left, y: top, width: w, height: h };
+}
+
+const region = insideAt2x({ x: -101, y: 5, width: 203, height: 101 });
+// { x: -50, y: 3, width: 101, height: 50 }
+const shot = await screenshot({ region });
+```
+
+If you draw your own masks, use this same `region` as the crop origin and
+extent when mapping to image pixels. For built-in annotations, pass
+`annotate` alongside `region` so the capture maps the boxes for you.
+
 ## Read the legend
 
 A tag is a letter for the group and a 1-based number within it, so `B7` is the
