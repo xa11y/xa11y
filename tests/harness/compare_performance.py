@@ -20,7 +20,10 @@ from tests.harness import launch
 
 
 def run_variant(label: str, python: str, output: Path, app: str = "qt") -> dict:
-    proc, name, pid = launch._launch_app(app)
+    if app == "electron":
+        proc, name, pid = launch._launch_app(app, large_tree=True)
+    else:
+        proc, name, pid = launch._launch_app(app)
     try:
         assert pid is not None, f"{app} fixture must report a PID"
         env = os.environ.copy()
@@ -42,11 +45,11 @@ def run_variant(label: str, python: str, output: Path, app: str = "qt") -> dict:
                 )
         # Keep the standard suite sequence, including the final mutating
         # window suite. Run targeted measurements first on pristine widgets.
-        suites = (
-            ["performance", "python", "python-window"]
-            if app == "qt"
-            else ["python", "python-window"]
-        )
+        suites = {
+            "qt": ["performance", "python", "python-window"],
+            "wpf": ["python", "python-window"],
+            "electron": ["performance"],
+        }[app]
         for suite in suites:
             report = output / f"{label}-{suite}.xml"
             if suite == "performance":
@@ -59,6 +62,8 @@ def run_variant(label: str, python: str, output: Path, app: str = "qt") -> dict:
                     "-rxXs",
                     f"--junitxml={report}",
                 ]
+                if app == "electron":
+                    command.extend(["-k", "large_tree"])
                 env["XA11Y_PERF_JSONL"] = str(operations)
             else:
                 command = launch._suite_command(suite, report)
@@ -122,7 +127,7 @@ def main() -> int:
     parser.add_argument("--baseline-ref", required=True)
     parser.add_argument("--head-ref", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--app", choices=["qt", "wpf"], default="qt")
+    parser.add_argument("--app", choices=["qt", "wpf", "electron"], default="qt")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Large library</title>
+<style>
+  body { font: 10px sans-serif }
+  main { display: grid; grid-template-columns: repeat(25, 1fr) }
+  button, a { display: block; font: inherit; padding: 0; border: none }
+  td { width: 60px; height: 6px }
+</style>
+<button>OK</button>
+<main></main>
+<table aria-label="Queue"></table>
+<script>
+  // Approximate the role mix in #768. Explicit groups survive Chromium's
+  // layout pruning. Include one deep branch and offscreen table rows.
+  const main = document.querySelector('main');
+  for (let i = 0; i < 595; i++) {
+    let parent = main;
+    for (let level = 0; level < (i === 0 ? 24 : 3); level++) {
+      const group = document.createElement('div');
+      group.role = 'group';
+      if (level === 0) group.ariaLabel = 'Album ' + i;
+      parent.append(group);
+      parent = group;
+    }
+    const button = document.createElement('button');
+    button.textContent = 'P' + i;
+    button.ariaLabel = 'Play track ' + i;
+    parent.append(button, 'T' + i);
+    if (i < 378) {
+      const link = document.createElement('a');
+      link.href = '#artist-' + i;
+      link.textContent = 'A' + i;
+      parent.append(link);
+    }
+  }
+  const table = document.querySelector('table');
+  for (let i = 0; i < 128; i++) {
+    const row = table.insertRow();
+    row.insertCell().textContent = 'Title ' + i;
+    const artist = row.insertCell();
+    if (i < 62) artist.textContent = 'Artist ' + i;
+    else artist.ariaLabel = 'Artist ' + i;
+  }
+</script>
+<button>End of library</button>

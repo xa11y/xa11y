@@ -32,7 +32,8 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
-  win.loadFile(path.join(__dirname, 'index.html'));
+  const page = process.argv.includes('--large-tree') ? 'large-tree.html' : 'index.html';
+  win.loadFile(path.join(__dirname, page));
 }
 
 app.commandLine.appendSwitch('no-sandbox');

@@ -16,6 +16,7 @@ on:
       - "tests/launchers.py"
       - "tests/strict_frontmost.py"
       - "tests/requirements.txt"
+      - "test-apps/electron/**"
       - "test-apps/qt/**"
       - "test-apps/wpf/**"
       - "Cargo.toml"
@@ -53,6 +54,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-latest
+            app: electron
+          - os: macos-latest
+            app: electron
           - os: ubuntu-latest
             app: qt
           - os: macos-latest
@@ -130,6 +135,18 @@ jobs:
         run: |
           bash scripts/grant_macos_tcc.sh "$BASE_PYTHON"
           bash scripts/grant_macos_tcc.sh "$HEAD_PYTHON"
+
+      - uses: actions/setup-node@v6
+        if: matrix.app == 'electron'
+        with:
+          node-version: 24
+
+      - name: Prepare shared Electron fixture
+        if: matrix.app == 'electron'
+        working-directory: test-apps/electron
+        run: |
+          npm install
+          node_modules/.bin/electron --version
 
       - name: Build identical release WPF fixture
         if: matrix.app == 'wpf'
