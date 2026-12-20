@@ -1013,10 +1013,36 @@ fn invalid_element_error(element: &ElementData, subject: String) -> Error {
 fn read_parent(
     ax: &AXElement,
     element: &ElementData,
-    probe: impl FnOnce(AXUIElementRef, &str) -> ElementProbe,
+    mut probe: impl FnMut(AXUIElementRef, &str) -> ElementProbe,
 ) -> Result<Option<AXElement>> {
     let start = Instant::now();
-    match probe(ax.as_ptr(), "AXParent") {
+    let budget = Duration::from_secs_f32(element_bound(ax.as_ptr()));
+    // Keep the first read on its normal AX timeout. Only retries need to
+    // lower it to the remainder of the original budget. The system-wide
+    // element cannot take a per-message timeout (see ax_bounded).
+    let mut reply = probe(ax.as_ptr(), "AXParent");
+    if matches!(reply, ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE))
+        && !is_system_wide(ax.as_ptr())
+    {
+        let remaining = budget.saturating_sub(start.elapsed());
+        xa11y_core::Deadline::after(remaining).scope(|| {
+            let deadline = xa11y_core::Deadline::current().expect("inside parent retry scope");
+            for delay in [Duration::from_millis(25), Duration::from_millis(75)] {
+                if deadline.remaining() <= delay {
+                    break;
+                }
+                std::thread::sleep(delay);
+                if deadline.is_expired() {
+                    break;
+                }
+                reply = probe(ax.as_ptr(), "AXParent");
+                if !matches!(reply, ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE)) {
+                    break;
+                }
+            }
+        });
+    }
+    match reply {
         ElementProbe::Found(parent) => Ok(Some(parent)),
         ElementProbe::Absent => Ok(None),
         ElementProbe::Unanswered(AX_ERROR_INVALID_UI_ELEMENT) => Err(invalid_element_error(
@@ -7683,11 +7709,14 @@ mod tests {
             .unwrap()
             .is_none());
 
+        let mut attempts = 0;
         let failed = read_parent(&ax, &data, |ptr, attr| {
+            attempts += 1;
             assert_eq!(ptr, ax.as_ptr());
             assert_eq!(attr, "AXParent");
             ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE)
         });
+        assert_eq!(attempts, 3);
         let Err(err) = failed else {
             panic!("expected unanswered parent read")
         };
@@ -7696,23 +7725,43 @@ mod tests {
             matches!(err, Error::Platform { code, .. } if code == i64::from(AX_ERROR_CANNOT_COMPLETE))
         );
 
+        attempts = 0;
         let parent = read_parent(&ax, &data, |ptr, _| {
             assert_eq!(ptr, ax.as_ptr());
+            attempts += 1;
+            if attempts == 1 {
+                return ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE);
+            }
+            assert!(xa11y_core::Deadline::current().is_some());
             ElementProbe::Found(system_wide_element())
         })
         .unwrap()
         .unwrap();
+        assert_eq!(attempts, 2);
         assert_eq!(parent.as_ptr(), system_wide_element().as_ptr());
 
+        attempts = 0;
+        xa11y_core::Deadline::after(Duration::ZERO).scope(|| {
+            let result = read_parent(&ax, &data, |_, _| {
+                attempts += 1;
+                ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE)
+            });
+            assert!(matches!(result, Err(Error::Platform { .. })));
+        });
+        assert_eq!(attempts, 1);
+
+        attempts = 0;
         assert!(matches!(
-            read_parent(&ax, &data, |_, _| ElementProbe::Unanswered(
-                AX_ERROR_INVALID_UI_ELEMENT
-            )),
+            read_parent(&ax, &data, |_, _| {
+                attempts += 1;
+                ElementProbe::Unanswered(AX_ERROR_INVALID_UI_ELEMENT)
+            }),
             Err(Error::ElementStale {
                 reason: xa11y_core::StaleReason::Removed,
                 ..
             })
         ));
+        assert_eq!(attempts, 1);
     }
 
     #[test]
