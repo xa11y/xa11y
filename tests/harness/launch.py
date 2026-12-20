@@ -408,7 +408,7 @@ def _print_content_state(app: "xa11y.App", selector: str, label: str) -> None:
 
 
 def _launch_app(
-    app: str,
+    app: str, *, large_tree: bool = False,
 ) -> tuple[subprocess.Popen[bytes], str, int | None]:
     """Start the test app subprocess and wait for it to become visible.
 
@@ -417,6 +417,10 @@ def _launch_app(
     Raises RuntimeError if the app does not appear within STARTUP_TIMEOUT.
     """
     command, env_overrides, app_names, content_ready_selector = _app_command(app)
+    if large_tree:
+        assert app == "electron"
+        command.append("--large-tree")
+        content_ready_selector = 'button[name="End of library"]'
 
     env = os.environ.copy()
     env.update(env_overrides)

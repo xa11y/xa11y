@@ -1,10 +1,11 @@
-"""Public API benchmarks on the same Qt fixture on Linux, macOS and Windows."""
+"""Public API benchmarks on Qt and large Electron fixtures."""
 
 import json
 import os
 import platform
 import statistics
 import time
+from collections import Counter
 
 import pytest
 
@@ -15,8 +16,18 @@ import xa11y
 def measure(app_name, capsys):
     if app_name != "qt":
         pytest.skip("timed fixture is Qt")
+    return _timer(app_name, capsys)
 
-    def run(label, operation, validate, reset=None):
+
+@pytest.fixture
+def large_measure(app_name, capsys):
+    if app_name != "electron" or not os.getenv("XA11Y_PERF_JSONL"):
+        pytest.skip("requires the large Electron performance fixture")
+    return _timer(app_name, capsys)
+
+
+def _timer(app_name, capsys):
+    def run(label, operation, validate, reset=None, *, metadata=None):
         samples = []
         for trial in range(6):
             start = time.perf_counter_ns()
@@ -30,9 +41,11 @@ def measure(app_name, capsys):
             if trial:
                 samples.append(round(elapsed, 3))
         line = (
-            f"{platform.system()} Qt {label}: median {statistics.median(samples)} ms, "
+            f"{platform.system()} {app_name.title()} {label}: median {statistics.median(samples)} ms, "
             f"samples {samples}"
         )
+        if metadata:
+            line += f" {metadata}"
         with capsys.disabled():
             print(line, flush=True)
         if report := os.getenv("XA11Y_PERF_JSONL"):
@@ -45,6 +58,7 @@ def measure(app_name, capsys):
                             "operation": label,
                             "median_ms": statistics.median(samples),
                             "samples_ms": samples,
+                            **(metadata or {}),
                         }
                     ),
                     file=stream,
@@ -246,3 +260,72 @@ def test_dialog_latency_with_subscription(app, measure):
 
         measure("press to visible dialog control with existing subscription", open_dialog,
                 lambda node: node.name == "Close Dialog", close_dialog)
+
+
+def test_large_tree_queries(app, large_measure):
+    for position, name in (("early", "OK"), ("late", "End of library")):
+        match = app.locator(f'button[name="{name}"]').first()
+        large_measure(
+            f"exact first {position}",
+            match.element,
+            lambda node, expected=name: node.name == expected,
+        )
+    missing = app.locator('button[name="Missing track"]')
+    large_measure("exact miss", missing.exists, lambda found: found is False)
+    tracks = app.locator('button[name*="Play track"]')
+    large_measure("substring count", tracks.count, lambda count: count == 595)
+    album = app.locator('[name="Album 594"] button').first()
+    large_measure(
+        "descendant first", album.element, lambda node: node.name == "Play track 594"
+    )
+    union = app.locator('button[name*="Play track"], link')
+    large_measure("union all", union.elements, lambda nodes: len(nodes) == 595 + 378)
+
+
+def test_large_tree_reads(app, large_measure):
+    # Check every trial outside the timing window. Smaller partial results
+    # must never look like an improvement in full page source latency.
+    def size(node):
+        return 1 + sum(size(child) for child in node["children"])
+
+    tree_info = {"max_depth": 64}
+
+    def check_tree(tree):
+        count = size(tree)
+        assert count >= 3500
+        return count == tree_info.setdefault("nodes", count)
+
+    large_measure(
+        "legacy tree", lambda: app.tree(max_depth=64), check_tree, metadata=tree_info
+    )
+
+
+@pytest.mark.parametrize("budget", [32, 10000])
+def test_large_tree_capture(app, large_measure, budget):
+    bounded = budget == 32
+    info = {"max_depth": 64, "max_nodes": budget}
+
+    def check_capture(cap):
+        assert not cap.vanished
+        assert cap.truncated.by_nodes == bounded
+        assert not cap.truncated.by_depth
+        assert not cap.truncated.by_time
+        assert cap.truncated.any() == bounded
+        if bounded:
+            assert len(cap) == budget
+        else:
+            assert len(cap) >= 3500
+            if "roles" not in info:
+                nodes = cap.nodes
+                info["roles"] = dict(Counter(node.role for node in nodes))
+                info["observed_depth"] = max(node.depth for node in nodes)
+                assert info["observed_depth"] >= 24
+        info["truncated"] = bounded
+        return len(cap) == info.setdefault("nodes", len(cap))
+
+    large_measure(
+        "bounded capture" if bounded else "full capture",
+        lambda: app.capture(max_depth=64, max_nodes=budget),
+        check_capture,
+        metadata=info,
+    )

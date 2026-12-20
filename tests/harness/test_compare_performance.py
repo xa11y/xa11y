@@ -129,3 +129,32 @@ def test_wpf_compares_full_suites_on_fresh_fixtures_and_keeps_typing_evidence(
     assert all(
         "tests/suites/python/test_performance.py" not in command for command, _ in calls
     )
+
+
+def test_electron_only_times_large_tree(monkeypatch, tmp_path):
+    fixture = object()
+    cleaned = []
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+    def launch(app, *, large_tree):
+        assert app == "electron" and large_tree
+        return fixture, "Electron", 123
+
+    def run(command, *, env, stdout, **kwargs):
+        assert command[0] == "head-python"
+        assert command[-2:] == ["-k", "large_tree"]
+        assert env["XA11Y_TEST_APP"] == "electron"
+        assert env["XA11Y_TEST_APP_PID"] == "123"
+        assert Path(env["XA11Y_PERF_JSONL"]) == tmp_path / "head-operations.jsonl"
+        (tmp_path / "head-performance.xml").write_text(
+            '<testsuite><testcase name="large_tree"/></testsuite>', encoding="utf-8"
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(compare.launch, "_launch_app", launch)
+    monkeypatch.setattr(compare.launch, "_kill_app", cleaned.append)
+    monkeypatch.setattr(compare.subprocess, "run", run)
+    result = compare.run_variant("head", "head-python", tmp_path, "electron")
+    assert not result["failed"]
+    assert [suite["suite"] for suite in result["suites"]] == ["performance"]
+    assert cleaned == [fixture]
