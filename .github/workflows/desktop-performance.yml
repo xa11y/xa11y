@@ -55,13 +55,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            app: electron
-          - os: macos-latest
-            app: electron
-          - os: ubuntu-latest
             app: qt
+            electron: true
           - os: macos-latest
             app: qt
+            electron: true
           - os: windows-latest
             app: qt
           - os: windows-latest
@@ -136,19 +134,6 @@ jobs:
           bash scripts/grant_macos_tcc.sh "$BASE_PYTHON"
           bash scripts/grant_macos_tcc.sh "$HEAD_PYTHON"
 
-      - uses: actions/setup-node@v6
-        if: matrix.app == 'electron'
-        with:
-          node-version: 24
-
-      - name: Prepare shared Electron fixture
-        if: matrix.app == 'electron'
-        working-directory: test-apps/electron
-        run: |
-          npm install
-          node -p "require('electron/package.json').version"
-          node -p "require('electron')"
-
       - name: Build identical release WPF fixture
         if: matrix.app == 'wpf'
         # Keep the launcher's established path; both variants use this one
@@ -156,6 +141,7 @@ jobs:
         run: dotnet build test-apps/wpf -c Release -o test-apps/wpf/bin/Debug/net8.0-windows
 
       - name: Compare release operations and complete Python suites
+        id: primary
         shell: bash
         run: |
           "$HEAD_PYTHON" -m tests.harness.compare_performance \
@@ -172,4 +158,40 @@ jobs:
           path: |
             desktop-performance/
             perf-dependencies.txt
+          if-no-files-found: error
+
+      # Reuse the two Qt release builds. Keep independent reports even if Qt fails.
+      - uses: actions/setup-node@v6
+        id: node
+        if: ${{ !cancelled() && matrix.electron && steps.primary.outcome != 'skipped' }}
+        with:
+          node-version: 24
+
+      - name: Prepare shared Electron fixture
+        id: fixture
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        working-directory: test-apps/electron
+        run: |
+          npm install
+          node -p "require('electron/package.json').version"
+          node -p "require('electron')"
+
+      - name: Compare large Electron trees
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p electron-reports
+          cp perf-dependencies.txt electron-reports/
+          "$HEAD_PYTHON" -m tests.harness.compare_performance \
+            --baseline-python "$BASE_PYTHON" --head-python "$HEAD_PYTHON" \
+            --baseline-ref "$BASE_SHA" --head-ref "$HEAD_SHA" \
+            --app electron \
+            --output electron-reports/desktop-performance
+
+      - name: Upload Electron measurements and test reports
+        if: always() && steps.fixture.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-performance-${{ matrix.os }}-electron
+          path: electron-reports/
           if-no-files-found: error
