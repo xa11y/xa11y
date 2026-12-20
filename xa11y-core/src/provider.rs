@@ -13,6 +13,14 @@ fn unsupported(method: &str) -> Error {
     }
 }
 
+/// Optional per-walk child reader. Keep provider state on this closure, never
+/// on the elements returned by the walk. The iterator may defer work past
+/// the budget, exactly as in [`Provider::capture_children`].
+#[doc(hidden)]
+pub type TraversalReader<'a> = Box<
+    dyn Fn(&ElementData, usize) -> Result<(usize, Box<dyn Iterator<Item = ElementData> + 'a>)> + 'a,
+>;
+
 /// Platform backend trait for accessibility tree access.
 ///
 /// Providers implement lazy, on-demand tree navigation. Elements are identified
@@ -35,6 +43,13 @@ pub trait Provider: Send + Sync {
     ///
     /// If `element` is `None`, returns top-level application elements.
     fn get_children(&self, element: Option<&ElementData>) -> Result<Vec<ElementData>>;
+
+    /// Create a reader for a single tree or capture traversal. The default
+    /// preserves the distinct get_children and capture_children paths.
+    #[doc(hidden)]
+    fn traversal_reader(&self) -> Option<TraversalReader<'_>> {
+        None
+    }
 
     /// Enumerate children once, allowing snapshot construction beyond the remaining
     /// capture budget to be deferred until a cycle leaves room for another child.
@@ -361,58 +376,18 @@ pub trait Provider: Send + Sync {
     /// combinators), deduplicate, apply final :nth and limit.
     fn narrow_multi_segment(
         &self,
-        mut candidates: Vec<ElementData>,
+        candidates: Vec<ElementData>,
         segments: &[SelectorSegment],
         max_depth: u32,
         limit: Option<usize>,
     ) -> Result<Vec<ElementData>> {
-        crate::selector::validate_tail_segments(segments)?;
-        for segment in segments {
-            let mut next_candidates = Vec::new();
-            for candidate in &candidates {
-                match segment.combinator {
-                    Combinator::Child => {
-                        let children = self.get_children(Some(candidate))?;
-                        for child in children {
-                            if matches_simple(&child, &segment.simple) {
-                                next_candidates.push(child);
-                            }
-                        }
-                    }
-                    Combinator::Descendant => {
-                        let sub_selector = Selector {
-                            segments: vec![SelectorSegment {
-                                combinator: Combinator::Root,
-                                simple: segment.simple.clone(),
-                            }],
-                        };
-                        let mut sub_results =
-                            self.find_elements(candidate, &sub_selector, None, Some(max_depth))?;
-                        next_candidates.append(&mut sub_results);
-                    }
-                    // `validate_tail_segments` above rejects a Root here.
-                    Combinator::Root => unreachable!("validated: no Root in tail segments"),
-                }
-            }
-            let mut seen = std::collections::HashSet::new();
-            next_candidates.retain(|e| seen.insert(e.handle));
-            candidates = next_candidates;
-        }
-
-        // Apply :nth on last segment
-        if let Some(nth) = segments.last().and_then(|s| s.simple.nth) {
-            if nth <= candidates.len() {
-                candidates = vec![candidates.remove(nth - 1)];
-            } else {
-                candidates.clear();
-            }
-        }
-
-        if let Some(limit) = limit {
-            candidates.truncate(limit);
-        }
-
-        Ok(candidates)
+        narrow_with(
+            candidates,
+            segments,
+            limit,
+            |parent| self.get_children(Some(parent)),
+            |parent, selector| self.find_elements(parent, selector, None, Some(max_depth)),
+        )
     }
 
     // ── Common actions ──────────────────────────────────────────────
@@ -744,12 +719,72 @@ pub trait Provider: Send + Sync {
     }
 }
 
+/// Run the common combinator and ordinal rules with query-local readers.
+#[doc(hidden)]
+pub fn narrow_with(
+    mut candidates: Vec<ElementData>,
+    segments: &[SelectorSegment],
+    limit: Option<usize>,
+    read_children: impl Fn(&ElementData) -> Result<Vec<ElementData>>,
+    descendants: impl Fn(&ElementData, &Selector) -> Result<Vec<ElementData>>,
+) -> Result<Vec<ElementData>> {
+    crate::selector::validate_tail_segments(segments)?;
+    for segment in segments {
+        let mut next_candidates = Vec::new();
+        for candidate in &candidates {
+            match segment.combinator {
+                Combinator::Child => {
+                    let children = read_children(candidate)?;
+                    for child in children {
+                        if matches_simple(&child, &segment.simple) {
+                            next_candidates.push(child);
+                        }
+                    }
+                }
+                Combinator::Descendant => {
+                    let sub_selector = Selector {
+                        segments: vec![SelectorSegment {
+                            combinator: Combinator::Root,
+                            simple: segment.simple.clone(),
+                        }],
+                    };
+                    let mut sub_results = descendants(candidate, &sub_selector)?;
+                    next_candidates.append(&mut sub_results);
+                }
+                // `validate_tail_segments` above rejects a Root here.
+                Combinator::Root => unreachable!("validated: no Root in tail segments"),
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        next_candidates.retain(|e| seen.insert(e.handle));
+        candidates = next_candidates;
+    }
+
+    // Apply :nth on last segment
+    if let Some(nth) = segments.last().and_then(|s| s.simple.nth) {
+        if nth <= candidates.len() {
+            candidates = vec![candidates.remove(nth - 1)];
+        } else {
+            candidates.clear();
+        }
+    }
+
+    if let Some(limit) = limit {
+        candidates.truncate(limit);
+    }
+
+    Ok(candidates)
+}
+
 // Blanket impl so shared references to a provider act as providers themselves.
 // Used by the umbrella crate's singleton (a `&'static dyn Provider` wrapped in
 // `Arc<_>`) and by any caller that wants to share a provider via `&T`. The
 // orphan rules keep this collision-free for downstream crates because `xa11y-core`
 // owns the `Provider` trait.
 impl<T: Provider + ?Sized> Provider for &T {
+    fn traversal_reader(&self) -> Option<TraversalReader<'_>> {
+        (**self).traversal_reader()
+    }
     fn capture_children(
         &self,
         parent: &ElementData,

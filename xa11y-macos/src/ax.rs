@@ -807,18 +807,6 @@ fn accessible_description(
     help.or_else(|| description.filter(|d| name != Some(d)))
 }
 
-/// The accessible name of `ax` as `build_snapshot_data` derives it. The
-/// fast-path matcher and the window-chrome filter use this so they agree with
-/// the snapshot walk.
-fn derived_ax_name(ax: AXUIElementRef, role: Option<Role>) -> Option<String> {
-    accessible_name(
-        role,
-        ax_string(ax, "AXTitle"),
-        || ax_value_string(ax),
-        || ax_string(ax, "AXDescription"),
-    )
-}
-
 /// Whether `target` names itself from a non-empty `AXTitle`. A static text
 /// that does keeps a title-derived name, so a value change there is only a
 /// value change; an empty `AXTitle` (Chromium) is no title, and the name
@@ -1567,6 +1555,31 @@ fn live_query_value<T>(read: Result<T>) -> Result<Option<T>> {
         Err(err) if matches!(classify_element_churn(&err), ElementChurn::Gone) => Ok(None),
         Err(err) => Err(err),
     }
+}
+
+fn ordered_first<C: Sync, T: Send>(
+    children: &[C],
+    search: impl Fn(&C) -> Result<Option<T>> + Sync,
+) -> Result<Option<T>> {
+    // Keep small groups sequential: scheduling speculative work here
+    // costs more IPC on common early hits. Split wide sibling lists.
+    let (prefix, rest) = children.split_at(if children.len() <= 16 {
+        children.len()
+    } else {
+        1
+    });
+    for child in prefix {
+        if let Some(hit) = search(child)? {
+            return Ok(Some(hit));
+        }
+    }
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    rest.par_iter()
+        .by_exponential_blocks()
+        .find_map_first(carry_deadline(|child| search(child).transpose()))
+        .transpose()
 }
 
 type QueryHitMemo<T> = HashMap<u64, Vec<(AXElement, Option<T>)>>;
@@ -4238,7 +4251,7 @@ fn matches_ax(ax: AXUIElementRef, simple: &SimpleSelector) -> bool {
     let raw_role = ax_string(ax, "AXRole").unwrap_or_default();
     let subrole = ax_string(ax, "AXSubrole");
     let role = map_ax_role(&raw_role, subrole.as_deref());
-    matches_ax_with_role(ax, simple, role, &raw_role, &OnceCell::new(), None)
+    matches_ax_with_role(ax, simple, role, &raw_role, &AxQueryReads::default(), None)
 }
 
 /// Attributes the lightweight `matches_ax_with_role` fast path knows how to
@@ -4249,6 +4262,41 @@ fn matches_ax(ax: AXUIElementRef, simple: &SimpleSelector) -> bool {
 /// still match correctly.
 const FAST_PATH_ATTRS: &[&str] = &["role", "name", "value", "description", "enabled"];
 
+/// One candidate, one selector evaluation. Never retained by a handle or
+/// reused by a subsequent poll. The final liveness read stays independent.
+#[derive(Default)]
+struct AxQueryReads {
+    name: OnceCell<Option<String>>,
+    description: OnceCell<Option<String>>,
+    raw_description: OnceCell<Option<String>>,
+    value: OnceCell<Option<String>>,
+    enabled: OnceCell<bool>,
+    snapshot: OnceCell<Option<Box<ElementData>>>,
+}
+
+impl AxQueryReads {
+    fn value(&self, ax: AXUIElementRef) -> Option<String> {
+        self.value.get_or_init(|| ax_value_string(ax)).clone()
+    }
+
+    fn raw_description(&self, ax: AXUIElementRef) -> Option<String> {
+        self.raw_description
+            .get_or_init(|| ax_string(ax, "AXDescription"))
+            .clone()
+    }
+
+    fn name(&self, ax: AXUIElementRef, role: Role) -> &Option<String> {
+        self.name.get_or_init(|| {
+            accessible_name(
+                Some(role),
+                ax_string(ax, "AXTitle"),
+                || self.value(ax),
+                || self.raw_description(ax),
+            )
+        })
+    }
+}
+
 /// Like `matches_ax` but accepts a pre-resolved role to avoid redundant AX
 /// API calls and the owning pid needed to resolve process-scoped state.
 fn matches_ax_with_role(
@@ -4256,7 +4304,7 @@ fn matches_ax_with_role(
     simple: &SimpleSelector,
     role: Role,
     raw_role: &str,
-    name: &OnceCell<Option<String>>,
+    reads: &AxQueryReads,
     pid: Option<u32>,
 ) -> bool {
     // If any filter targets an attr the fast path can't resolve, fall through
@@ -4278,11 +4326,11 @@ fn matches_ax_with_role(
         // snapshot that cannot be built is a candidate that does not match
         // (the selector engines treat an unreadable node as absent, not as a
         // hard failure).
-        let data = match build_snapshot_data(ax, pid, 0) {
-            Ok(d) => d,
-            Err(_) => return false,
-        };
-        return xa11y_core::selector::matches_simple(&data, simple);
+        return reads
+            .snapshot
+            .get_or_init(|| build_snapshot_data(ax, pid, 0).ok().map(Box::new))
+            .as_ref()
+            .is_some_and(|data| xa11y_core::selector::matches_simple(data, simple));
     }
 
     use xa11y_core::selector::RoleMatch;
@@ -4295,22 +4343,24 @@ fn matches_ax_with_role(
     for filter in &simple.filters {
         let attr_value: Option<String> = match filter.attr.as_str() {
             "role" => Some(role.to_snake_case().to_string()),
-            "name" => {
-                // Mirror build_element_data name logic.
-                name.get_or_init(|| derived_ax_name(ax, Some(role))).clone()
-            }
-            "value" => ax_value_string(ax),
-            "enabled" => Some(ax_bool(ax, "AXEnabled").unwrap_or(true).to_string()),
-            "description" => {
-                let description = ax_string(ax, "AXDescription");
-                let name = accessible_name(
-                    Some(role),
-                    ax_string(ax, "AXTitle"),
-                    || ax_value_string(ax),
-                    || description.clone(),
-                );
-                accessible_description(name.as_ref(), description, ax_string(ax, "AXHelp"))
-            }
+            "name" => reads.name(ax, role).clone(),
+            "value" => reads.value(ax),
+            "enabled" => Some(
+                reads
+                    .enabled
+                    .get_or_init(|| ax_bool(ax, "AXEnabled").unwrap_or(true))
+                    .to_string(),
+            ),
+            "description" => reads
+                .description
+                .get_or_init(|| {
+                    accessible_description(
+                        reads.name(ax, role).as_ref(),
+                        reads.raw_description(ax),
+                        ax_string(ax, "AXHelp"),
+                    )
+                })
+                .clone(),
             // Unreachable: we bailed to the full-snapshot path above for any
             // filter whose attr isn't in FAST_PATH_ATTRS.
             _ => unreachable!("non-fast-path attr should have taken the fallback above"),
@@ -5306,14 +5356,14 @@ impl MacOSProvider {
                 let child = &listed.ax;
                 let child_role = map_ax_role(&listed.role, listed.subrole.as_deref());
 
-                let name = OnceCell::new();
+                let reads = AxQueryReads::default();
                 for (idx, simple) in clauses.iter().enumerate() {
                     if matches_ax_with_role(
                         child.as_ptr(),
                         simple,
                         child_role,
                         &listed.role,
-                        &name,
+                        &reads,
                         pid,
                     ) {
                         child_results.push((idx, child.clone()));
@@ -5322,7 +5372,7 @@ impl MacOSProvider {
 
                 // Recurse into subtree.
                 let child_name = (depth < max_depth && child_role == Role::Window)
-                    .then(|| name.get_or_init(|| derived_ax_name(child.as_ptr(), Some(child_role))))
+                    .then(|| reads.name(child.as_ptr(), child_role))
                     .and_then(|name| name.as_deref());
                 let sub = self.collect_matching_ax_group(
                     child,
@@ -5356,22 +5406,23 @@ impl MacOSProvider {
         Ok(results)
     }
 
-    /// Visit one branch at a time, stopping when the caller accepts a live hit.
-    /// Child listing still applies the same window chrome and table rules as the
-    /// parallel walk.
-    fn first_live_match<T>(
+    /// Try the first branch directly. Overlap late hits and misses in
+    /// expanding blocks, committing the first result or error in tree order.
+    /// Speculative reads must not register handles.
+    fn first_live_match<T: Send>(
         parent: (&AXElement, Role, &str, Option<&str>),
         clauses: &[&SimpleSelector],
         pid: Option<u32>,
         depth_left: u32,
-        accept: &impl Fn(&AXElement) -> Result<Option<T>>,
+        accept: &(impl Fn(&AXElement) -> Result<Option<T>> + Sync),
     ) -> Result<Option<T>> {
         let (ax, role, raw_role, name) = parent;
-        for child in Self::listed_children(ax, role, raw_role, name)? {
+        let children = Self::listed_children(ax, role, raw_role, name)?;
+        let search = |child: &ListedChild| -> Result<Option<T>> {
             let role = map_ax_role(&child.role, child.subrole.as_deref());
-            let name = OnceCell::new();
+            let reads = AxQueryReads::default();
             if clauses.iter().any(|simple| {
-                matches_ax_with_role(child.ax.as_ptr(), simple, role, &child.role, &name, pid)
+                matches_ax_with_role(child.ax.as_ptr(), simple, role, &child.role, &reads, pid)
             }) {
                 if let Some(hit) = accept(&child.ax)? {
                     return Ok(Some(hit));
@@ -5379,31 +5430,30 @@ impl MacOSProvider {
             }
             if depth_left > 0 {
                 let name = (role == Role::Window)
-                    .then(|| name.get_or_init(|| derived_ax_name(child.ax.as_ptr(), Some(role))))
+                    .then(|| reads.name(child.ax.as_ptr(), role))
                     .and_then(|name| name.as_deref());
-                if let Some(hit) = Self::first_live_match(
+                return Self::first_live_match(
                     (&child.ax, role, &child.role, name),
                     clauses,
                     pid,
                     depth_left - 1,
                     accept,
-                )? {
-                    return Ok(Some(hit));
-                }
+                );
             }
-        }
-        Ok(None)
+            Ok(None)
+        };
+        ordered_first(&children, search)
     }
 
     /// Flat counts and element queries select the same live hits, using
     /// either a liveness probe or the snapshot itself to accept each hit.
-    fn resolve_flat_query<T: Clone>(
+    fn resolve_flat_query<T: Clone + Send>(
         &self,
         root: &ElementData,
         query: Query<'_>,
         plan: ExecutionPlan,
         max_depth: u32,
-        read: impl Fn(&AXElement) -> Result<T>,
+        read: impl Fn(&AXElement) -> Result<T> + Sync,
     ) -> Result<Vec<T>> {
         let ax = self.get_cached(root.handle)?;
         let raw_role = captured_ax_role(root, &ax)?;
@@ -6071,9 +6121,16 @@ impl Provider for MacOSProvider {
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);
         if query.covered_by(|_| true, true) {
-            return self.resolve_flat_query(root, query, plan, max_depth_val, |ax| {
-                self.build_element_data(ax, root.pid)
-            });
+            let selected = self.resolve_flat_query(root, query, plan, max_depth_val, |ax| {
+                build_snapshot_data(ax.as_ptr(), root.pid, 0).map(|data| (ax.clone(), data))
+            })?;
+            return Ok(selected
+                .into_iter()
+                .map(|(ax, mut data)| {
+                    data.handle = self.cache_element(ax);
+                    data
+                })
+                .collect());
         }
 
         // Compound queries collect clause heads, then narrow each clause.
@@ -9046,6 +9103,33 @@ mod tests {
         assert_eq!(attrs.role_str, "AXButton");
         // The borrowed values outlive the batches: `role` and `not_a_string`
         // drop after them, and each `_values_array` is null so Drop is a no-op.
+    }
+
+    #[test]
+    fn ordered_search_commits_the_earliest_hit_or_error_and_stops_on_an_early_hit() {
+        let siblings: Vec<_> = (0..128).collect();
+        let first = ordered_first(&siblings, |&index| {
+            assert_eq!(index, 0);
+            Ok(Some(index))
+        });
+        assert_eq!(first.expect("first"), Some(0));
+        for hit in [50, 100] {
+            let result = ordered_first(&siblings, |&index| {
+                if index == 75 {
+                    return Err(Error::platform(-1, "unanswered"));
+                }
+                Ok((index == hit || index == 110).then_some(index))
+            });
+            if hit == 50 {
+                assert_eq!(result.expect("later failures are irrelevant"), Some(50));
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        assert_eq!(
+            ordered_first(&siblings, |_| Ok(None::<usize>)).expect("miss"),
+            None
+        );
     }
 
     #[test]

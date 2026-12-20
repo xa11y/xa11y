@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use xa11y_core::handle_cache::{BoundedHandleCache, MAX_CACHED_ELEMENTS};
 use xa11y_core::query_plan::{plan_query, Query, QueryOutput, ReadStrategy};
 use xa11y_core::selector::{match_op, matches_simple, RoleMatch, SimpleSelector};
@@ -22,7 +22,7 @@ use crate::window::{ActiveWindow, WindowManager};
 
 mod bounded;
 mod collection;
-use collection::QueryPrefetch;
+use collection::QueryCache;
 #[cfg(test)]
 mod bus_daemon_tests;
 mod rich;
@@ -132,23 +132,38 @@ impl AccessibleRef {
     }
 }
 
-/// Live values observed while evaluating the clauses for one visited node.
+/// Owned by one query, shared by selector clauses and the selected result.
+/// No cell lives on a provider, handle or locator. A retry starts empty.
+/// Store raw values (including absence) before role-specific normalization.
 #[derive(Default)]
 struct QueryReads {
-    role_number: Option<u32>,
-    role: Option<Role>,
-    role_name: Option<String>,
-    name: Option<Option<String>>,
-    description: Option<Option<String>>,
-    value: Option<Option<String>>,
-    state_bits: Option<(u64, bool)>,
-    snapshot: Option<Arc<QuerySnapshot>>,
+    children: OnceLock<Result<Option<Vec<AccessibleRef>>>>,
+    role_number: OnceLock<Option<u32>>,
+    role: OnceLock<Role>,
+    role_name: OnceLock<String>,
+    name: OnceLock<Option<String>>,
+    description: OnceLock<Option<String>>,
+    value: OnceLock<Option<String>>,
+    current: OnceLock<Option<f64>>,
+    interfaces: OnceLock<Interfaces>,
+    state_bits: OnceLock<(u64, bool)>,
+    actions: OnceLock<Result<ActionList>>,
+    snapshot: OnceLock<Box<QuerySnapshot>>,
 }
+
+impl QueryReads {
+    fn number(&self, provider: &LinuxProvider, node: &AccessibleRef) -> Option<u32> {
+        *self
+            .role_number
+            .get_or_init(|| provider.get_role_number(node).ok())
+    }
+}
+
+type ActionList = (Vec<String>, HashMap<String, i32>);
 
 struct QueryMatch {
     aref: AccessibleRef,
-    role_number: Option<u32>,
-    snapshot: Option<Arc<QuerySnapshot>>,
+    reads: Arc<QueryReads>,
 }
 
 #[derive(Clone)]
@@ -158,7 +173,8 @@ struct QuerySnapshot {
 }
 
 struct QueryWalk<'a> {
-    prefetch: QueryPrefetch,
+    ancestors: Arc<AncestorMemo>,
+    cache: Arc<QueryCache>,
     clauses: &'a [&'a SimpleSelector],
     max_depth: u32,
     limit: Option<usize>,
@@ -948,25 +964,6 @@ impl LinuxProvider {
             .map_err(|e| Error::platform(-1, format!("GetAttributes deserialize failed: {}", e)))
     }
 
-    /// Return true if the element reports the AT-SPI MULTI_LINE state.
-    /// Used to distinguish multi-line text areas (TextArea) from single-line
-    /// text inputs (TextField), since both use the AT-SPI "text" role name.
-    /// Note: Qt's AT-SPI bridge does not reliably set SINGLE_LINE, so we
-    /// check MULTI_LINE and default to TextField when neither is set.
-    fn is_multi_line(&self, aref: &AccessibleRef) -> bool {
-        let state_bits = self.get_state(aref).unwrap_or_default();
-        let bits: u64 = if state_bits.len() >= 2 {
-            (state_bits[0] as u64) | ((state_bits[1] as u64) << 32)
-        } else if state_bits.len() == 1 {
-            state_bits[0] as u64
-        } else {
-            0
-        };
-        // ATSPI_STATE_MULTI_LINE = 17 in AtspiStateType enum
-        const MULTI_LINE: u64 = 1 << 17;
-        (bits & MULTI_LINE) != 0
-    }
-
     /// Resolve TextField vs TextArea using the MULTI_LINE state, regardless of
     /// the coarse role we started with. Different toolkits expose text inputs
     /// under different AT-SPI roles ("text", "textbox", "entry", "embedded",
@@ -975,10 +972,11 @@ impl LinuxProvider {
     /// the cross-toolkit invariant, so we let it decide.
     ///
     /// For any other coarse role, returns it unchanged.
-    fn refine_text_role(&self, coarse: Role, aref: &AccessibleRef) -> Role {
+    fn refine_text_role(&self, coarse: Role, aref: &AccessibleRef, reads: &QueryReads) -> Role {
         match coarse {
             Role::TextArea | Role::TextField => {
-                if self.is_multi_line(aref) {
+                // ATSPI_STATE_MULTI_LINE is bit 17.
+                if reads.state_bits.get_or_init(|| self.state_bits(aref)).0 & (1 << 17) != 0 {
                     Role::TextArea
                 } else {
                     Role::TextField
@@ -1532,7 +1530,12 @@ impl LinuxProvider {
     /// Get value via the Text or Value interface, asking only for the ones
     /// the node reports (see [`Interfaces`] for why an unreported interface
     /// must not be read).
-    fn get_value(&self, aref: &AccessibleRef, ifaces: Interfaces) -> Option<String> {
+    fn get_value(
+        &self,
+        aref: &AccessibleRef,
+        ifaces: Interfaces,
+        reads: &QueryReads,
+    ) -> Option<String> {
         // Try Text interface first for text content (text fields, labels, combo boxes).
         // This must come before Value because some AT-SPI adapters (e.g. AccessKit)
         // may expose both interfaces, and Value.CurrentValue returns 0.0 for text elements.
@@ -1542,15 +1545,19 @@ impl LinuxProvider {
                 return text_value;
             }
         }
-        // Try Value interface (sliders, progress bars, scroll bars, spinners)
         if ifaces.value {
-            if let Ok(proxy) = self.make_proxy(&aref.bus_name, &aref.path, "org.a11y.atspi.Value") {
-                if let Ok(val) = proxy.get_property::<f64>("CurrentValue") {
-                    return Some(val.to_string());
-                }
-            }
+            return self.current_value(aref, reads).map(|v| v.to_string());
         }
         None
+    }
+
+    fn current_value(&self, aref: &AccessibleRef, reads: &QueryReads) -> Option<f64> {
+        *reads.current.get_or_init(|| {
+            self.make_proxy(&aref.bus_name, &aref.path, "org.a11y.atspi.Value")
+                .ok()?
+                .get_property::<f64>("CurrentValue")
+                .ok()
+        })
     }
 
     /// Read text content via the AT-SPI Text interface.
@@ -1618,7 +1625,11 @@ impl LinuxProvider {
         memo: &AncestorMemo,
         role_number: Option<u32>,
     ) -> ElementData {
-        let snapshot = self.read_element_data_in(aref, pid, memo, role_number);
+        let reads = QueryReads::default();
+        if role_number.is_some() {
+            let _ = reads.role_number.set(role_number);
+        }
+        let snapshot = self.read_element_data_in(aref, pid, memo, &reads);
         self.register_snapshot(aref, snapshot)
     }
 
@@ -1627,7 +1638,7 @@ impl LinuxProvider {
         aref: &AccessibleRef,
         pid: Option<u32>,
         memo: &AncestorMemo,
-        role_number: Option<u32>,
+        reads: &QueryReads,
     ) -> QuerySnapshot {
         // GetInterfaces runs alongside the role reads so it costs no extra
         // latency, and its result gates every Text / Value / Component read
@@ -1638,13 +1649,20 @@ impl LinuxProvider {
         let ((role_name, role_num), ifaces) = join_carrying_deadline(
             || {
                 (
-                    self.get_role_name(aref).unwrap_or_default(),
-                    role_number.unwrap_or_else(|| self.get_role_number(aref).unwrap_or(0)),
+                    reads
+                        .role_name
+                        .get_or_init(|| self.get_role_name(aref).unwrap_or_default())
+                        .clone(),
+                    reads.number(self, aref).unwrap_or(0),
                 )
             },
-            || self.get_interfaces(aref).unwrap_or_default(),
+            || {
+                *reads
+                    .interfaces
+                    .get_or_init(|| self.get_interfaces(aref).unwrap_or_default())
+            },
         );
-        let coarse_role = self.refine_text_role(role_from_atspi(role_num, &role_name), aref);
+        let coarse_role = self.refine_text_role(role_from_atspi(role_num, &role_name), aref, reads);
         // GTK 3 overloads AT-SPI's `menu` role: both a popup menu container
         // and the MenuItem that opens a submenu report `menu`. The entry is
         // distinguishable by its native activation action (`click`, normalized
@@ -1652,7 +1670,7 @@ impl LinuxProvider {
         // so role refinement and the advertised action list use the same
         // evidence without a second D-Bus round trip.
         let prefetched_menu_actions = if coarse_role == Role::Menu {
-            Some(self.get_actions(aref))
+            Some(reads.actions.get_or_init(|| self.get_actions(aref)).clone())
         } else {
             None
         };
@@ -1679,9 +1697,12 @@ impl LinuxProvider {
             || {
                 join_carrying_deadline(
                     || {
-                        let name = self.get_name(aref).ok().filter(|s| !s.is_empty());
+                        let name = reads
+                            .name
+                            .get_or_init(|| self.get_name(aref).ok().filter(|s| !s.is_empty()))
+                            .clone();
                         let value = if role_has_value(role) {
-                            self.get_value(aref, ifaces)
+                            self.query_value(aref, reads).map(str::to_owned)
                         } else {
                             None
                         };
@@ -1694,7 +1715,12 @@ impl LinuxProvider {
                         // other reads, because a table dump pays it once per
                         // cell (issue #650).
                         (
-                            self.get_description(aref).ok().filter(|s| !s.is_empty()),
+                            reads
+                                .description
+                                .get_or_init(|| {
+                                    self.get_description(aref).ok().filter(|s| !s.is_empty())
+                                })
+                                .clone(),
                             self.read_table_metadata(aref, role, role_num, &role_name, ifaces),
                         )
                     },
@@ -1707,6 +1733,7 @@ impl LinuxProvider {
                             || {
                                 self.parse_states_with_bits(
                                     aref,
+                                    reads,
                                     role,
                                     is_password_role(&role_name, role_num),
                                 )
@@ -1726,7 +1753,7 @@ impl LinuxProvider {
                                 if let Some(actions) = prefetched_menu_actions {
                                     actions
                                 } else if role_has_actions(role) {
-                                    self.get_actions(aref)
+                                    reads.actions.get_or_init(|| self.get_actions(aref)).clone()
                                 } else {
                                     Ok((vec![], HashMap::new()))
                                 }
@@ -1747,7 +1774,7 @@ impl LinuxProvider {
                                         "org.a11y.atspi.Value",
                                     ) {
                                         (
-                                            proxy.get_property::<f64>("CurrentValue").ok(),
+                                            self.current_value(aref, reads),
                                             proxy.get_property::<f64>("MinimumValue").ok(),
                                             proxy.get_property::<f64>("MaximumValue").ok(),
                                         )
@@ -2090,19 +2117,16 @@ impl LinuxProvider {
     /// itself is not reported, because an unreadable property in a snapshot
     /// degrades to absent and `Unknown` is the reason's "absent".
     fn ancestor_facts(&self, aref: &AccessibleRef, memo: &AncestorMemo) -> Option<AncestorFacts> {
-        let key = (aref.bus_name.clone(), aref.path.clone());
-        if let Some(facts) = memo.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            return facts.clone();
-        }
-        // Two threads building siblings may both read the same ancestor
-        // before either stores it; the answers are the same, so the second
-        // insert is harmless.
-        let facts = self.read_ancestor_facts(aref).ok();
-        memo.0
+        // Publish the cell under the map lock, then release it before IPC.
+        let cell = memo
+            .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key, facts.clone());
-        facts
+            .entry(aref.clone())
+            .or_default()
+            .clone();
+        cell.get_or_init(|| self.read_ancestor_facts(aref).ok())
+            .clone()
     }
 
     fn read_ancestor_facts(&self, aref: &AccessibleRef) -> Result<AncestorFacts> {
@@ -2227,10 +2251,11 @@ impl LinuxProvider {
     fn parse_states_with_bits(
         &self,
         aref: &AccessibleRef,
+        reads: &QueryReads,
         role: Role,
         password: bool,
     ) -> (StateSet, u64, bool) {
-        let (bits, state_read_ok) = self.state_bits(aref);
+        let (bits, state_read_ok) = *reads.state_bits.get_or_init(|| self.state_bits(aref));
         (
             Self::decode_states(bits, state_read_ok, role, password),
             bits,
@@ -2765,14 +2790,18 @@ impl LinuxProvider {
     /// Resolve the mapped Role for an accessible ref (1-3 D-Bus calls, plus
     /// an Action probe for AT-SPI `menu`, whose meaning is ambiguous on GTK 3).
     fn resolve_role(&self, aref: &AccessibleRef) -> Role {
-        self.resolve_role_with_number(aref, self.get_role_number(aref).unwrap_or(0), &mut None)
+        self.resolve_role_with_number(
+            aref,
+            self.get_role_number(aref).unwrap_or(0),
+            &QueryReads::default(),
+        )
     }
 
     fn resolve_role_with_number(
         &self,
         aref: &AccessibleRef,
         role_num: u32,
-        role_name: &mut Option<String>,
+        reads: &QueryReads,
     ) -> Role {
         // The name is only consulted when the number does not map, so it is
         // not read at all on the common path.
@@ -2780,15 +2809,17 @@ impl LinuxProvider {
             Some(role) => role,
             None => role_from_atspi(
                 role_num,
-                role_name.get_or_insert_with(|| self.get_role_name(aref).unwrap_or_default()),
+                reads
+                    .role_name
+                    .get_or_init(|| self.get_role_name(aref).unwrap_or_default()),
             ),
         };
-        let role = self.refine_text_role(coarse, aref);
+        let role = self.refine_text_role(coarse, aref, reads);
         if role == Role::Menu {
             // Like the role reads above, a failed read refines with no
             // evidence, so the role stays `Menu`; the failure is logged.
-            match self.get_actions(aref) {
-                Ok((actions, _)) => refine_menu_role(role, &actions),
+            match reads.actions.get_or_init(|| self.get_actions(aref)) {
+                Ok((actions, _)) => refine_menu_role(role, actions),
                 Err(e) => {
                     log::debug!(
                         "actions of {}{} unread while resolving its role: {e}",
@@ -2861,7 +2892,8 @@ impl LinuxProvider {
         aref: &AccessibleRef,
         simple: &SimpleSelector,
         pid: Option<u32>,
-        reads: &mut QueryReads,
+        reads: &QueryReads,
+        memo: &AncestorMemo,
     ) -> bool {
         // These values are already in the reference. Check them before any
         // remote selector reads, regardless of their order in the clause.
@@ -2883,15 +2915,8 @@ impl LinuxProvider {
                 .iter()
                 .any(|f| matches!(f.attr.as_str(), "role" | "checked"));
         let role = if needs_role {
-            Some(*reads.role.get_or_insert_with(|| {
-                if reads.role_number.is_none() {
-                    reads.role_number = self.get_role_number(aref).ok();
-                }
-                self.resolve_role_with_number(
-                    aref,
-                    reads.role_number.unwrap_or(0),
-                    &mut reads.role_name,
-                )
+            Some(*reads.role.get_or_init(|| {
+                self.resolve_role_with_number(aref, reads.number(self, aref).unwrap_or(0), reads)
             }))
         } else {
             None
@@ -2902,7 +2927,7 @@ impl LinuxProvider {
             Some(RoleMatch::Platform(expected)) => {
                 let role_name = reads
                     .role_name
-                    .get_or_insert_with(|| self.get_role_name(aref).unwrap_or_default());
+                    .get_or_init(|| self.get_role_name(aref).unwrap_or_default());
                 if role_name != expected {
                     return false;
                 }
@@ -2920,29 +2945,25 @@ impl LinuxProvider {
                 "name" => {
                     let name = reads
                         .name
-                        .get_or_insert_with(|| self.get_name(aref).ok().filter(|s| !s.is_empty()));
+                        .get_or_init(|| self.get_name(aref).ok().filter(|s| !s.is_empty()));
                     // StaticText can carry its name in the Text interface.
                     matches(if name.is_none() && role == Some(Role::StaticText) {
-                        self.query_value(aref, &mut reads.value)
+                        self.query_value(aref, reads)
                     } else {
                         name.as_deref()
                     })
                 }
-                "value" => matches(self.query_value(aref, &mut reads.value)),
+                "value" => matches(self.query_value(aref, reads)),
                 "description" => matches(
                     reads
                         .description
-                        .get_or_insert_with(|| {
-                            self.get_description(aref).ok().filter(|s| !s.is_empty())
-                        })
+                        .get_or_init(|| self.get_description(aref).ok().filter(|s| !s.is_empty()))
                         .as_deref(),
                 ),
                 "enabled" | "visible" | "focused" | "active" | "focusable" | "selected"
                 | "editable" | "modal" | "required" | "busy" | "expanded" | "checked" => {
                     let states = states.get_or_insert_with(|| {
-                        let (bits, ok) = *reads
-                            .state_bits
-                            .get_or_insert_with(|| self.state_bits(aref));
+                        let (bits, ok) = *reads.state_bits.get_or_init(|| self.state_bits(aref));
                         Self::decode_states(bits, ok, role.unwrap_or(Role::Unknown), false)
                     });
                     matches(state_attr_to_string(attr, states).as_deref())
@@ -2955,24 +2976,24 @@ impl LinuxProvider {
                 _ => {
                     // Compound reference filters and other fields that depend
                     // on snapshots retain the shared matcher's semantics.
-                    let snapshot = reads.snapshot.get_or_insert_with(|| {
-                        let mut snapshot = self.read_element_data_in(
-                            aref,
-                            pid,
-                            &AncestorMemo::default(),
-                            reads.role_number,
-                        );
-                        // Window facts bind to a registered handle. Keep the
-                        // normal window read at materialization time as well.
+                    // Never hold an initializing cell across Rayon joins:
+                    // a worker may steal a second visit to this same node.
+                    if reads.snapshot.get().is_none() {
+                        let mut snapshot = self.read_element_data_in(aref, pid, memo, reads);
+                        // Window facts bind to a registered handle. Keep it
+                        // with the snapshot so we do not register it twice.
                         if !handle_is_reusable(snapshot.data.role) {
                             snapshot = QuerySnapshot {
                                 data: self.register_snapshot(aref, snapshot),
                                 action_indices: None,
                             };
                         }
-                        Arc::new(snapshot)
-                    });
-                    return matches_simple(&snapshot.data, simple);
+                        let _ = reads.snapshot.set(Box::new(snapshot));
+                    }
+                    return reads
+                        .snapshot
+                        .get()
+                        .is_some_and(|snapshot| matches_simple(&snapshot.data, simple));
                 }
             };
             if !matched {
@@ -2982,15 +3003,14 @@ impl LinuxProvider {
         true
     }
 
-    fn query_value<'a>(
-        &self,
-        aref: &AccessibleRef,
-        value: &'a mut Option<Option<String>>,
-    ) -> Option<&'a str> {
-        value
-            .get_or_insert_with(|| {
-                let ifaces = self.get_interfaces(aref).unwrap_or_default();
-                self.get_value(aref, ifaces)
+    fn query_value<'a>(&self, aref: &AccessibleRef, reads: &'a QueryReads) -> Option<&'a str> {
+        reads
+            .value
+            .get_or_init(|| {
+                let ifaces = *reads
+                    .interfaces
+                    .get_or_init(|| self.get_interfaces(aref).unwrap_or_default());
+                self.get_value(aref, ifaces, reads)
             })
             .as_deref()
     }
@@ -3001,13 +3021,27 @@ impl LinuxProvider {
         pid: Option<u32>,
         memo: &AncestorMemo,
     ) -> ElementData {
-        if let Some(snapshot) = hit.snapshot {
-            // Register only selected matches, keeping handles and action
-            // indices live even if the walk touched many rejected nodes.
-            self.register_snapshot(&hit.aref, Arc::unwrap_or_clone(snapshot))
-        } else {
-            self.build_element_data_in(&hit.aref, pid, memo, hit.role_number)
+        let snapshot = match Arc::try_unwrap(hit.reads) {
+            Ok(mut reads) => match reads.snapshot.take() {
+                Some(snapshot) => *snapshot,
+                None => self.read_element_data_in(&hit.aref, pid, memo, &reads),
+            },
+            // A compound selector can consume the same candidate in several
+            // clauses, processed one clause at a time.
+            Err(reads) => {
+                if let Some(snapshot) = reads.snapshot.get() {
+                    snapshot.as_ref().clone()
+                } else {
+                    let snapshot = self.read_element_data_in(&hit.aref, pid, memo, &reads);
+                    let _ = reads.snapshot.set(Box::new(snapshot.clone()));
+                    snapshot
+                }
+            }
+        };
+        if snapshot.data.handle != 0 {
+            return snapshot.data;
         }
+        self.register_snapshot(&hit.aref, snapshot)
     }
 
     /// Select flat matches in document order before building snapshots.
@@ -3028,7 +3062,8 @@ impl LinuxProvider {
             .collect();
         let start = self.get_cached(root.handle)?;
         let mut walk = QueryWalk {
-            prefetch: QueryPrefetch::default(),
+            ancestors: Arc::default(),
+            cache: Arc::default(),
             clauses: &clauses,
             max_depth,
             limit: first_stage_limit,
@@ -3041,8 +3076,18 @@ impl LinuxProvider {
                 .into_iter()
                 .collect());
         }
-        walk.prefetch = self.query_prefetch(&start, &walk);
-        let hits = self.collect_matching_refs_group(&start, 0, &walk)?;
+        walk.cache = Arc::new(self.query_prefetch(&start, &walk));
+        self.select_flat_hits(&start, &walk, limit)
+    }
+
+    fn select_flat_hits(
+        &self,
+        start: &AccessibleRef,
+        walk: &QueryWalk<'_>,
+        limit: Option<usize>,
+    ) -> Result<Vec<QueryMatch>> {
+        let clauses = walk.clauses;
+        let hits = self.collect_matching_refs_group(start, 0, walk)?;
         let mut positions = vec![0; clauses.len()];
         let mut seen = HashSet::new();
         Ok(hits
@@ -3060,6 +3105,27 @@ impl LinuxProvider {
             })
             .take(limit.unwrap_or(usize::MAX))
             .collect())
+    }
+
+    fn read_children_in(
+        &self,
+        element_data: &ElementData,
+        budget: usize,
+        memo: Arc<AncestorMemo>,
+    ) -> Result<(usize, Box<dyn Iterator<Item = ElementData> + '_>)> {
+        let refs = self.element_child_refs(element_data, None)?;
+        let total = refs.len();
+        let refs = refs.into_iter();
+        let pid = element_data.pid;
+        let prefix = self.build_child_snapshots(&refs.as_slice()[..budget.min(total)], pid, &memo);
+        // The tail is demanded only if cycle detection frees a prefix slot.
+        let tail = refs.skip(budget.min(total));
+        Ok((
+            total,
+            Box::new(prefix.into_iter().chain(
+                tail.map(move |(r, role)| self.build_element_data_in(&r, pid, &memo, role)),
+            )),
+        ))
     }
 
     fn build_child_snapshots(
@@ -3080,7 +3146,16 @@ impl LinuxProvider {
     fn element_child_refs(
         &self,
         element_data: &ElementData,
+        cache: Option<&QueryCache>,
     ) -> Result<Vec<(AccessibleRef, Option<u32>)>> {
+        let children_of = |node: &AccessibleRef| match cache {
+            Some(cache) => cache.children(self, node),
+            None => self.live_atspi_children(node),
+        };
+        let number = |node: &AccessibleRef| match cache {
+            Some(cache) => cache.reads(node).number(self, node),
+            None => self.get_role_number(node).ok(),
+        };
         let aref = self.get_cached(element_data.handle)?;
         // A node destroyed after its snapshot has no live descendants.
         // Keep genuine D-Bus failures visible; do not run the Chromium
@@ -3089,7 +3164,7 @@ impl LinuxProvider {
         // A destroyed node is stale, not childless: core's tree
         // walks drop a child that went stale mid-walk, and a caller
         // holding the node learns it is gone.
-        let Some(children) = self.live_atspi_children(&aref)? else {
+        let Some(children) = children_of(&aref)? else {
             return Err(Error::stale(
                 xa11y_core::StaleReason::Removed,
                 xa11y_core::error::stale_subject(element_data),
@@ -3099,18 +3174,24 @@ impl LinuxProvider {
         // Pre-filter invalid refs and flatten nested application nodes,
         // collecting the concrete refs to build in parallel.
         let mut to_build = Vec::new();
-        for child_ref in &children {
-            if child_ref.path == "/org/a11y/atspi/null"
-                || child_ref.bus_name.is_empty()
-                || child_ref.path.is_empty()
-            {
+        let roles = children
+            .par_iter()
+            .map(carry_deadline(|child: &AccessibleRef| {
+                if child.is_null() {
+                    None
+                } else {
+                    number(child)
+                }
+            }))
+            .collect::<Vec<_>>();
+        for (child_ref, role_number) in children.iter().zip(roles) {
+            if child_ref.is_null() {
                 continue;
             }
-            let role_number = self.get_role_number(child_ref).ok();
             if role_number == Some(ATSPI_ROLE_APPLICATION) {
                 // Nested application objects can also disappear between
                 // enumeration and this read. Prune only confirmed absence.
-                let grandchildren = match self.live_atspi_children(child_ref) {
+                let grandchildren = match children_of(child_ref) {
                     Ok(Some(grandchildren)) => grandchildren,
                     Ok(None) | Err(Error::ElementStale { .. }) => continue,
                     Err(err) => return Err(err),
@@ -3122,7 +3203,7 @@ impl LinuxProvider {
                     {
                         continue;
                     }
-                    let gc_role = self.get_role_number(&gc_ref).ok();
+                    let gc_role = number(&gc_ref);
                     if gc_role == Some(ATSPI_ROLE_APPLICATION) {
                         continue;
                     }
@@ -3146,30 +3227,26 @@ impl LinuxProvider {
         &self,
         child: AccessibleRef,
         registry: bool,
-        prefetch: &QueryPrefetch,
-        mut visit: impl FnMut(AccessibleRef, Option<u32>) -> Result<Option<T>>,
+        cache: &QueryCache,
+        mut visit: impl FnMut(AccessibleRef, Arc<QueryReads>) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         if child.is_null() {
             return Ok(None);
         }
-        let role = if registry {
-            None
-        } else {
-            prefetch.role(self, &child)
-        };
-        if role != Some(ATSPI_ROLE_APPLICATION) {
-            return visit(child, role);
+        let reads = cache.reads(&child);
+        if registry || reads.number(self, &child) != Some(ATSPI_ROLE_APPLICATION) {
+            return visit(child, reads);
         }
         // As in the live walk, a nested application with unreadable children
         // contributes no grandchildren.
-        let Ok(Some(grandchildren)) = prefetch.children(self, &child) else {
+        let Ok(Some(grandchildren)) = cache.children(self, &child) else {
             return Ok(None);
         };
         for grandchild in grandchildren {
             if !grandchild.is_null() {
-                let role = prefetch.role(self, &grandchild);
-                if role != Some(ATSPI_ROLE_APPLICATION) {
-                    if let Some(hit) = visit(grandchild, role)? {
+                let reads = cache.reads(&grandchild);
+                if reads.number(self, &grandchild) != Some(ATSPI_ROLE_APPLICATION) {
+                    if let Some(hit) = visit(grandchild, reads)? {
                         return Ok(Some(hit));
                     }
                 }
@@ -3189,42 +3266,24 @@ impl LinuxProvider {
         if depth > walk.max_depth {
             return Ok(None);
         }
-        let Some(children) = self.live_atspi_children(parent)? else {
+        let Some(children) = walk.cache.children(self, parent)? else {
             return Ok(None);
         };
         let registry = parent.bus_name == "org.a11y.atspi.Registry";
         let saw_child = std::sync::atomic::AtomicBool::new(false);
         let search = |child: &AccessibleRef| {
-            self.visit_query_child(
-                child.clone(),
-                registry,
-                &walk.prefetch,
-                |child, role_number| {
-                    saw_child.store(true, Ordering::Relaxed);
-                    let mut reads = QueryReads {
-                        role_number,
-                        ..Default::default()
-                    };
-                    if walk
-                        .clauses
-                        .iter()
-                        .any(|simple| self.matches_ref(&child, simple, walk.pid, &mut reads))
-                    {
-                        return Ok(Some(QueryMatch {
-                            aref: child,
-                            role_number: reads.role_number,
-                            snapshot: reads.snapshot.filter(|snapshot| {
-                                walk.output == QueryOutput::Elements
-                                    && handle_is_reusable(snapshot.data.role)
-                            }),
-                        }));
-                    }
-                    match self.first_query_match(&child, depth + 1, walk) {
-                        hit @ (Ok(_) | Err(Error::AccessibilityNotEnabled { .. })) => hit,
-                        Err(_) => Ok(None),
-                    }
-                },
-            )
+            self.visit_query_child(child.clone(), registry, &walk.cache, |child, reads| {
+                saw_child.store(true, Ordering::Relaxed);
+                if walk.clauses.iter().any(|simple| {
+                    self.matches_ref(&child, simple, walk.pid, &reads, &walk.ancestors)
+                }) {
+                    return Ok(Some(QueryMatch { aref: child, reads }));
+                }
+                match self.first_query_match(&child, depth + 1, walk) {
+                    hit @ (Ok(_) | Err(Error::AccessibilityNotEnabled { .. })) => hit,
+                    Err(_) => Ok(None),
+                }
+            })
         };
         let search_parallel = carry_deadline(|child: &AccessibleRef| search(child).transpose());
         // Selective existence probes often miss. Keep siblings concurrent so a
@@ -3248,7 +3307,7 @@ impl LinuxProvider {
             return hit.map(Some);
         }
         if !saw_child.load(Ordering::Relaxed) {
-            self.check_chromium_a11y_enabled(parent, None)?;
+            self.check_chromium_a11y_enabled(parent, walk.cache.role_hint(parent))?;
         }
         Ok(None)
     }
@@ -3272,19 +3331,28 @@ impl LinuxProvider {
             return Ok(vec![]);
         }
 
-        let Some(children) = walk.prefetch.children(self, parent)? else {
+        let Some(children) = walk.cache.children(self, parent)? else {
             return Ok(Vec::new());
         };
         let registry = parent.bus_name == "org.a11y.atspi.Registry";
-        let mut to_search = Vec::new();
-        for child in children {
-            self.visit_query_child(child, registry, &walk.prefetch, |child, role| {
-                to_search.push((child, role));
-                Ok(None::<()>)
-            })?;
-        }
+        // Overlap independent GetRole calls on wide containers. Indexed
+        // collection retains document order, including flattened children.
+        let to_search = children
+            .into_par_iter()
+            .map(carry_deadline(|child| {
+                let mut refs = Vec::new();
+                self.visit_query_child(child, registry, &walk.cache, |child, reads| {
+                    refs.push((child, reads));
+                    Ok(None::<()>)
+                })?;
+                Ok(refs)
+            }))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         if to_search.is_empty() {
-            self.check_chromium_a11y_enabled(parent, None)?;
+            self.check_chromium_a11y_enabled(parent, walk.cache.role_hint(parent))?;
         }
 
         // Process each child subtree in parallel: check match against every
@@ -3305,33 +3373,17 @@ impl LinuxProvider {
         let per_child: Vec<ChildBatch> = to_search
             .par_iter()
             .map(carry_deadline(
-                |(child, number): &(AccessibleRef, Option<u32>)| {
-                    let mut child_results: Vec<(usize, QueryMatch)> = Vec::new();
-                    let mut reads = QueryReads {
-                        role_number: *number,
-                        name: walk.prefetch.name(child),
-                        ..Default::default()
-                    };
+                |(child, reads): &(AccessibleRef, Arc<QueryReads>)| {
+                    let mut child_results = Vec::new();
                     for (idx, simple) in walk.clauses.iter().enumerate() {
-                        if self.matches_ref(child, simple, walk.pid, &mut reads) {
+                        if self.matches_ref(child, simple, walk.pid, reads, &walk.ancestors) {
                             child_results.push((
                                 idx,
                                 QueryMatch {
                                     aref: child.clone(),
-                                    role_number: reads.role_number,
-                                    snapshot: None,
+                                    reads: Arc::clone(reads),
                                 },
                             ));
-                        }
-                    }
-                    if let Some(snapshot) = reads.snapshot.filter(|snapshot| {
-                        walk.output == QueryOutput::Elements
-                            && handle_is_reusable(snapshot.data.role)
-                    }) {
-                        // A later clause may have read the snapshot after a
-                        // previous clause matched this same reference.
-                        for (_, hit) in &mut child_results {
-                            hit.snapshot = Some(Arc::clone(&snapshot));
                         }
                     }
                     match self.collect_matching_refs_group(child, depth + 1, walk) {
@@ -3408,8 +3460,15 @@ impl Provider for LinuxProvider {
         let Some(element) = element else {
             return self.list_apps();
         };
-        let refs = self.element_child_refs(element)?;
+        let refs = self.element_child_refs(element, None)?;
         Ok(self.build_child_snapshots(&refs, element.pid, &AncestorMemo::default()))
+    }
+
+    fn traversal_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
+        let memo = Arc::new(AncestorMemo::default());
+        Some(Box::new(move |parent, budget| {
+            self.read_children_in(parent, budget, Arc::clone(&memo))
+        }))
     }
 
     fn capture_children(
@@ -3417,20 +3476,7 @@ impl Provider for LinuxProvider {
         element_data: &ElementData,
         budget: usize,
     ) -> Result<(usize, Box<dyn Iterator<Item = ElementData> + '_>)> {
-        let refs = self.element_child_refs(element_data)?;
-        let total = refs.len();
-        let refs = refs.into_iter();
-        let pid = element_data.pid;
-        let memo = AncestorMemo::default();
-        let prefix = self.build_child_snapshots(&refs.as_slice()[..budget.min(total)], pid, &memo);
-        // The tail is demanded only if cycle detection frees a prefix slot.
-        let tail = refs.skip(budget.min(total));
-        Ok((
-            total,
-            Box::new(prefix.into_iter().chain(
-                tail.map(move |(r, role)| self.build_element_data_in(&r, pid, &memo, role)),
-            )),
-        ))
+        self.read_children_in(element_data, budget, Arc::new(AncestorMemo::default()))
     }
 
     fn find_elements_prefix(
@@ -3544,14 +3590,15 @@ impl Provider for LinuxProvider {
         let start_ref = self.get_cached(root.handle)?;
         let pid_from_root = root.pid;
         let mut walk = QueryWalk {
-            prefetch: QueryPrefetch::default(),
+            ancestors: Arc::default(),
+            cache: Arc::default(),
             clauses: &firsts,
             max_depth: max_depth_val,
             limit: plan.first_stage_limit,
             pid: pid_from_root,
             output: QueryOutput::Elements,
         };
-        walk.prefetch = self.query_prefetch(&start_ref, &walk);
+        walk.cache = Arc::new(self.query_prefetch(&start_ref, &walk));
         let phase1 = self.collect_matching_refs_group(&start_ref, 0, &walk)?;
 
         // Bucket phase-1 hits by clause so each clause's tail can narrow
@@ -3581,14 +3628,11 @@ impl Provider for LinuxProvider {
                 None => hits,
             };
             // Build ElementData for this clause's phase-1 hits in parallel.
-            let memo = AncestorMemo::default();
+            let memo = &walk.ancestors;
             let phase1_data: Vec<(usize, ElementData)> = hits
                 .into_par_iter()
                 .map(carry_deadline(|(pos, node)| {
-                    (
-                        pos,
-                        self.materialize_query_match(node, pid_from_root, &memo),
-                    )
+                    (pos, self.materialize_query_match(node, pid_from_root, memo))
                 }))
                 .collect();
 
@@ -3602,11 +3646,45 @@ impl Provider for LinuxProvider {
             // walk_pos so the final sort puts it in doc order against
             // other clauses.
             for (anchor_pos, head) in phase1_data {
-                let narrowed = self.narrow_multi_segment(
+                let narrowed = xa11y_core::provider::narrow_with(
                     vec![head],
                     &clause.segments[1..],
-                    max_depth_val,
                     None,
+                    |parent| {
+                        let refs = self.element_child_refs(parent, Some(&walk.cache))?;
+                        Ok(refs
+                            .into_iter()
+                            .map(|(aref, _)| {
+                                let reads = walk.cache.reads(&aref);
+                                self.materialize_query_match(
+                                    QueryMatch { aref, reads },
+                                    parent.pid,
+                                    memo,
+                                )
+                            })
+                            .collect())
+                    },
+                    |parent, selector| {
+                        // This is a continuation of the same query. Reuse
+                        // observations, but start a fresh ordinal count.
+                        let tail = QueryWalk {
+                            clauses: &[&selector.segments[0].simple],
+                            ancestors: Arc::clone(memo),
+                            cache: Arc::clone(&walk.cache),
+                            max_depth: max_depth_val,
+                            limit: None,
+                            pid: parent.pid,
+                            output: QueryOutput::Elements,
+                        };
+                        let start = self.get_cached(parent.handle)?;
+                        Ok(self
+                            .select_flat_hits(&start, &tail, None)?
+                            .into_par_iter()
+                            .map(carry_deadline(|node| {
+                                self.materialize_query_match(node, parent.pid, memo)
+                            }))
+                            .collect())
+                    },
                 )?;
                 for n in narrowed {
                     merged.push((anchor_pos, n));
@@ -5201,7 +5279,7 @@ struct AncestorFacts {
 /// `None` records a failed read. Scoped to the call, so it never serves an
 /// answer older than the snapshot it is part of.
 #[derive(Default)]
-struct AncestorMemo(Mutex<HashMap<(String, String), Option<AncestorFacts>>>);
+struct AncestorMemo(Mutex<HashMap<AccessibleRef, Arc<OnceLock<Option<AncestorFacts>>>>>);
 
 /// AT-SPI roles that scroll their content: `List` (31), `ScrollPane` (49),
 /// `Table` (55), `Tree` (65), `TreeTable` (66), `Viewport` (68) and
@@ -8213,6 +8291,8 @@ mod tests {
     /// Per-object read counters for the simulated AT-SPI peer.
     #[derive(Default)]
     struct InterfaceProbes {
+        children: AtomicU64,
+        interfaces: AtomicU64,
         role: AtomicU64,
         name: AtomicU64,
         role_name: AtomicU64,
@@ -8243,6 +8323,7 @@ mod tests {
     #[zbus::interface(name = "org.a11y.atspi.Accessible")]
     impl InterfacePeer {
         fn get_children(&self) -> Vec<(String, zbus::zvariant::OwnedObjectPath)> {
+            self.probes.children.fetch_add(1, Ordering::SeqCst);
             self.children
                 .iter()
                 .map(|path| {
@@ -8277,6 +8358,7 @@ mod tests {
         }
 
         fn get_interfaces(&self) -> Vec<String> {
+            self.probes.interfaces.fetch_add(1, Ordering::SeqCst);
             self.interfaces.iter().map(|s| s.to_string()).collect()
         }
 
@@ -8395,6 +8477,10 @@ mod tests {
     }
 
     fn interface_peer_with_collection(collection: Option<Arc<AtomicU64>>) -> InterfaceFixture {
+        interface_graph(collection, false)
+    }
+
+    fn interface_graph(collection: Option<Arc<AtomicU64>>, shared: bool) -> InterfaceFixture {
         const ACC: &str = "org.a11y.atspi.Accessible";
         const TEXT: &str = "org.a11y.atspi.Text";
         const VALUE: &str = "org.a11y.atspi.Value";
@@ -8465,7 +8551,11 @@ mod tests {
                         InterfacePeer {
                             name,
                             role,
-                            children: vec![],
+                            children: if shared && path == "/plain" {
+                                vec!["/slider"]
+                            } else {
+                                vec![]
+                            },
                             interfaces,
                             probes: probes.clone(),
                         },
@@ -8655,6 +8745,79 @@ mod tests {
         assert_eq!(locator.count().expect("count disabled slider"), 0);
         assert_eq!(slider.name.load(Ordering::SeqCst), 2);
         assert_eq!(slider.state.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn shared_child_reuses_reads_across_combinators_and_union_clauses() {
+        let fx = interface_graph(None, true);
+        let app = xa11y_core::App::from_data(fx.provider.clone(), fx.root.clone());
+        let locator = app.locator(r#"button > slider, button slider, slider[name="Volume"]"#);
+        for round in 1..=2 {
+            let hits = locator.elements().expect("one shared slider");
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].numeric_value, Some(42.0));
+            for field in [
+                &fx.slider.role,
+                &fx.slider.name,
+                &fx.slider.state,
+                &fx.slider.interfaces,
+                &fx.slider.children,
+                &fx.plain.children,
+            ] {
+                assert_eq!(field.load(Ordering::SeqCst), round);
+            }
+            assert_eq!(fx.slider.value(), 3 * round as usize);
+        }
+    }
+
+    #[test]
+    fn concurrent_visits_share_fields_only_inside_one_query() {
+        let fx = interface_peer();
+        let node = AccessibleRef {
+            bus_name: "org.test.Ifaces".into(),
+            path: "/slider".into(),
+        };
+        for round in 1..=2 {
+            let cache = QueryCache::default();
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        assert_eq!(cache.reads(&node).number(&fx.provider, &node), Some(51));
+                        assert_eq!(
+                            cache.children(&fx.provider, &node).expect("children"),
+                            Some(vec![])
+                        );
+                    });
+                }
+            });
+            assert_eq!(fx.slider.role.load(Ordering::SeqCst), round);
+            assert_eq!(fx.slider.children.load(Ordering::SeqCst), round);
+        }
+    }
+
+    #[test]
+    fn selector_and_materialization_share_raw_reads_but_each_poll_is_fresh() {
+        let fx = interface_peer();
+        let app = xa11y_core::App::from_data(fx.provider.clone(), fx.root.clone());
+        let slider = &fx.slider;
+        let locator = app.locator(r#"slider[name="Volume"][value="42"][enabled="true"], slider[name^="Vol"][enabled="false"]"#);
+        for (poll, enabled) in [(1, true), (2, false)] {
+            slider.enabled.store(enabled, Ordering::SeqCst);
+            let hits = locator.elements().expect("matching slider");
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].states.enabled, enabled);
+            assert_eq!(hits[0].numeric_value, Some(42.0));
+            assert_eq!(slider.name.load(Ordering::SeqCst), poll);
+            assert_eq!(slider.state.load(Ordering::SeqCst), poll);
+            assert_eq!(slider.interfaces.load(Ordering::SeqCst), poll);
+            // CurrentValue serves both the string filter and numeric field.
+            assert_eq!(slider.value(), 3 * poll as usize);
+        }
+        let first = locator.first().element().expect("first slider");
+        assert!(!first.states.enabled);
+        assert_eq!(slider.name.load(Ordering::SeqCst), 3);
+        assert_eq!(slider.state.load(Ordering::SeqCst), 3);
+        assert_eq!(slider.value(), 9);
     }
 
     #[test]
@@ -9691,16 +9854,30 @@ mod tests {
             ("/panel", panel),
         ]);
         let memo = AncestorMemo::default();
-        for path in ["/a", "/b"] {
-            assert_eq!(
-                provider.ancestor_hidden_reason(&climb_ref(path), &Ok(Some(BELOW)), &memo),
-                HiddenReason::ScrolledOut
-            );
-        }
+        std::thread::scope(|scope| {
+            for path in ["/a", "/b"] {
+                let (provider, memo) = (&provider, &memo);
+                scope.spawn(move || {
+                    assert_eq!(
+                        provider.ancestor_hidden_reason(&climb_ref(path), &Ok(Some(BELOW)), memo),
+                        HiddenReason::ScrolledOut
+                    )
+                });
+            }
+        });
         let reads = |n: &std::sync::Arc<std::sync::atomic::AtomicUsize>| {
             n.load(std::sync::atomic::Ordering::SeqCst)
         };
         assert_eq!((reads(&pane_reads), reads(&panel_reads)), (1, 1));
+        assert_eq!(
+            provider.ancestor_hidden_reason(
+                &climb_ref("/a"),
+                &Ok(Some(BELOW)),
+                &AncestorMemo::default()
+            ),
+            HiddenReason::ScrolledOut
+        );
+        assert_eq!((reads(&pane_reads), reads(&panel_reads)), (2, 2));
     }
 
     #[test]

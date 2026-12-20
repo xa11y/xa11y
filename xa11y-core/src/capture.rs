@@ -589,6 +589,9 @@ fn walk<'a>(
     let mut identities = true;
     let (_, root) = note_identity(&[], Raw::new(root, None, 0), &mut identities, &mut stats);
     let backend = root.identity.as_ref().map(NodeIdentity::backend);
+    // The closure is dropped even on cancellation, timeout or provider error.
+    let walk_provider = Arc::clone(root.element.provider());
+    let reader = walk_provider.traversal_reader();
     let mut raw = vec![root];
 
     let mut root_children = Some(root_children);
@@ -623,9 +626,16 @@ fn walk<'a>(
         stats.children_reads += 1;
         let provider = Arc::clone(raw[i].element.provider());
         let budget = options.max_nodes - raw.len();
-        let read = match root_children.take() {
-            Some(read_root) => read_root(budget),
-            None => Element::capture_children(&raw[i].element, &provider, budget),
+        let read = match (root_children.take(), &reader) {
+            (Some(read_root), _) => read_root(budget),
+            (None, Some(read)) => read(&raw[i].element, budget).map(|(total, children)| {
+                let elements = children.map(|data| Element::new(data, Arc::clone(&provider)));
+                (
+                    total,
+                    Box::new(elements) as Box<dyn Iterator<Item = Element>>,
+                )
+            }),
+            (None, None) => Element::capture_children(&raw[i].element, &provider, budget),
         };
         // A read the time budget cut short is this node's failure, even
         // when the backend returned what it had (issue #531).

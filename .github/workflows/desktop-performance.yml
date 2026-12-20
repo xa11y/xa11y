@@ -28,6 +28,10 @@ on:
       - "scripts/grant_macos_tcc.sh"
   workflow_dispatch:
     inputs:
+      query_tail:
+        description: Collect 100 samples per large Electron selector for p95 and p99
+        type: boolean
+        default: false
       base_ref:
         description: Baseline commit or branch to compare with the selected head
         required: true
@@ -177,6 +181,9 @@ jobs:
           node -p "require('electron')"
 
       - name: Compare large Electron trees
+        env:
+          XA11Y_QUERY_SAMPLES: ${{ inputs.query_tail && '100' || '5' }}
+          XA11Y_TEST_SUITE_TIMEOUT: ${{ inputs.query_tail && '1800' || '900' }}
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         shell: bash
         run: |
