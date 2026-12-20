@@ -986,6 +986,7 @@ pub(crate) fn build_tree_node(
     max_depth: Option<usize>,
     root_children: impl FnOnce() -> crate::error::Result<Vec<Element>>,
 ) -> crate::error::Result<TreeNode> {
+    let reader = element.provider.traversal_reader();
     let mut path: Vec<TreeFrame> = Vec::new();
     let mut next = element.clone();
     let mut root_children = Some(root_children);
@@ -1015,6 +1016,11 @@ pub(crate) fn build_tree_node(
                 Vec::new()
             } else if let Some(read) = root_children.take() {
                 read()?
+            } else if let Some(read) = &reader {
+                read(&next.data, usize::MAX)?
+                    .1
+                    .map(|data| Element::new(data, Arc::clone(&next.provider)))
+                    .collect()
             } else {
                 next.children()?
             };

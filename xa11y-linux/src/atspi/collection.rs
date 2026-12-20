@@ -2,9 +2,10 @@
 //! The walk still starts at its actual root and visits real GetChildren edges,
 //! including children in other processes, in the provider's document order.
 
-use super::{AccessibleRef, LinuxProvider, QueryWalk};
+use super::{AccessibleRef, LinuxProvider, QueryReads, QueryWalk};
 use futures_util::{stream, StreamExt};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use xa11y_core::{Deadline, Error, Result};
 use zbus::zvariant::OwnedObjectPath;
@@ -13,9 +14,11 @@ const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const MAX_HINTS: usize = 512;
 const IN_FLIGHT_NODES: usize = 32;
 
+/// Created for exactly one walk. A repeated edge or overlapping clause
+/// reuses the same cells; failed speculative reads leave a cell empty.
 #[derive(Default)]
-pub(super) struct QueryPrefetch {
-    nodes: HashMap<AccessibleRef, PrefetchedNode>,
+pub(super) struct QueryCache {
+    nodes: Mutex<HashMap<AccessibleRef, Arc<QueryReads>>>,
 }
 
 struct PrefetchedNode {
@@ -24,20 +27,29 @@ struct PrefetchedNode {
     children: Option<Vec<AccessibleRef>>,
 }
 
-impl QueryPrefetch {
-    pub(super) fn role(&self, provider: &LinuxProvider, node: &AccessibleRef) -> Option<u32> {
-        self.nodes
-            .get(node)
-            .and_then(|r| r.role)
-            .or_else(|| provider.get_role_number(node).ok())
+impl QueryCache {
+    pub(super) fn reads(&self, node: &AccessibleRef) -> Arc<QueryReads> {
+        let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(reads) = nodes.get(node) {
+            return Arc::clone(reads);
+        }
+        let reads = Arc::new(QueryReads::default());
+        nodes.insert(node.clone(), Arc::clone(&reads));
+        reads
     }
 
-    pub(super) fn name(&self, node: &AccessibleRef) -> Option<Option<String>> {
-        self.nodes
-            .get(node)?
-            .name
-            .as_ref()
-            .map(|name| (!name.is_empty()).then(|| name.clone()))
+    // Empty Chromium leaves still need the window diagnostic. Most
+    // already have a role from the walk, so avoid another GetRole.
+    pub(super) fn role_hint(&self, node: &AccessibleRef) -> Option<xa11y_core::Role> {
+        let reads = self.reads(node);
+        reads.role.get().copied().or_else(|| {
+            reads
+                .role_number
+                .get()
+                .copied()
+                .flatten()
+                .and_then(super::try_map_atspi_role_number)
+        })
     }
 
     pub(super) fn children(
@@ -45,20 +57,16 @@ impl QueryPrefetch {
         provider: &LinuxProvider,
         node: &AccessibleRef,
     ) -> Result<Option<Vec<AccessibleRef>>> {
-        match self.nodes.get(node).and_then(|r| r.children.as_ref()) {
-            Some(children) => Ok(Some(children.clone())),
-            None => provider.live_atspi_children(node),
-        }
+        self.reads(node)
+            .children
+            .get_or_init(|| provider.live_atspi_children(node))
+            .clone()
     }
 }
 
 impl LinuxProvider {
-    pub(super) fn query_prefetch(
-        &self,
-        root: &AccessibleRef,
-        walk: &QueryWalk<'_>,
-    ) -> QueryPrefetch {
-        let mut result = QueryPrefetch::default();
+    pub(super) fn query_prefetch(&self, root: &AccessibleRef, walk: &QueryWalk<'_>) -> QueryCache {
+        let result = QueryCache::default();
         if walk.limit.is_some()
             || walk.max_depth != xa11y_core::MAX_TREE_DEPTH
             || xa11y_core::Deadline::current().is_some()
@@ -71,7 +79,7 @@ impl LinuxProvider {
         let deadline = Deadline::after(Duration::from_millis(60));
         if let Err(e) = deadline
             .clone()
-            .scope(|| self.prefetch_nodes(root, walk, &deadline, &mut result))
+            .scope(|| self.prefetch_nodes(root, walk, &deadline, &result))
         {
             // Discovery is optional. The authoritative reads on reachable nodes
             // below still diagnose an inaccessible, stale or unresponsive root.
@@ -89,7 +97,7 @@ impl LinuxProvider {
         root: &AccessibleRef,
         walk: &QueryWalk<'_>,
         deadline: &Deadline,
-        result: &mut QueryPrefetch,
+        result: &QueryCache,
     ) -> Result<()> {
         let hints = self.collection_hints(root)?;
         if hints.is_empty() {
@@ -106,7 +114,16 @@ impl LinuxProvider {
                     .map(|node| read_node(conn.inner(), node, need_name))
                     .buffer_unordered(IN_FLIGHT_NODES);
                 while let Some((node, record)) = reads.next().await {
-                    result.nodes.insert(node, record);
+                    let fields = result.reads(&node);
+                    if let Some(role) = record.role {
+                        let _ = fields.role_number.set(Some(role));
+                    }
+                    if let Some(name) = record.name {
+                        let _ = fields.name.set((!name.is_empty()).then_some(name));
+                    }
+                    if let Some(children) = record.children {
+                        let _ = fields.children.set(Ok(Some(children)));
+                    }
                 }
             },
             async {
@@ -140,12 +157,13 @@ impl LinuxProvider {
         let refs: Vec<(String, OwnedObjectPath)> = reply.body().deserialize().map_err(|e| {
             Error::platform(-1, format!("Collection.GetMatches decode failed: {e}"))
         })?;
+        let mut seen = std::collections::HashSet::new();
         Ok(refs
             .into_iter()
             .take(MAX_HINTS)
             .filter(|(bus, _)| bus == &root.bus_name)
             .map(AccessibleRef::from)
-            .filter(|r| !r.is_null())
+            .filter(|r| !r.is_null() && seen.insert(r.clone()))
             .collect())
     }
 }

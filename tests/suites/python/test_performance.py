@@ -6,6 +6,7 @@ import platform
 import statistics
 import time
 from collections import Counter
+from functools import partial
 
 import pytest
 
@@ -27,9 +28,11 @@ def large_measure(app_name, capsys):
 
 
 def _timer(app_name, capsys):
-    def run(label, operation, validate, reset=None, *, metadata=None):
+    def run(label, operation, validate, reset=None, *, metadata=None, repeats=5):
+        if repeats < 1:
+            raise ValueError("Need at least one timed sample")
         samples = []
-        for trial in range(6):
+        for trial in range(1 + repeats):
             start = time.perf_counter_ns()
             try:
                 result = operation()
@@ -44,6 +47,14 @@ def _timer(app_name, capsys):
             f"{platform.system()} {app_name.title()} {label}: median {statistics.median(samples)} ms, "
             f"samples {samples}"
         )
+        if repeats >= 100:
+            # Nearest-rank percentiles. Keep every sample in the artifact.
+            ordered = sorted(samples)
+            tail = {
+                f"p{p}_ms": ordered[(len(ordered) * p - 1) // 100]
+                for p in (95, 99)
+            }
+            metadata = {**(metadata or {}), **tail}
         if metadata:
             line += f" {metadata}"
         with capsys.disabled():
@@ -262,24 +273,31 @@ def test_dialog_latency_with_subscription(app, measure):
                 lambda node: node.name == "Close Dialog", close_dialog)
 
 
-def test_large_tree_queries(app, large_measure):
+@pytest.fixture
+def query_measure(large_measure):
+    # Long runs are opt-in. Keep full captures at five trials so a long
+    # selector comparison still fits the existing desktop job.
+    return partial(large_measure, repeats=int(os.getenv("XA11Y_QUERY_SAMPLES", "5")))
+
+
+def test_large_tree_queries(app, query_measure):
     for position, name in (("early", "OK"), ("late", "End of library")):
         match = app.locator(f'button[name="{name}"]').first()
-        large_measure(
+        query_measure(
             f"exact first {position}",
             match.element,
             lambda node, expected=name: node.name == expected,
         )
     missing = app.locator('button[name="Missing track"]')
-    large_measure("exact miss", missing.exists, lambda found: found is False)
+    query_measure("exact miss", missing.exists, lambda found: found is False)
     tracks = app.locator('button[name*="Play track"]')
-    large_measure("substring count", tracks.count, lambda count: count == 595)
+    query_measure("substring count", tracks.count, lambda count: count == 595)
     album = app.locator('[name="Album 594"] button').first()
-    large_measure(
+    query_measure(
         "descendant first", album.element, lambda node: node.name == "Play track 594"
     )
     union = app.locator('button[name*="Play track"], link')
-    large_measure("union all", union.elements, lambda nodes: len(nodes) == 595 + 378)
+    query_measure("union all", union.elements, lambda nodes: len(nodes) == 595 + 378)
 
 
 def test_large_tree_reads(app, large_measure):
