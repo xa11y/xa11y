@@ -146,7 +146,8 @@ jobs:
         working-directory: test-apps/electron
         run: |
           npm install
-          node_modules/.bin/electron --version
+          node -p "require('electron/package.json').version"
+          node -p "require('electron')"
 
       - name: Build identical release WPF fixture
         if: matrix.app == 'wpf'
