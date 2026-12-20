@@ -3,7 +3,9 @@
 //! Returns physical (device) pixels as RGBA8. Requires the Screen Recording
 //! TCC permission — checked at construction time, same as `MacOSProvider`.
 
-use xa11y_core::{CaptureMapping, Error, Point, Rect, Result, Screenshot, ScreenshotProvider};
+use xa11y_core::{
+    CaptureMapping, CaptureRegion, Error, Point, Rect, Result, Screenshot, ScreenshotProvider,
+};
 
 use crate::ax::MacOSProvider;
 
@@ -52,20 +54,14 @@ impl MacOSScreenshot {
     /// Capture, and report the **logical** screen coordinate of the returned
     /// image's pixel `(0, 0)`.
     ///
-    /// For a region that is the requested rect's origin. For a full capture it
+    /// For a region that is the pixel-aligned origin. For a full capture it
     /// is the captured display's `frame.origin`, which is `(0, 0)` only when
     /// `SCShareableContent.displays[0]` happens to be the display at the
     /// coordinate-space origin — on a multi-display Mac it often is not, and
     /// assuming `(0, 0)` misplaces everything a caller maps onto these pixels.
-    fn capture(&self, rect: Option<Rect>) -> Result<(Screenshot, Point)> {
+    fn capture(&self, rect: Option<CaptureRegion>) -> Result<(Screenshot, Point)> {
         let (use_rect, rx, ry, rw, rh) = match rect {
-            Some(r) => (
-                1_i32,
-                f64::from(r.x),
-                f64::from(r.y),
-                f64::from(r.width),
-                f64::from(r.height),
-            ),
+            Some(r) => (1_i32, r.x, r.y, r.width, r.height),
             None => (0, 0.0, 0.0, 0.0, 0.0),
         };
 
@@ -132,12 +128,15 @@ impl MacOSScreenshot {
                 -2 => Error::platform(-2, "SCScreenshotManager returned no image"),
                 -3 => Error::platform(-3, "pixel buffer allocation failed"),
                 -4 => Error::platform(-4, "bitmap context creation failed"),
-                -5 => Error::platform(-5, "requested rect has zero/negative dimensions"),
+                -5 => Error::invalid_action_data(
+                    "region is empty or out of range after scaling to whole pixels",
+                ),
                 -6 => sck_timeout(deadline.as_ref(), "SCShareableContent.getShareableContent"),
                 -7 => sck_timeout(
                     deadline.as_ref(),
                     "SCScreenshotManager.captureImageWithFilter",
                 ),
+                -8 => Error::platform(-8, "ScreenCaptureKit returned an invalid display scale"),
                 -9999 => Error::platform(-9999, "ObjC exception during capture"),
                 other => Error::platform(
                     i64::from(other),
@@ -163,11 +162,13 @@ impl MacOSScreenshot {
         // than truncate — a display at y = -899.5 must not become -899.
         let origin = Point::new(origin_x.round() as i32, origin_y.round() as i32);
 
-        Ok((
-            Screenshot::new(width, height, pixels_vec, scale as f32)
-                .with_mapping(CaptureMapping::single(origin, width, height, scale as f32)),
-            origin,
-        ))
+        let shot = Screenshot::new(width, height, pixels_vec, scale as f32);
+        let shot = if rect.is_some() {
+            shot.with_region_mapping(origin_x, origin_y, scale)?
+        } else {
+            shot.with_mapping(CaptureMapping::single(origin, width, height, scale as f32))
+        };
+        Ok((shot, origin))
     }
 }
 
@@ -177,9 +178,12 @@ impl ScreenshotProvider for MacOSScreenshot {
     }
 
     fn capture_region(&self, rect: Rect) -> Result<Screenshot> {
-        // The origin is `rect`'s own by contract, so there is nothing here the
-        // caller does not already have.
-        self.capture(Some(rect)).map(|(shot, _)| shot)
+        self.capture_area(rect.into())
+    }
+
+    fn capture_area(&self, area: CaptureRegion) -> Result<Screenshot> {
+        area.validate()?;
+        self.capture(Some(area)).map(|(shot, _)| shot)
     }
 }
 

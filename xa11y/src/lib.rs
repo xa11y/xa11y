@@ -83,7 +83,7 @@ pub use xa11y_core::{
 // `Screenshot` itself.
 pub use xa11y_core::screenshot;
 pub use xa11y_core::screenshot::{Annotated, LegendEntry, Omission, OmissionReason};
-pub use xa11y_core::{Screenshot, ScreenshotProvider};
+pub use xa11y_core::{CaptureRegion, Screenshot, ScreenshotProvider};
 
 // Re-export table/collection metadata and text-by-range (see
 // `xa11y_core::table` and `xa11y_core::text_api`).
@@ -328,8 +328,13 @@ pub fn screenshot() -> Result<Screenshot> {
 }
 
 /// Capture an explicit sub-rectangle of the screen.
-pub fn screenshot_region(rect: Rect) -> Result<Screenshot> {
-    screenshot_backend()?.capture_region(rect)
+///
+/// Fractional [`CaptureRegion`] edges are rounded inward on the native pixel grid.
+/// Read [`Screenshot::effective_region`] for the resulting desktop bounds.
+pub fn screenshot_region(rect: impl Into<CaptureRegion>) -> Result<Screenshot> {
+    let area = rect.into();
+    area.validate()?;
+    screenshot_backend()?.capture_area(area)
 }
 
 /// Capture the pixels under an element's current bounds.
@@ -338,7 +343,7 @@ pub fn screenshot_region(rect: Rect) -> Result<Screenshot> {
 /// window is **not** raised or activated — see the `screenshot` module docs.
 pub fn screenshot_element(element: &Element) -> Result<Screenshot> {
     let rect = element.bounds.ok_or(Error::NoElementBounds)?;
-    screenshot_backend()?.capture_region(rect)
+    screenshot_region(rect)
 }
 
 // ── Annotated screenshots ───────────────────────────────────────────────
@@ -458,21 +463,32 @@ pub const MAX_ANNOTATIONS: usize = 100;
 /// element that moves between the two is boxed where it was, which is the same
 /// race `screenshot_element` already has.
 pub fn screenshot_annotated(region: Option<Rect>, groups: &[Locator]) -> Result<Annotated> {
+    screenshot_annotated_region(region.map(Into::into), groups)
+}
+
+/// As [`screenshot_annotated`], accepting fractional desktop edges.
+pub fn screenshot_annotated_region(
+    region: Option<CaptureRegion>,
+    groups: &[Locator],
+) -> Result<Annotated> {
+    if let Some(area) = region {
+        area.validate()?;
+    }
     let (resolved, truncated) = resolve_groups(groups)?;
     let (annotations, mut legend, mut omitted) = plan_annotations(&resolved);
 
-    // The origin is where the capture's pixel (0, 0) sits in logical screen
-    // coordinates, and every box is placed relative to it. For a region that
-    // is the rect the caller asked for, by `capture_region`'s contract. For a
-    // full capture only the backend knows: Windows captures the virtual
-    // desktop, whose top-left goes negative as soon as a monitor sits left of
-    // or above the primary, and macOS captures a display that need not be at
-    // the coordinate-space origin. Assuming (0, 0) drew every box a monitor's
-    // width out of place and reported nothing, because the shifted rects still
-    // landed inside the wider image.
     let backend = screenshot_backend()?;
     let (shot, origin) = match region {
-        Some(rect) => (backend.capture_region(rect)?, Point::new(rect.x, rect.y)),
+        Some(area) => {
+            let shot = backend.capture_area(area)?;
+            // Mapped screenshots use their exact transform. Only a provider
+            // returning raw pixels needs the integral annotation fallback.
+            let bounds = shot.effective_region().unwrap_or(area);
+            (
+                shot,
+                Point::new(bounds.x.floor() as i32, bounds.y.floor() as i32),
+            )
+        }
         None => backend.capture_full()?,
     };
     let (drawn, skipped) = shot.annotate(&annotations, origin)?;

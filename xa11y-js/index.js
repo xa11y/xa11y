@@ -963,7 +963,8 @@ function annotationGroup(entry, at) {
  * With no arguments, captures the full primary display. Pass `element` to
  * capture the pixels under an element's current bounds, or `region` as
  * `{x, y, width, height}` to capture an explicit rectangle in logical
- * screen coordinates. Passing both throws `InvalidActionDataError`.
+ * screen coordinates. Fractional edges round inward after display scaling.
+ * Passing both throws `InvalidActionDataError`.
  *
  * `annotate` draws a numbered box over every element each locator matches and
  * fills in `legend` / `omitted` / `truncated` on the result. Each entry is one

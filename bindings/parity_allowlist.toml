@@ -53,6 +53,7 @@ opaque = [
     { type = "Key", reason = "Keys cross the boundary as strings (`enter`, `ctrl+a`); the enum is a parsing detail." },
     { type = "MouseButton", reason = "Exposed as the strings 'left' | 'right' | 'middle'." },
     { type = "Anchor", reason = "Exposed as the strings 'center' | 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right', or an (dx, dy) / [dx, dy] offset pair for Anchor::Offset." },
+    { type = "CaptureRegion", reason = "JS uses a rectangle object and Python uses an (x, y, width, height) tuple with fractional coordinates." },
     { type = "Rect", reason = "Python exposes a Rect class; JS returns a plain object literal typed in index.d.ts. Members are not mirrored uniformly, so they are covered by the per-binding type tests instead." },
     { type = "TreeNode", reason = "`tree()` returns nested plain data (dicts / objects), not a mirrored node class." },
     { type = "LegendEntry", reason = "Python exposes a frozen LegendEntry class; JS returns a plain object literal, typed by the generated native.d.ts and forwarded from index.d.ts. Same split as Rect — members are not mirrored uniformly, so they are covered by the per-binding type tests instead." },

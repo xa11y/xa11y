@@ -162,7 +162,9 @@ test('a screenshot region refuses coerced numbers before capturing', async () =>
   const ok = { x: 0, y: 0, width: 10, height: 10 };
   for (const [field, value] of [
     ['x', Number.NaN],
-    ['y', 1.5],
+    ['y', -(2 ** 32)],
+    ['height', 0],
+    ['width', 2 ** 32],
     ['width', -1],
     ['height', Number.POSITIVE_INFINITY],
   ]) {

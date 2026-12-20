@@ -98,6 +98,8 @@ Integration tests use shared helpers from `xa11y/tests/integ/mod.rs`:
    - Rich context that exists only in the message string. Bindings expose it as structured fields (exception attributes in Python, error properties in JS) so harnesses can act on it programmatically, not parse prose.
    - Unbounded diagnostics. Context is collected on the failure path only and is size-bounded (depth-limited tree snapshots, truncated candidate lists) — rich errors must never slow the success path or emit megabyte messages. In particular, never attach an expensive `Diagnosis` to an error that poll loops use as a retry signal; enrich at the point where the error actually reaches the user.
 
+7. **Callers provide geometry.** Preserve fractional coordinates through transforms and round for the operation only at the native boundary.
+
 ### Breaking a tenet
 
 These tenets are firm defaults, not absolutes. If a situation genuinely requires breaking one:

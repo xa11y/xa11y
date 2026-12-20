@@ -600,12 +600,10 @@ export interface ScreenshotOptions {
   /** Capture the pixels under this element's current bounds. */
   element?: Element;
   /**
-   * Capture a rectangle in logical screen coordinates. All four fields must
-   * be finite whole numbers. Origins are signed 32-bit integers and sizes
-   * are unsigned 32-bit integers. Use positive sizes for a nonempty crop.
-   * Fractional fields raise `InvalidActionDataError` (0.15.4 truncated them).
-   * To stay inside scaled bounds, ceil left/top and floor right/bottom,
-   * then subtract the rounded edges to get the size.
+   * Desktop rectangle with finite, possibly fractional coordinates and
+   * positive dimensions. Edges round inward on the native pixel grid.
+   * An empty or out-of-range result raises `InvalidActionDataError`.
+   * Read `shot.effectiveRegion` for the desktop bounds actually captured.
    */
   region?: Rect;
   /**
@@ -631,7 +629,7 @@ export interface ScreenshotOptions {
  * With no arguments, captures the full primary display. Pass `element` to
  * capture an element's bounds, or `region` to capture an explicit rectangle.
  * Passing both throws `InvalidActionDataError`. See {@link ScreenshotOptions.region}
- * for the whole-number requirement.
+ * for pixel alignment.
  *
  * @example
  * ```ts

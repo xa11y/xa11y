@@ -50,6 +50,8 @@ use crate::input::Point;
 
 pub mod annotate;
 pub mod legend;
+mod region;
+pub use region::CaptureRegion;
 
 pub use annotate::{tag_for, Annotation, ANNOTATION_PALETTE};
 pub use legend::{Annotated, LegendEntry, Omission, OmissionReason};
@@ -198,6 +200,15 @@ pub trait ScreenshotProvider: Send + Sync {
     /// capture the pixels at `rect`, so the capture's pixel `(0, 0)` is at
     /// `(rect.x, rect.y)` by contract.
     fn capture_region(&self, rect: Rect) -> Result<Screenshot>;
+
+    /// Capture fractional desktop bounds. Backends whose desktop grid
+    /// differs from image pixels override this to scale before rounding.
+    fn capture_area(&self, area: CaptureRegion) -> Result<Screenshot> {
+        let rect = area.inside_pixels(1.0)?;
+        let mut shot = self.capture_region(rect)?;
+        shot.effective_region = Some(rect.into());
+        Ok(shot)
+    }
 }
 
 /// A captured image: raw RGBA8 pixels plus dimensions and scale.
@@ -221,6 +232,13 @@ pub struct Screenshot {
     pub pixels: Vec<u8>,
     pub scale: f32,
     mapping: Option<CaptureMapping>,
+    effective_region: Option<CaptureRegion>,
+}
+
+impl From<Point> for (f64, f64) {
+    fn from(p: Point) -> Self {
+        (p.x.into(), p.y.into())
+    }
 }
 
 impl Screenshot {
@@ -236,6 +254,7 @@ impl Screenshot {
             pixels,
             scale,
             mapping: None,
+            effective_region: None,
         }
     }
 
@@ -249,6 +268,51 @@ impl Screenshot {
         self
     }
 
+    /// Actual desktop bounds of a region capture after pixel alignment.
+    /// Full desktop and unmapped images have no explicit region.
+    pub fn effective_region(&self) -> Option<CaptureRegion> {
+        self.effective_region
+    }
+
+    /// Build an exact one-display mapping for a pixel-aligned capture.
+    /// Use an enclosing logical segment and keep its sub-unit offset in
+    /// the same transform used for image crops and resizes.
+    #[doc(hidden)]
+    pub fn with_region_mapping(mut self, x: f64, y: f64, scale: f64) -> Result<Self> {
+        let region = CaptureRegion::new(
+            x,
+            y,
+            f64::from(self.width) / scale,
+            f64::from(self.height) / scale,
+        )?;
+        let width = (region.width + (x - x.floor())).ceil();
+        let height = (region.height + (y - y.floor())).ceil();
+        if width > f64::from(u32::MAX) || height > f64::from(u32::MAX) {
+            return Err(Error::invalid_action_data(
+                "region mapping exceeds desktop range",
+            ));
+        }
+        let image = Rect {
+            x: 0,
+            y: 0,
+            width: width as u32,
+            height: height as u32,
+        };
+        let mut mapping = CaptureMapping::new(vec![CaptureMappingSegment {
+            desktop: Rect {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+                ..image
+            },
+            image,
+        }]);
+        mapping.origin = (x - x.floor(), y - y.floor());
+        mapping.image_scale = (scale, scale);
+        self.mapping = Some(mapping);
+        self.effective_region = Some(region);
+        Ok(self)
+    }
+
     /// Whether this image can convert between desktop coordinates and its
     /// actual returned pixels.
     #[must_use]
@@ -260,19 +324,15 @@ impl Screenshot {
     ///
     /// Coordinates use pixel centres and half-open image bounds: `(0, 0)` is
     /// the centre of the top-left pixel, and `x == width` is outside.
-    pub fn desktop_to_image(&self, point: Point) -> Result<Point> {
+    pub fn desktop_to_image(&self, point: impl Into<(f64, f64)>) -> Result<Point> {
+        let point = point.into();
+        Point::try_from_f64(point.0, point.1)?;
         let mapping = self.mapping()?;
         mapping.validate()?;
         mapping
             .segments
             .iter()
-            .filter_map(|segment| {
-                map_point_f64(
-                    (f64::from(point.x), f64::from(point.y)),
-                    segment.desktop,
-                    segment.image,
-                )
-            })
+            .filter_map(|segment| map_point_f64(point, segment.desktop, segment.image))
             .map(|(x, y)| {
                 (
                     (x - mapping.origin.0) * mapping.image_scale.0,
@@ -291,11 +351,10 @@ impl Screenshot {
     /// The result can be passed to simulated input. If the backend recorded a
     /// display-layout identity, the conversion first verifies that the layout
     /// still matches the one captured.
-    pub fn image_to_desktop(&self, point: Point) -> Result<Point> {
-        if point.x < 0
-            || point.y < 0
-            || point.x as u32 >= self.width
-            || point.y as u32 >= self.height
+    pub fn image_to_desktop(&self, point: impl Into<(f64, f64)>) -> Result<Point> {
+        let (x, y) = point.into();
+        Point::try_from_f64(x, y)?;
+        if !(0.0..f64::from(self.width)).contains(&x) || !(0.0..f64::from(self.height)).contains(&y)
         {
             return Err(mapping_error("image point is outside the screenshot"));
         }
@@ -307,8 +366,8 @@ impl Screenshot {
             .find_map(|segment| {
                 map_point_f64(
                     (
-                        f64::from(point.x) / mapping.image_scale.0 + mapping.origin.0,
-                        f64::from(point.y) / mapping.image_scale.1 + mapping.origin.1,
+                        x / mapping.image_scale.0 + mapping.origin.0,
+                        y / mapping.image_scale.1 + mapping.origin.1,
                     ),
                     segment.image,
                     segment.desktop,
@@ -324,7 +383,12 @@ impl Screenshot {
     /// per display. Windows uses continuous physical desktop coordinates, but
     /// keeps segments separate to exclude pixels in display-layout holes.
     /// Empty intersections are omitted.
-    pub fn desktop_rect_to_image(&self, rect: Rect) -> Result<Vec<Rect>> {
+    pub fn desktop_rect_to_image(&self, rect: impl Into<CaptureRegion>) -> Result<Vec<Rect>> {
+        let rect = rect.into();
+        if rect.width == 0.0 || rect.height == 0.0 {
+            return Ok(Vec::new());
+        }
+        rect.validate()?;
         let mapping = self.mapping()?;
         mapping.validate()?;
         Ok(mapping
@@ -334,7 +398,14 @@ impl Screenshot {
                 if segment.image.width == 0 || segment.image.height == 0 {
                     return None;
                 }
-                let clipped = intersect_rect(rect, segment.desktop)?;
+                let bounds = CaptureRegion::from(segment.desktop);
+                let left = rect.x.max(bounds.x);
+                let top = rect.y.max(bounds.y);
+                let right = (rect.x + rect.width).min(bounds.x + bounds.width);
+                let bottom = (rect.y + rect.height).min(bounds.y + bounds.height);
+                if left >= right || top >= bottom {
+                    return None;
+                }
                 let from = segment.desktop;
                 let to = segment.image;
                 let x = |v: f64| {
@@ -349,14 +420,10 @@ impl Screenshot {
                         - mapping.origin.1)
                         * mapping.image_scale.1
                 };
-                let x0 = x(f64::from(clipped.x)).max(0.0).floor();
-                let y0 = y(f64::from(clipped.y)).max(0.0).floor();
-                let x1 = x(f64::from(clipped.x) + f64::from(clipped.width))
-                    .min(f64::from(self.width))
-                    .ceil();
-                let y1 = y(f64::from(clipped.y) + f64::from(clipped.height))
-                    .min(f64::from(self.height))
-                    .ceil();
+                let x0 = x(left).max(0.0).floor();
+                let y0 = y(top).max(0.0).floor();
+                let x1 = x(right).min(f64::from(self.width)).ceil();
+                let y1 = y(bottom).min(f64::from(self.height)).ceil();
                 (x1 > x0 && y1 > y0).then_some(Rect {
                     x: x0 as i32,
                     y: y0 as i32,
@@ -369,7 +436,8 @@ impl Screenshot {
 
     /// Crop using image-pixel coordinates, preserving and translating the
     /// capture mapping for the returned pixels.
-    pub fn crop(&self, rect: Rect) -> Result<Screenshot> {
+    pub fn crop(&self, rect: impl Into<CaptureRegion>) -> Result<Screenshot> {
+        let rect = rect.into().inside_pixels(1.0)?;
         let crop = intersect_rect(
             rect,
             Rect {
@@ -401,6 +469,16 @@ impl Screenshot {
             height: crop.height,
             pixels,
             scale: self.scale,
+            effective_region: self.effective_region.map(|r| {
+                let dx = r.width / f64::from(self.width);
+                let dy = r.height / f64::from(self.height);
+                CaptureRegion {
+                    x: r.x + f64::from(crop.x) * dx,
+                    y: r.y + f64::from(crop.y) * dy,
+                    width: f64::from(crop.width) * dx,
+                    height: f64::from(crop.height) * dy,
+                }
+            }),
             mapping,
         })
     }
@@ -437,6 +515,7 @@ impl Screenshot {
             width,
             height,
             pixels,
+            effective_region: self.effective_region,
             scale: self.scale * width as f32 / self.width.max(1) as f32,
             mapping,
         })
@@ -568,6 +647,54 @@ mod mapping_tests {
             1.0,
         )
         .with_mapping(mapping)
+    }
+
+    #[test]
+    fn fractional_region_maps_masks_and_survives_image_edits() {
+        let shot = Screenshot::new(203, 101, vec![0; 203 * 101 * 4], 2.0)
+            .with_region_mapping(-50.5, 2.5, 2.0)
+            .unwrap();
+        let region = shot.effective_region().unwrap();
+        assert_eq!(region, CaptureRegion::new(-50.5, 2.5, 101.5, 50.5).unwrap());
+        assert_eq!(
+            shot.desktop_to_image((-50.5, 2.5)).unwrap(),
+            Point::new(0, 0)
+        );
+        assert_eq!(
+            shot.desktop_to_image((-50.0, 3.0)).unwrap(),
+            Point::new(1, 1)
+        );
+        assert_eq!(
+            shot.desktop_rect_to_image(region).unwrap(),
+            vec![Rect {
+                x: 0,
+                y: 0,
+                width: 203,
+                height: 101
+            }]
+        );
+        let mask = CaptureRegion::new(-50.25, 2.75, 0.5, 0.5).unwrap();
+        assert_eq!(
+            shot.desktop_rect_to_image(mask).unwrap(),
+            vec![Rect {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2
+            }]
+        );
+        let crop = shot
+            .crop(CaptureRegion::new(0.5, 0.5, 4.5, 6.5).unwrap())
+            .unwrap();
+        let resized = crop.resize(8, 3).unwrap();
+        assert_eq!(
+            resized.effective_region().unwrap(),
+            CaptureRegion::new(-50., 3., 2., 3.).unwrap()
+        );
+        assert_eq!(
+            resized.desktop_to_image((-50., 3.)).unwrap(),
+            Point::new(0, 0)
+        );
     }
 
     #[test]

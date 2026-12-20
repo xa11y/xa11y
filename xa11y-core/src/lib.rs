@@ -74,7 +74,7 @@ pub use provider::Provider;
 pub use role::{unknown_role, Role};
 #[doc(hidden)]
 pub use screenshot::{CaptureMapping, CaptureMappingSegment};
-pub use screenshot::{Screenshot, ScreenshotProvider};
+pub use screenshot::{CaptureRegion, Screenshot, ScreenshotProvider};
 pub use selector::{Selector, SelectorGroup};
 #[doc(hidden)]
 pub use semantics::LiveRegionParts;

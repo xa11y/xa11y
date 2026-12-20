@@ -1938,6 +1938,9 @@ class Screenshot:
     @property
     def scale(self) -> float: ...
     @property
+    def effective_region(self) -> tuple[float, float, float, float] | None:
+        """Pixel-aligned desktop bounds for region captures, otherwise None."""
+    @property
     def mapping_available(self) -> bool:
         """Whether desktop/image coordinate conversion metadata is available."""
     @property
@@ -1958,13 +1961,13 @@ class Screenshot:
         """Encode the image as a PNG and return the bytes."""
     def save_png(self, path: str | bytes | object) -> None:
         """Encode as PNG and write to ``path``. Accepts ``str``, ``bytes`` or ``os.PathLike``."""
-    def desktop_to_image(self, x: int, y: int) -> tuple[int, int]:
+    def desktop_to_image(self, x: float, y: float) -> tuple[int, int]:
         """Convert a desktop point to a pixel in this image."""
-    def image_to_desktop(self, x: int, y: int) -> tuple[int, int]:
+    def image_to_desktop(self, x: float, y: float) -> tuple[int, int]:
         """Convert an image pixel to a desktop point suitable for input."""
-    def desktop_rect_to_image(self, x: int, y: int, width: int, height: int) -> list[Rect]:
+    def desktop_rect_to_image(self, x: float, y: float, width: float, height: float) -> list[Rect]:
         """Convert a desktop rectangle to one image rectangle per display piece."""
-    def crop(self, x: int, y: int, width: int, height: int) -> Screenshot:
+    def crop(self, x: float, y: float, width: float, height: float) -> Screenshot:
         """Crop by image pixels while preserving coordinate mapping."""
     def resize(self, width: int, height: int) -> Screenshot:
         """Resize image pixels while scaling coordinate mapping."""
@@ -2079,7 +2082,7 @@ def input_sim() -> InputSim:
 def screenshot(
     *,
     element: Element | None = None,
-    region: tuple[int, int, int, int] | None = None,
+    region: tuple[float, float, float, float] | None = None,
     annotate: list[Locator | str] | None = None,
 ) -> Screenshot:
     """Capture pixels from the screen.
@@ -2087,7 +2090,8 @@ def screenshot(
     With no arguments, captures the full primary display. Pass ``element``
     to capture the pixels under an element's current bounds, or ``region``
     as ``(x, y, width, height)`` to capture an explicit rectangle in logical
-    screen coordinates. Passing both raises ``ValueError``.
+    screen coordinates. Fractional edges round inward after display scaling.
+    Passing both raises ``ValueError``.
 
     ``annotate`` draws a numbered box over every element each locator
     matches, and fills in :attr:`Screenshot.legend`,

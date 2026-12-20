@@ -135,46 +135,30 @@ An element that matches a selector while falling outside the crop is reported
 under `omitted` instead. Boxes are never clamped to the edge, because a clamped
 box claims pixels that belong to something else.
 
-### Convert an X11 rectangle for JavaScript
+### Capture fractional desktop bounds
 
-When upgrading from 0.15.4 to 0.16.1, check any code that passes fractional
-values to `screenshot({ region })`. The older binding truncated them. They now
-raise `InvalidActionDataError`. Pointer targets still round down, but applying
-that rule to a crop can include pixels outside its left or top edge.
+Pass fractional edges directly to `screenshot`. Version 0.15.4 truncated
+them and 0.16.1 rejected them. xa11y now scales the edges before rounding
+inward. If the rectangle contains no whole pixel, the capture fails.
 
-Use the desktop geometry scale for the display. A fractional font setting
-alone does not mean X11 desktop coordinates are scaled. This example assumes
-two physical pixels per logical unit on both axes and a shared origin.
-To keep the capture inside the source rectangle, round the left and top
-edges up and the exclusive right and bottom edges down. Derive the size
-from those edges.
+On a 2× display with a shared origin, a physical rectangle
+starting at `(101, 5)` with size `203 × 101` maps to these desktop bounds.
+A fractional X11 font setting alone does not establish the desktop scale.
 
 ```js
-function insideAt2x({ x, y, width, height }) {
-  if (![x, y, width, height, x + width, y + height].every(Number.isSafeInteger)) {
-    throw new RangeError('Expected safe integer pixel geometry');
-  }
-  const left = Math.ceil(x / 2);
-  const top = Math.ceil(y / 2);
-  const right = Math.floor((x + width) / 2);
-  const bottom = Math.floor((y + height) / 2);
-  const w = right - left;
-  const h = bottom - top;
-  if ([left, top].some(n => n < -2147483648 || n > 2147483647) ||
-      [w, h].some(n => n <= 0 || n > 4294967295)) {
-    throw new RangeError('Empty or out-of-range screenshot region');
-  }
-  return { x: left, y: top, width: w, height: h };
-}
-
-const region = insideAt2x({ x: -101, y: 5, width: 203, height: 101 });
-// { x: -50, y: 3, width: 101, height: 50 }
+const region = { x: 50.5, y: 2.5, width: 101.5, height: 50.5 };
 const shot = await screenshot({ region });
+console.log(shot.effectiveRegion); // Same bounds at 2×, all 203 × 101 pixels
+const masks = shot.desktopRectToImage(region);
 ```
 
-If you draw your own masks, use this same `region` as the crop origin and
-extent when mapping to image pixels. For built-in annotations, pass
-`annotate` alongside `region` so the capture maps the boxes for you.
+On a 1× display, the same request starts at `(51, 3)` and covers
+`101 × 50` pixels. The same rule works left of the origin. An edge at
+`-50.5` becomes `-50` at 1× and stays at `-50.5` at 2×.
+
+For your own masks, pass the desktop bounds to `desktopRectToImage`.
+It rounds outward to cover every touched pixel and clips to the image.
+Built-in annotations use that mapping automatically.
 
 ## Read the legend
 
@@ -443,9 +427,9 @@ truncated: 37 more elements matched but were not described (cap: 100)
 not simultaneous, so an element that moves between them is boxed where it was.
 This is the race `screenshot_element` already has.
 
-**Boxes can sit a pixel off at fractional scale.** Position and size round
-independently when converting logical bounds to physical pixels, so at 1.5x a
-box edge can be one pixel away from the true edge.
+**Boxes include partially covered pixels.** At 1.5×, a right edge that
+maps to pixel coordinate 10.5 extends to 11 so the box covers the last
+half pixel.
 
 ## Errors
 

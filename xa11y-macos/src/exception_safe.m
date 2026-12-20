@@ -569,9 +569,9 @@ CFTypeRef safe_ax_value_create_cg_size(double width, double height) {
 // copy of the `__block` variables; a late image is leaked, once, on a path
 // that is already an error.
 // `out_origin_x` / `out_origin_y` receive the **logical** screen coordinate
-// that the returned image's pixel (0, 0) sits at: the requested rect's origin
+// that the returned image's pixel (0, 0) sits at: the pixel-aligned origin
 // for a region capture, and the captured display's `frame.origin` for a full
-// one. The display we capture is `content.displays[0]`, which is not
+// one. A full capture uses `content.displays[0]`, which is not
 // necessarily the display at (0, 0), so a caller that assumed (0, 0) would
 // place everything it maps onto these pixels off by that display's offset.
 // The earlier of `step_timeout_ms` from now and `total`, for one wait. Both
@@ -631,10 +631,19 @@ int safe_cg_capture_rgba(
         }
 
         SCDisplay *display = content.displays[0];
+        if (use_rect) {
+            for (SCDisplay *candidate in content.displays) {
+                if (CGRectContainsPoint(candidate.frame, CGPointMake(rect_x, rect_y))) {
+                    display = candidate;
+                    break;
+                }
+            }
+        }
         CGRect logical_bounds = display.frame;
-        double disp_scale = (logical_bounds.size.width > 0.0)
-            ? ((double)display.width / (double)logical_bounds.size.width)
-            : 1.0;
+        SCContentFilter *filter = [[SCContentFilter alloc]
+            initWithDisplay:display excludingWindows:@[]];
+        double disp_scale = filter.pointPixelScale;
+        if (!isfinite(disp_scale) || disp_scale <= 0) return -8;
 
         // Step 2: build the capture configuration.
         double src_x = use_rect ? rect_x : logical_bounds.origin.x;
@@ -642,12 +651,24 @@ int safe_cg_capture_rgba(
         double src_w = use_rect ? rect_w : logical_bounds.size.width;
         double src_h = use_rect ? rect_h : logical_bounds.size.height;
 
+        // Snap on the display-local pixel grid, retaining half-points on Retina.
+        if (use_rect) {
+            double x = src_x - logical_bounds.origin.x;
+            double y = src_y - logical_bounds.origin.y;
+            double left = ceil(x * disp_scale);
+            double top = ceil(y * disp_scale);
+            double width = floor((x + src_w) * disp_scale) - left;
+            double height = floor((y + src_h) * disp_scale) - top;
+            if (!(width >= 1 && width <= UINT32_MAX && height >= 1 && height <= UINT32_MAX)) return -5;
+            src_x = logical_bounds.origin.x + left / disp_scale;
+            src_y = logical_bounds.origin.y + top / disp_scale;
+            src_w = width / disp_scale;
+            src_h = height / disp_scale;
+        }
         size_t phys_w = (size_t)(src_w * disp_scale + 0.5);
         size_t phys_h = (size_t)(src_h * disp_scale + 0.5);
         if (phys_w == 0 || phys_h == 0) return -5;
 
-        SCContentFilter *filter = [[SCContentFilter alloc]
-            initWithDisplay:display excludingWindows:@[]];
         SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
         config.width = phys_w;
         config.height = phys_h;

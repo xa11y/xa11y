@@ -151,3 +151,9 @@ def test_screenshot_declares_legend_omitted_and_truncated():
     # capture needs a display.
     for name in ("legend", "omitted", "truncated"):
         assert inspect.isdatadescriptor(getattr(xa11y.Screenshot, name, None)), name
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), -1, 0, 2**32])
+def test_bad_region_size_rejected_before_capture(value):
+    with pytest.raises(xa11y.InvalidActionDataError, match=r"region\.width"):
+        xa11y.screenshot(region=(0.5, 0.5, value, 10))
