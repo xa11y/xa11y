@@ -986,7 +986,7 @@ pub(crate) fn build_tree_node(
     max_depth: Option<usize>,
     root_children: impl FnOnce() -> crate::error::Result<Vec<Element>>,
 ) -> crate::error::Result<TreeNode> {
-    let reader = element.provider.traversal_reader();
+    let reader = element.provider.tree_reader();
     let mut path: Vec<TreeFrame> = Vec::new();
     let mut next = element.clone();
     let mut root_children = Some(root_children);

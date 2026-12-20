@@ -135,6 +135,7 @@ extern "C" {
     fn safe_cf_retain(cf: CFTypeRef) -> CFTypeRef;
     fn safe_cf_release(cf: CFTypeRef);
     fn safe_cf_get_type_id(cf: CFTypeRef) -> u64;
+    fn checked_ax_child_count(value: CFTypeRef) -> CFIndex;
     fn safe_cf_array_get_count(arr: CFArrayRef) -> CFIndex;
     fn safe_cf_array_get_value(arr: CFArrayRef, idx: CFIndex) -> CFTypeRef;
     fn safe_cf_boolean_get_value(b: CFTypeRef) -> bool;
@@ -671,6 +672,13 @@ fn ffi_copy_attribute_value(
 ) -> i32 {
     #[cfg(test)]
     ax_counters::COPY_ATTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _call = xa11y_core::read_metrics::call("CopyAttribute", || {
+        if element.is_null() {
+            0
+        } else {
+            unsafe { safe_cf_hash(element as CFTypeRef) }
+        }
+    });
     ax_bounded(
         element,
         || format!("reading {}", attribute_name(attribute)),
@@ -684,6 +692,13 @@ fn ffi_copy_multiple_attribute_values(
     attributes: CFArrayRef,
     values: *mut CFArrayRef,
 ) -> i32 {
+    let _call = xa11y_core::read_metrics::call("CopyMultiple", || {
+        if element.is_null() {
+            0
+        } else {
+            unsafe { safe_cf_hash(element as CFTypeRef) }
+        }
+    });
     ax_bounded(
         element,
         || "reading an element's attributes".to_string(),
@@ -695,6 +710,13 @@ fn ffi_copy_multiple_attribute_values(
 fn ffi_copy_action_names(element: AXUIElementRef, names: *mut CFArrayRef) -> i32 {
     #[cfg(test)]
     ax_counters::COPY_ACTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _call = xa11y_core::read_metrics::call("CopyActions", || {
+        if element.is_null() {
+            0
+        } else {
+            unsafe { safe_cf_hash(element as CFTypeRef) }
+        }
+    });
     ax_bounded(
         element,
         || "reading an element's actions".to_string(),
@@ -1382,9 +1404,37 @@ fn captured_ax_role(data: &ElementData, ax: &AXElement) -> Result<String> {
         })
 }
 
+#[derive(Clone, Copy)]
+enum Listing {
+    Direct,
+    Search,
+    Tree,
+}
+
+fn borrowed_children(value: CFTypeRef) -> Option<Vec<AXElement>> {
+    // The caller holds the batch alive until each child is retained.
+    unsafe {
+        let count = checked_ax_child_count(value);
+        if count < 0 {
+            return None;
+        }
+        (0..count)
+            .map(|i| {
+                let child = safe_cf_array_get_value(value, i);
+                if child.is_null() || !safe_ax_is_element(child) {
+                    return None;
+                }
+                Some(AXElement::from_borrowed(child))
+            })
+            .collect()
+    }
+}
+
 /// A child from [`MacOSProvider::listed_children`], with the role strings the
 /// listing read.
 struct ListedChild {
+    children: Option<Vec<AXElement>>,
+    tree: Option<(Option<String>, Option<String>)>,
     ax: AXElement,
     role: String,
     subrole: Option<String>,
@@ -2070,6 +2120,27 @@ impl<const N: usize> BatchAttrs<N> {
         })
     }
 
+    /// Read AXValue as a string (handles CFString and CFNumber).
+    fn value_at(&self, index: usize) -> Option<String> {
+        let v = self.vals[index];
+        if v.is_null() {
+            return None;
+        }
+        unsafe {
+            let tid = safe_cf_get_type_id(v);
+            if tid == safe_cf_string_get_type_id() {
+                return cf_string(v);
+            }
+            if tid == safe_cf_number_get_type_id() {
+                let mut f: f64 = 0.0;
+                if safe_cf_number_get_value(v, CF_NUMBER_FLOAT64, &mut f as *mut _ as *mut c_void) {
+                    return Some(f.to_string());
+                }
+            }
+            None
+        }
+    }
+
     /// Read a value as a String (CFString).
     fn string(&self, idx: usize) -> Option<String> {
         let v = self.vals[idx];
@@ -2117,25 +2188,8 @@ impl BatchAttrs {
         rich::cf_range(self.vals[idx])
     }
 
-    /// Read AXValue as a string (handles CFString and CFNumber).
     fn value_string(&self) -> Option<String> {
-        let v = self.vals[attr_idx::VALUE];
-        if v.is_null() {
-            return None;
-        }
-        unsafe {
-            let tid = safe_cf_get_type_id(v);
-            if tid == safe_cf_string_get_type_id() {
-                return cf_string(v);
-            }
-            if tid == safe_cf_number_get_type_id() {
-                let mut f: f64 = 0.0;
-                if safe_cf_number_get_value(v, CF_NUMBER_FLOAT64, &mut f as *mut _ as *mut c_void) {
-                    return Some(f.to_string());
-                }
-            }
-            None
-        }
+        self.value_at(attr_idx::VALUE)
     }
 
     /// Read AXValue as an f64 number.
@@ -4286,6 +4340,9 @@ impl AxQueryReads {
     }
 
     fn name(&self, ax: AXUIElementRef, role: Role) -> &Option<String> {
+        if self.name.get().is_some() {
+            xa11y_core::read_metrics::hit();
+        }
         self.name.get_or_init(|| {
             accessible_name(
                 Some(role),
@@ -5266,22 +5323,79 @@ impl MacOSProvider {
         parent_role: Role,
         parent_ax_role: &str,
         parent_name: Option<&str>,
+        listing: Listing,
+        known: Option<&[AXElement]>,
     ) -> Result<Vec<ListedChild>> {
+        // Application roots use AXWindows and the menu bar even when
+        // AXChildren is empty. Other roles can trust a typed empty array.
+        if parent_role != Role::Application && known.is_some_and(<[_]>::is_empty) {
+            xa11y_core::read_metrics::hit();
+            return Ok(Vec::new());
+        }
         let children = match parent_role {
             Role::Application => app_top_level_children(parent.as_ptr())?,
-            _ => ax_children(parent.as_ptr()),
+            _ => known.map_or_else(
+                || ax_children(parent.as_ptr()),
+                |nodes| {
+                    xa11y_core::read_metrics::hit();
+                    nodes.to_vec()
+                },
+            ),
         };
         let listed: Vec<Option<ListedChild>> = children
             .into_par_iter()
             .map(carry_deadline(|ax: AXElement| {
-                let (role, subrole) = BatchAttrs::fetch_named(ax.as_ptr(), ["AXRole", "AXSubrole"])
-                    .and_then(|batch| Some((batch.string(0)?, batch.string(1))))
-                    .unwrap_or_else(|| {
-                        (
-                            ax_string(ax.as_ptr(), "AXRole").unwrap_or_default(),
-                            ax_string(ax.as_ptr(), "AXSubrole"),
-                        )
-                    });
+                let mut children = None;
+                let mut tree = None;
+                let (role, subrole) = match listing {
+                    Listing::Direct => {
+                        BatchAttrs::fetch_named(ax.as_ptr(), ["AXRole", "AXSubrole"])
+                            .and_then(|batch| Some((batch.string(0)?, batch.string(1))))
+                    }
+                    Listing::Search => {
+                        BatchAttrs::fetch_named(ax.as_ptr(), ["AXRole", "AXSubrole", "AXChildren"])
+                            .and_then(|batch| {
+                                children = borrowed_children(batch.vals[2]);
+                                Some((batch.string(0)?, batch.string(1)))
+                            })
+                    }
+                    Listing::Tree => BatchAttrs::fetch_named(
+                        ax.as_ptr(),
+                        ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue"],
+                    )
+                    .and_then(|batch| {
+                        let raw = batch.string(0)?;
+                        let sub = batch.string(1);
+                        let role = map_ax_role(&raw, sub.as_deref());
+                        if !matches!(role, Role::Window | Role::Dialog)
+                            && !rich::has_table_api(role, &raw)
+                        {
+                            let value = batch.value_at(4);
+                            let name = accessible_name(
+                                Some(role),
+                                batch.string(2),
+                                || value.clone(),
+                                || batch.string(3),
+                            );
+                            let value = if matches!(role, Role::CheckBox | Role::RadioButton) {
+                                None
+                            } else {
+                                value
+                            };
+                            tree = Some((
+                                xa11y_core::text::strip_bidi_opt(name),
+                                xa11y_core::text::strip_bidi_opt(value),
+                            ));
+                        }
+                        Some((raw, sub))
+                    }),
+                }
+                .unwrap_or_else(|| {
+                    (
+                        ax_string(ax.as_ptr(), "AXRole").unwrap_or_default(),
+                        ax_string(ax.as_ptr(), "AXSubrole"),
+                    )
+                });
                 let chrome = Self::should_filter_child_with_role(
                     parent_role,
                     parent_name,
@@ -5289,7 +5403,13 @@ impl MacOSProvider {
                     subrole.as_deref(),
                     &ax,
                 );
-                (!chrome).then_some(ListedChild { ax, role, subrole })
+                (!chrome).then_some(ListedChild {
+                    ax,
+                    role,
+                    subrole,
+                    children,
+                    tree,
+                })
             }))
             .collect();
         let listed: Vec<ListedChild> = listed.into_iter().flatten().collect();
@@ -5341,12 +5461,25 @@ impl MacOSProvider {
         depth: u32,
         max_depth: u32,
         limit: Option<usize>,
+        path: Option<xa11y_core::query_plan::Descendant<'_>>,
+        known: Option<&[AXElement]>,
     ) -> Result<Vec<(usize, AXElement)>> {
-        if depth > max_depth {
+        if depth > max_depth && path.and_then(|p| p.target(depth)).is_none() {
             return Ok(vec![]);
         }
 
-        let children = Self::listed_children(parent, parent_role, parent_ax_role, parent_name)?;
+        let children = Self::listed_children(
+            parent,
+            parent_role,
+            parent_ax_role,
+            parent_name,
+            if depth < max_depth || path.is_some() {
+                Listing::Search
+            } else {
+                Listing::Direct
+            },
+            known,
+        )?;
 
         // Process children in parallel: check each clause + recurse.
         let per_child_results: Vec<Vec<(usize, AXElement)>> = children
@@ -5357,21 +5490,37 @@ impl MacOSProvider {
                 let child_role = map_ax_role(&listed.role, listed.subrole.as_deref());
 
                 let reads = AxQueryReads::default();
+                let mut next = path;
                 for (idx, simple) in clauses.iter().enumerate() {
-                    if matches_ax_with_role(
-                        child.as_ptr(),
-                        simple,
-                        child_role,
-                        &listed.role,
-                        &reads,
-                        pid,
-                    ) {
+                    let matches = |selector| {
+                        matches_ax_with_role(
+                            child.as_ptr(),
+                            selector,
+                            child_role,
+                            &listed.role,
+                            &reads,
+                            pid,
+                        )
+                    };
+                    let head = depth <= max_depth && matches(simple);
+                    let emit = if let Some(p) = path {
+                        if head && live_query_value(validate_count_hit(child, pid))?.is_some() {
+                            next = Some(p.anchored(depth));
+                        }
+                        p.target(depth).is_some_and(matches)
+                    } else {
+                        head
+                    };
+                    if emit {
+                        let idx = path.and_then(|p| p.anchor(depth)).unwrap_or(idx);
                         child_results.push((idx, child.clone()));
                     }
                 }
 
                 // Recurse into subtree.
-                let child_name = (depth < max_depth && child_role == Role::Window)
+                let child_name = ((depth < max_depth
+                    || next.and_then(|p| p.target(depth + 1)).is_some())
+                    && child_role == Role::Window)
                     .then(|| reads.name(child.as_ptr(), child_role))
                     .and_then(|name| name.as_deref());
                 let sub = self.collect_matching_ax_group(
@@ -5384,6 +5533,8 @@ impl MacOSProvider {
                     depth + 1,
                     max_depth,
                     limit,
+                    next,
+                    listed.children.as_deref(),
                 )?;
                 child_results.extend(sub);
 
@@ -5403,6 +5554,9 @@ impl MacOSProvider {
                 }
             }
         }
+        if path.is_some() {
+            xa11y_core::query_plan::Descendant::merge(depth, &mut results);
+        }
         Ok(results)
     }
 
@@ -5414,10 +5568,16 @@ impl MacOSProvider {
         clauses: &[&SimpleSelector],
         pid: Option<u32>,
         depth_left: u32,
+        known: Option<&[AXElement]>,
         accept: &(impl Fn(&AXElement) -> Result<Option<T>> + Sync),
     ) -> Result<Option<T>> {
         let (ax, role, raw_role, name) = parent;
-        let children = Self::listed_children(ax, role, raw_role, name)?;
+        let listing = if depth_left > 0 {
+            Listing::Search
+        } else {
+            Listing::Direct
+        };
+        let children = Self::listed_children(ax, role, raw_role, name, listing, known)?;
         let search = |child: &ListedChild| -> Result<Option<T>> {
             let role = map_ax_role(&child.role, child.subrole.as_deref());
             let reads = AxQueryReads::default();
@@ -5437,6 +5597,7 @@ impl MacOSProvider {
                     clauses,
                     pid,
                     depth_left - 1,
+                    child.children.as_deref(),
                     accept,
                 );
             }
@@ -5463,12 +5624,17 @@ impl MacOSProvider {
             .iter()
             .map(|clause| &clause.segments[0].simple)
             .collect();
-        if query.limit == Some(1) && clauses.iter().all(|simple| simple.nth.is_none()) {
+        let path = xa11y_core::query_plan::Descendant::compile(query.group, max_depth);
+        if path.is_none()
+            && query.limit == Some(1)
+            && clauses.iter().all(|simple| simple.nth.is_none())
+        {
             let hit = Self::first_live_match(
                 (&ax, root.role, &raw_role, root.name.as_deref()),
                 &clauses,
                 root.pid,
                 max_depth,
+                None,
                 &|ax| live_query_value(read(ax)),
             )?;
             return Ok(hit.into_iter().collect());
@@ -5486,6 +5652,8 @@ impl MacOSProvider {
                 0,
                 max_depth,
                 bound,
+                path,
+                None,
             )?;
             let mut memo = HashMap::new();
             let mut clause_counts = vec![0; clauses.len()];
@@ -6036,6 +6204,40 @@ impl Provider for MacOSProvider {
         }
     }
 
+    fn tree_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
+        Some(Box::new(move |parent, _| {
+            let ax = self.get_cached(parent.handle)?;
+            let listed = Self::listed_children(
+                &ax,
+                parent.role,
+                &captured_ax_role(parent, &ax)?,
+                parent.name.as_deref(),
+                Listing::Tree,
+                None,
+            )?;
+            let mut nodes = Vec::with_capacity(listed.len());
+            for child in listed {
+                if let Some((name, value)) = child.tree {
+                    // A traversal frame only. Full snapshots still use ElementParts.
+                    let mut data =
+                        ElementData::for_role(map_ax_role(&child.role, child.subrole.as_deref()));
+                    data.name = name;
+                    data.value = value;
+                    data.raw
+                        .insert("ax_role".into(), serde_json::Value::String(child.role));
+                    data.pid = parent.pid;
+                    data.handle = self.cache_element(child.ax);
+                    nodes.push(data);
+                } else if let Some(data) =
+                    live_query_value(self.build_element_data(&child.ax, parent.pid))?
+                {
+                    nodes.push(data);
+                }
+            }
+            Ok((nodes.len(), Box::new(nodes.into_iter())))
+        }))
+    }
+
     fn get_children(&self, element: Option<&ElementData>) -> Result<Vec<ElementData>> {
         match element {
             None => {
@@ -6052,6 +6254,8 @@ impl Provider for MacOSProvider {
                     element_data.role,
                     &captured_ax_role(element_data, &ax)?,
                     element_data.name.as_deref(),
+                    Listing::Direct,
+                    None,
                 )?
                 .into_iter()
                 .map(|child| child.ax)
@@ -6120,7 +6324,9 @@ impl Provider for MacOSProvider {
         let max_depth_val = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);
-        if query.covered_by(|_| true, true) {
+        if query.covered_by(|_| true, true)
+            || xa11y_core::query_plan::Descendant::compile(group, max_depth_val).is_some()
+        {
             let selected = self.resolve_flat_query(root, query, plan, max_depth_val, |ax| {
                 build_snapshot_data(ax.as_ptr(), root.pid, 0).map(|data| (ax.clone(), data))
             })?;
@@ -6156,6 +6362,8 @@ impl Provider for MacOSProvider {
                 0,
                 max_depth_val,
                 walk_limit,
+                None,
+                None,
             )?;
 
             // Snapshot phase-1 hits in walk order, bucketed by the clause each
@@ -8763,6 +8971,21 @@ mod tests {
         // ObjC exception unwind into Rust. The code Apple picks for a NULL
         // element is Apple's to choose, so only the call itself is asserted.
         let _err = unsafe { safe_ax_set_messaging_timeout(std::ptr::null(), 0.25_f32) };
+    }
+
+    #[test]
+    fn only_an_explicit_empty_child_array_confirms_a_leaf() {
+        assert!(borrowed_children(std::ptr::null()).is_none());
+        let text = CFString::new("malformed");
+        let values = [text.as_concrete_TypeRef() as CFTypeRef];
+        assert!(borrowed_children(values[0]).is_none());
+        for count in [0, 1] {
+            let array = unsafe { safe_cf_array_create(values.as_ptr(), count) };
+            assert!(!array.is_null());
+            let nodes = borrowed_children(array);
+            unsafe { safe_cf_release(array) };
+            assert_eq!(nodes.map(|v| v.len()), (count == 0).then_some(0));
+        }
     }
 
     #[test]

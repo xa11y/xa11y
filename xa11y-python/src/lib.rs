@@ -3488,6 +3488,16 @@ fn get_default_timeout() -> PyResult<f64> {
 
 // ── Module definition ───────────────────────────────────────────────────────
 
+#[pyfunction]
+fn _begin_read_metrics() {
+    xa11y::read_metrics::begin();
+}
+
+#[pyfunction]
+fn _end_read_metrics() -> String {
+    xa11y::read_metrics::finish().to_string()
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Read and validate XA11Y_DEFAULT_TIMEOUT now, so a malformed value
@@ -3561,6 +3571,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // CLI entry point
     m.add_function(wrap_pyfunction!(_cli_main, m)?)?;
+    m.add_function(wrap_pyfunction!(_begin_read_metrics, m)?)?;
+    m.add_function(wrap_pyfunction!(_end_read_metrics, m)?)?;
 
     // Test helpers
     m.add_function(wrap_pyfunction!(_make_test_locator, m)?)?;

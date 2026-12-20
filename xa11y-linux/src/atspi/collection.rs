@@ -3,16 +3,39 @@
 //! including children in other processes, in the provider's document order.
 
 use super::{AccessibleRef, LinuxProvider, QueryReads, QueryWalk};
-use futures_util::{stream, StreamExt};
-use std::collections::HashMap;
+use futures_util::{stream::FuturesUnordered, StreamExt};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use xa11y_core::{Deadline, Error, Result};
 use zbus::zvariant::OwnedObjectPath;
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const MAX_HINTS: usize = 512;
 const IN_FLIGHT_NODES: usize = 32;
+
+// Per discovery pass. Sample a full window before increasing pressure.
+struct Window {
+    size: usize,
+    quick: usize,
+}
+
+impl Window {
+    fn observe(&mut self, latency: Duration, complete: bool) {
+        if !complete || latency >= Duration::from_millis(12) {
+            self.size = (self.size / 2).max(2);
+            self.quick = 0;
+        } else if latency <= Duration::from_millis(4) {
+            self.quick += 1;
+            if self.quick >= self.size {
+                self.size = (self.size + 2).min(IN_FLIGHT_NODES);
+                self.quick = 0;
+            }
+        } else {
+            self.quick = 0;
+        }
+    }
+}
 
 /// Created for exactly one walk. A repeated edge or overlapping clause
 /// reuses the same cells; failed speculative reads leave a cell empty.
@@ -31,6 +54,7 @@ impl QueryCache {
     pub(super) fn reads(&self, node: &AccessibleRef) -> Arc<QueryReads> {
         let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(reads) = nodes.get(node) {
+            xa11y_core::read_metrics::hit();
             return Arc::clone(reads);
         }
         let reads = Arc::new(QueryReads::default());
@@ -104,16 +128,46 @@ impl LinuxProvider {
             return Ok(());
         }
         let conn = self.connection()?;
+        // A role filter can reject the node without ever reading its name.
         let need_name = walk
             .clauses
             .iter()
-            .any(|clause| clause.filters.iter().any(|f| f.attr == "name"));
+            .any(|clause| clause.role.is_none() && clause.filters.iter().any(|f| f.attr == "name"));
         async_io::block_on(futures_lite::future::or(
             async {
-                let mut reads = stream::iter(hints)
-                    .map(|node| read_node(conn.inner(), node, need_name))
-                    .buffer_unordered(IN_FLIGHT_NODES);
-                while let Some((node, record)) = reads.next().await {
+                let mut seen = HashSet::from([root.clone()]);
+                let mut queue: VecDeque<_> = hints
+                    .into_iter()
+                    .filter(|node| seen.insert(node.clone()))
+                    .collect();
+                let mut reads = FuturesUnordered::new();
+                let mut window = Window { size: 4, quick: 0 };
+                loop {
+                    // Give outstanding calls time to drain before the hard
+                    // cutoff, avoiding a second read of unfinished records.
+                    while reads.len() < window.size
+                        && deadline.remaining() > Duration::from_millis(8)
+                    {
+                        let Some(node) = queue.pop_front() else { break };
+                        reads.push(read_node(conn.inner(), node, need_name));
+                    }
+                    let Some((node, record, elapsed)) = reads.next().await else {
+                        break;
+                    };
+                    window.observe(elapsed, record.role.is_some() && record.children.is_some());
+                    // Follow actual edges across parents as replies arrive. Never
+                    // issue speculative calls outside the original application.
+                    for child in record.children.iter().flatten() {
+                        if seen.len() >= 8192 {
+                            break;
+                        }
+                        if child.bus_name == root.bus_name
+                            && !child.is_null()
+                            && seen.insert(child.clone())
+                        {
+                            queue.push_back(child.clone());
+                        }
+                    }
                     let fields = result.reads(&node);
                     if let Some(role) = record.role {
                         let _ = fields.role_number.set(Some(role));
@@ -172,15 +226,20 @@ async fn read_node(
     conn: &zbus::Connection,
     node: AccessibleRef,
     need_name: bool,
-) -> (AccessibleRef, PrefetchedNode) {
-    let call = |method| {
+) -> (AccessibleRef, PrefetchedNode, Duration) {
+    let started = Instant::now();
+    let identity = || xa11y_core::read_metrics::key((node.bus_name.as_str(), node.path.as_str()));
+    let target = &node;
+    let call = |method: &'static str| async move {
+        let _guard = xa11y_core::read_metrics::call(method, identity);
         conn.call_method(
-            Some(node.bus_name.as_str()),
-            node.path.as_str(),
+            Some(target.bus_name.as_str()),
+            target.path.as_str(),
             Some(ACCESSIBLE),
             method,
             &(),
         )
+        .await
     };
     // Unread fields stay absent in this speculative record. A reachable
     // node then takes the normal read and error path for that field.
@@ -188,9 +247,10 @@ async fn read_node(
         if !need_name {
             return None;
         }
+        let _guard = xa11y_core::read_metrics::call("Name", identity);
         conn.call_method(
-            Some(node.bus_name.as_str()),
-            node.path.as_str(),
+            Some(target.bus_name.as_str()),
+            target.path.as_str(),
             Some("org.freedesktop.DBus.Properties"),
             "Get",
             &(ACCESSIBLE, "Name"),
@@ -217,5 +277,21 @@ async fn read_node(
             name,
             children,
         },
+        started.elapsed(),
     )
+}
+
+#[test]
+fn pressure_adapts_within_bounds() {
+    let mut w = Window { size: 4, quick: 0 };
+    for _ in 0..2000 {
+        w.observe(Duration::from_millis(1), true);
+    }
+    assert_eq!(w.size, IN_FLIGHT_NODES);
+    w.observe(Duration::ZERO, false);
+    assert_eq!(w.size, IN_FLIGHT_NODES / 2);
+    for _ in 0..10 {
+        w.observe(Duration::from_millis(20), true);
+    }
+    assert_eq!(w.size, 2);
 }

@@ -43,6 +43,19 @@ def _timer(app_name, capsys):
                     reset()
             if trial:
                 samples.append(round(elapsed, 3))
+        # A separate untimed pass keeps diagnostics out of the comparison.
+        # Older baseline wheels do not have the optional probe.
+        if app_name == "electron" and platform.system() in {"Linux", "Darwin"}:
+            from xa11y import _native
+
+            if hasattr(_native, "_begin_read_metrics"):
+                _native._begin_read_metrics()
+                try:
+                    observed = operation()
+                finally:
+                    metrics = json.loads(_native._end_read_metrics())
+                assert validate(observed)
+                metadata = {**(metadata or {}), "provider_reads": metrics}
         line = (
             f"{platform.system()} {app_name.title()} {label}: median {statistics.median(samples)} ms, "
             f"samples {samples}"

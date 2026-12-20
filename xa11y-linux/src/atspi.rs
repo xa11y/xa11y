@@ -173,6 +173,7 @@ struct QuerySnapshot {
 }
 
 struct QueryWalk<'a> {
+    path: Option<xa11y_core::query_plan::Descendant<'a>>,
     ancestors: Arc<AncestorMemo>,
     cache: Arc<QueryCache>,
     clauses: &'a [&'a SimpleSelector],
@@ -3062,6 +3063,7 @@ impl LinuxProvider {
             .collect();
         let start = self.get_cached(root.handle)?;
         let mut walk = QueryWalk {
+            path: xa11y_core::query_plan::Descendant::compile(group, max_depth),
             ancestors: Arc::default(),
             cache: Arc::default(),
             clauses: &clauses,
@@ -3070,7 +3072,10 @@ impl LinuxProvider {
             pid: root.pid,
             output,
         };
-        if limit == Some(1) && clauses.iter().all(|simple| simple.nth.is_none()) {
+        if walk.path.is_none()
+            && limit == Some(1)
+            && clauses.iter().all(|simple| simple.nth.is_none())
+        {
             return Ok(self
                 .first_query_match(&start, 0, &walk)?
                 .into_iter()
@@ -3087,7 +3092,7 @@ impl LinuxProvider {
         limit: Option<usize>,
     ) -> Result<Vec<QueryMatch>> {
         let clauses = walk.clauses;
-        let hits = self.collect_matching_refs_group(start, 0, walk)?;
+        let hits = self.collect_matching_refs_group(start, 0, walk, walk.path)?;
         let mut positions = vec![0; clauses.len()];
         let mut seen = HashSet::new();
         Ok(hits
@@ -3326,8 +3331,9 @@ impl LinuxProvider {
         parent: &AccessibleRef,
         depth: u32,
         walk: &QueryWalk<'_>,
+        path: Option<xa11y_core::query_plan::Descendant<'_>>,
     ) -> Result<Vec<(usize, QueryMatch)>> {
-        if depth > walk.max_depth {
+        if depth > walk.max_depth && path.and_then(|p| p.target(depth)).is_none() {
             return Ok(vec![]);
         }
 
@@ -3375,8 +3381,22 @@ impl LinuxProvider {
             .map(carry_deadline(
                 |(child, reads): &(AccessibleRef, Arc<QueryReads>)| {
                     let mut child_results = Vec::new();
+                    let mut next = path;
                     for (idx, simple) in walk.clauses.iter().enumerate() {
-                        if self.matches_ref(child, simple, walk.pid, reads, &walk.ancestors) {
+                        let matches = |selector| {
+                            self.matches_ref(child, selector, walk.pid, reads, &walk.ancestors)
+                        };
+                        let head = depth <= walk.max_depth && matches(simple);
+                        let emit = if let Some(p) = path {
+                            if head {
+                                next = Some(p.anchored(depth));
+                            }
+                            p.target(depth).is_some_and(matches)
+                        } else {
+                            head
+                        };
+                        if emit {
+                            let idx = path.and_then(|p| p.anchor(depth)).unwrap_or(idx);
                             child_results.push((
                                 idx,
                                 QueryMatch {
@@ -3386,7 +3406,7 @@ impl LinuxProvider {
                             ));
                         }
                     }
-                    match self.collect_matching_refs_group(child, depth + 1, walk) {
+                    match self.collect_matching_refs_group(child, depth + 1, walk, next) {
                         Ok(sub) => {
                             child_results.extend(sub);
                             (child_results, None)
@@ -3422,6 +3442,9 @@ impl LinuxProvider {
                     }
                 }
             }
+        }
+        if path.is_some() {
+            xa11y_core::query_plan::Descendant::merge(depth, &mut results);
         }
         Ok(results)
     }
@@ -3462,6 +3485,44 @@ impl Provider for LinuxProvider {
         };
         let refs = self.element_child_refs(element, None)?;
         Ok(self.build_child_snapshots(&refs, element.pid, &AncestorMemo::default()))
+    }
+
+    fn tree_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
+        Some(Box::new(move |parent, _| {
+            let refs = self.element_child_refs(parent, None)?;
+            let projected: Vec<_> = refs
+                .into_par_iter()
+                .map(carry_deadline(
+                    |(node, number): (AccessibleRef, Option<u32>)| {
+                        let reads = QueryReads::default();
+                        let number =
+                            number.unwrap_or_else(|| self.get_role_number(&node).unwrap_or(0));
+                        let role = self.resolve_role_with_number(&node, number, &reads);
+                        let (name, value) = join_carrying_deadline(
+                            || self.get_name(&node).ok().filter(|s| !s.is_empty()),
+                            || {
+                                if role_has_value(role) {
+                                    self.query_value(&node, &reads).map(str::to_owned)
+                                } else {
+                                    None
+                                }
+                            },
+                        );
+                        // Internal DFS frame only. Neither actions nor window
+                        // bindings are exposed by TreeNode.
+                        let mut data = ElementData::for_role(role);
+                        data.name = xa11y_core::text::strip_bidi_opt(name.or_else(|| {
+                            (role == Role::StaticText).then(|| value.clone()).flatten()
+                        }));
+                        data.value = xa11y_core::text::strip_bidi_opt(value);
+                        data.pid = parent.pid;
+                        data.handle = self.cache_element(node, role);
+                        data
+                    },
+                ))
+                .collect();
+            Ok((projected.len(), Box::new(projected.into_iter())))
+        }))
     }
 
     fn traversal_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
@@ -3563,7 +3624,9 @@ impl Provider for LinuxProvider {
         let max_depth_val = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);
-        if query.covered_by(|_| true, true) {
+        if query.covered_by(|_| true, true)
+            || xa11y_core::query_plan::Descendant::compile(group, max_depth_val).is_some()
+        {
             let refs = self.flat_query_matches(
                 root,
                 group,
@@ -3590,6 +3653,7 @@ impl Provider for LinuxProvider {
         let start_ref = self.get_cached(root.handle)?;
         let pid_from_root = root.pid;
         let mut walk = QueryWalk {
+            path: None,
             ancestors: Arc::default(),
             cache: Arc::default(),
             clauses: &firsts,
@@ -3599,7 +3663,7 @@ impl Provider for LinuxProvider {
             output: QueryOutput::Elements,
         };
         walk.cache = Arc::new(self.query_prefetch(&start_ref, &walk));
-        let phase1 = self.collect_matching_refs_group(&start_ref, 0, &walk)?;
+        let phase1 = self.collect_matching_refs_group(&start_ref, 0, &walk, None)?;
 
         // Bucket phase-1 hits by clause so each clause's tail can narrow
         // independently. `walk_pos` preserves the doc-order rank from the
@@ -3668,6 +3732,7 @@ impl Provider for LinuxProvider {
                         // This is a continuation of the same query. Reuse
                         // observations, but start a fresh ordinal count.
                         let tail = QueryWalk {
+                            path: None,
                             clauses: &[&selector.segments[0].simple],
                             ancestors: Arc::clone(memo),
                             cache: Arc::clone(&walk.cache),
@@ -8745,6 +8810,22 @@ mod tests {
         assert_eq!(locator.count().expect("count disabled slider"), 0);
         assert_eq!(slider.name.load(Ordering::SeqCst), 2);
         assert_eq!(slider.state.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn descendant_query_only_materializes_the_terminal_hit() {
+        let fx = interface_graph(None, true);
+        let app = xa11y_core::App::from_data(fx.provider.clone(), fx.root.clone());
+        let locator = app.locator(r#"button[name="OK"] slider[name="Volume"]"#);
+        for round in 1..=2 {
+            let hits = locator.elements().unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].numeric_value, Some(42.0));
+            assert_eq!(fx.plain.state.load(Ordering::SeqCst), 0);
+            assert_eq!(fx.plain.children.load(Ordering::SeqCst), round);
+            assert_eq!(fx.slider.state.load(Ordering::SeqCst), round);
+            assert_eq!(fx.slider.name.load(Ordering::SeqCst), round);
+        }
     }
 
     #[test]

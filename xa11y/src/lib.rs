@@ -20,6 +20,9 @@
 
 use std::sync::{Arc, Mutex};
 
+#[doc(hidden)]
+pub use xa11y_core::read_metrics;
+
 // Re-export public types.
 pub use xa11y_core::{
     App, AutoScrollOutcome, Delivery, Diagnosis, Element, ElementData, ElementState, Error, Event,
