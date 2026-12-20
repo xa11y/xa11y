@@ -995,6 +995,47 @@ fn ax_element_array(element: AXUIElementRef, attribute: &str) -> Vec<AXElement> 
     }
 }
 
+fn invalid_element_error(element: &ElementData, subject: String) -> Error {
+    let exited = element
+        .pid
+        .and_then(|pid| i32::try_from(pid).ok())
+        .is_some_and(|pid| !process_answers_ax(pid));
+    let reason = if exited {
+        xa11y_core::StaleReason::ProcessExited
+    } else {
+        xa11y_core::StaleReason::Removed
+    };
+    Error::stale(reason, subject)
+}
+
+// Public parent reads can be used as liveness probes. Only an answered
+// absence ends the chain. Leave best-effort ancestor walks on ax_parent.
+fn read_parent(
+    ax: &AXElement,
+    element: &ElementData,
+    probe: impl FnOnce(AXUIElementRef, &str) -> ElementProbe,
+) -> Result<Option<AXElement>> {
+    let start = Instant::now();
+    match probe(ax.as_ptr(), "AXParent") {
+        ElementProbe::Found(parent) => Ok(Some(parent)),
+        ElementProbe::Absent => Ok(None),
+        ElementProbe::Unanswered(AX_ERROR_INVALID_UI_ELEMENT) => Err(invalid_element_error(
+            element,
+            xa11y_core::error::stale_subject(element),
+        )),
+        ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE) => Err(cannot_complete_error(
+            ax.as_ptr(),
+            "AXParent read failed",
+            start.elapsed(),
+            CannotCompleteContext::Snapshot,
+        )),
+        ElementProbe::Unanswered(code) => Err(Error::platform(
+            i64::from(code),
+            format!("AXParent read failed (AXError {code})"),
+        )),
+    }
+}
+
 fn ax_parent(element: AXUIElementRef) -> Option<AXElement> {
     let value = ax_attr(element, "AXParent")?;
     // AXParent returns an AXUIElement, which we own via copy attribute
@@ -5883,18 +5924,7 @@ impl Provider for MacOSProvider {
             RawAttr::Absent => None,
             RawAttr::Unanswered(code) => {
                 return Err(match classify_element_churn_code(i64::from(code)) {
-                    ElementChurn::Gone => {
-                        let exited = element
-                            .pid
-                            .and_then(|pid| i32::try_from(pid).ok())
-                            .is_some_and(|pid| !process_answers_ax(pid));
-                        let reason = if exited {
-                            xa11y_core::StaleReason::ProcessExited
-                        } else {
-                            xa11y_core::StaleReason::Removed
-                        };
-                        Error::stale(reason, subject)
-                    }
+                    ElementChurn::Gone => invalid_element_error(element, subject),
                     // A busy or wedged app is not a stale element: report it
                     // as the platform failure it is, naming the app and
                     // whether it timed out as every other path does.
@@ -6126,16 +6156,9 @@ impl Provider for MacOSProvider {
 
     fn get_parent(&self, element: &ElementData) -> Result<Option<ElementData>> {
         let ax = self.get_cached(element.handle)?;
-        match ax_parent(ax.as_ptr()) {
-            Some(parent_ax) => {
-                if parent_ax.is_null() {
-                    return Ok(None);
-                }
-                // Check if parent is an application — if so, still return it
-                Ok(Some(self.build_element_data(&parent_ax, element.pid)?))
-            }
-            None => Ok(None),
-        }
+        read_parent(&ax, element, probe_element_attr)?
+            .map(|parent| self.build_element_data(&parent, element.pid))
+            .transpose()
     }
 
     fn enable_web_accessibility(&self, app: &ElementData) -> Result<()> {
@@ -7648,6 +7671,49 @@ impl MacOSProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_read_distinguishes_root_failure_recovery_and_removal() {
+        // Real retained references, injected replies. No desktop or AX permission required.
+        let ax =
+            AXElement::from_owned(unsafe { safe_ax_create_application(std::process::id() as i32) });
+        assert!(!ax.is_null());
+        let data = ElementData::for_role(Role::Window);
+        assert!(read_parent(&ax, &data, |_, _| ElementProbe::Absent)
+            .unwrap()
+            .is_none());
+
+        let failed = read_parent(&ax, &data, |ptr, attr| {
+            assert_eq!(ptr, ax.as_ptr());
+            assert_eq!(attr, "AXParent");
+            ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE)
+        });
+        let Err(err) = failed else {
+            panic!("expected unanswered parent read")
+        };
+        assert!(err.to_string().contains("AXParent"));
+        assert!(
+            matches!(err, Error::Platform { code, .. } if code == i64::from(AX_ERROR_CANNOT_COMPLETE))
+        );
+
+        let parent = read_parent(&ax, &data, |ptr, _| {
+            assert_eq!(ptr, ax.as_ptr());
+            ElementProbe::Found(system_wide_element())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(parent.as_ptr(), system_wide_element().as_ptr());
+
+        assert!(matches!(
+            read_parent(&ax, &data, |_, _| ElementProbe::Unanswered(
+                AX_ERROR_INVALID_UI_ELEMENT
+            )),
+            Err(Error::ElementStale {
+                reason: xa11y_core::StaleReason::Removed,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn objc_exception_is_caught_by_c_wrapper() {
