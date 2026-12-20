@@ -3,6 +3,101 @@
 
 use crate::SelectorGroup;
 
+/// State copied down a DFS branch for a two-stage descendant query.
+/// Each matching ancestor starts a fresh relative depth budget.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Descendant<'a> {
+    tail: &'a crate::selector::SimpleSelector,
+    anchors: u64,
+    max: u32,
+}
+
+impl<'a> Descendant<'a> {
+    pub fn compile(group: &'a SelectorGroup, max: u32) -> Option<Self> {
+        if max >= u64::BITS {
+            return None;
+        }
+        let [clause] = group.clauses.as_slice() else {
+            return None;
+        };
+        let [head, tail] = clause.segments.as_slice() else {
+            return None;
+        };
+        if tail.combinator != crate::selector::Combinator::Descendant
+            || [head, tail].iter().any(|s| {
+                s.simple.nth.is_some()
+                    || s.simple
+                        .filters
+                        .iter()
+                        .any(|f| !matches!(f.attr.as_str(), "name" | "role"))
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            tail: &tail.simple,
+            anchors: 0,
+            max,
+        })
+    }
+
+    pub fn target(self, depth: u32) -> Option<&'a crate::selector::SimpleSelector> {
+        self.anchor(depth).map(|_| self.tail)
+    }
+
+    pub fn anchored(self, depth: u32) -> Self {
+        Self {
+            anchors: self.anchors | (1 << depth),
+            ..self
+        }
+    }
+
+    /// The earliest matching ancestor still in range owns this hit.
+    pub fn anchor(self, depth: u32) -> Option<usize> {
+        let first = depth.saturating_sub(self.max + 1);
+        let active = self.anchors & u64::MAX.checked_shl(first).unwrap_or(0);
+        (active != 0).then(|| active.trailing_zeros() as usize)
+    }
+
+    /// Earlier ancestors take precedence over nested anchors even if the
+    /// latter reach deeper nodes first. Within a subtree, preserve DFS order
+    /// for peers. At the root every tag becomes clause zero.
+    pub fn merge<T>(depth: u32, hits: &mut [(usize, T)]) {
+        for (tag, _) in &mut *hits {
+            *tag = (*tag).min(depth as usize);
+        }
+        hits.sort_by_key(|(tag, _)| *tag);
+    }
+}
+
+#[test]
+fn descendant_budgets_are_local_to_each_branch() {
+    let group = SelectorGroup::parse("group[name=\"Library\"] button").unwrap();
+    let path = Descendant::compile(&group, 1).unwrap();
+    let child = path.anchored(1);
+    assert!(path.target(2).is_none());
+    assert!(child.target(3).is_some());
+    assert!(child.target(4).is_none());
+    let nested = path.anchored(0).anchored(1);
+    let mut hits = [
+        (nested.anchor(3).unwrap(), "deep"),
+        (nested.anchor(2).unwrap(), "later sibling"),
+    ];
+    Descendant::merge(1, &mut hits);
+    Descendant::merge(0, &mut hits);
+    assert_eq!(hits, [(0, "later sibling"), (0, "deep")]);
+    assert!(Descendant::compile(&group, 64).is_none());
+    for selector in [
+        "group > button",
+        "group:nth(2) button",
+        "group button, link",
+        "group button link",
+    ] {
+        assert!(Descendant::compile(&SelectorGroup::parse(selector).unwrap(), 1).is_none());
+    }
+}
+
 /// The result the executor owes its caller. Existence uses a bounded count.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]

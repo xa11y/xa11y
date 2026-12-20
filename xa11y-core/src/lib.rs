@@ -18,6 +18,8 @@ pub mod locator;
 pub mod provider;
 #[doc(hidden)]
 pub mod query_plan;
+#[doc(hidden)]
+pub mod read_metrics;
 pub mod role;
 pub mod screenshot;
 pub mod selector;

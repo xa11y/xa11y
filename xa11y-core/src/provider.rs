@@ -51,6 +51,13 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Private projections for the recursive role/name/value tree. These
+    /// records must never escape as live elements or be used for capture.
+    #[doc(hidden)]
+    fn tree_reader(&self) -> Option<TraversalReader<'_>> {
+        self.traversal_reader()
+    }
+
     /// Enumerate children once, allowing snapshot construction beyond the remaining
     /// capture budget to be deferred until a cycle leaves room for another child.
     fn capture_children(
@@ -782,6 +789,9 @@ pub fn narrow_with(
 // orphan rules keep this collision-free for downstream crates because `xa11y-core`
 // owns the `Provider` trait.
 impl<T: Provider + ?Sized> Provider for &T {
+    fn tree_reader(&self) -> Option<TraversalReader<'_>> {
+        (**self).tree_reader()
+    }
     fn traversal_reader(&self) -> Option<TraversalReader<'_>> {
         (**self).traversal_reader()
     }

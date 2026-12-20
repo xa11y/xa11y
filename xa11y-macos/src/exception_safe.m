@@ -254,6 +254,19 @@ CFTypeID safe_cf_get_type_id(CFTypeRef cf) {
 }
 
 // Safe CFArrayGetCount.
+// Only a readable, genuinely empty array proves a leaf. An exception
+// must leave the ordinary AXChildren read available as a fallback.
+CFIndex checked_ax_child_count(CFTypeRef value) {
+    @try {
+        if (value && CFGetTypeID(value) == CFArrayGetTypeID()) {
+            return CFArrayGetCount((CFArrayRef)value);
+        }
+    } @catch (NSException *e) {
+        return -1;
+    }
+    return -1;
+}
+
 CFIndex safe_cf_array_get_count(CFArrayRef arr) {
     @try {
         if (arr != NULL) {

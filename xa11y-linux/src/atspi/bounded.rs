@@ -37,6 +37,9 @@ impl Proxy<'_> {
     where
         B: serde::ser::Serialize + zbus::zvariant::DynamicType,
     {
+        let _call = xa11y_core::read_metrics::call(method, || {
+            xa11y_core::read_metrics::key((self.0.destination().as_str(), self.0.path().as_str()))
+        });
         let member = MemberName::try_from(method)?;
         self.bounded(
             || self.describe(method),
@@ -50,6 +53,9 @@ impl Proxy<'_> {
         T: TryFrom<zbus::zvariant::OwnedValue>,
         T::Error: Into<zbus::Error>,
     {
+        let _call = xa11y_core::read_metrics::call(property, || {
+            xa11y_core::read_metrics::key((self.0.destination().as_str(), self.0.path().as_str()))
+        });
         self.bounded(
             || self.describe(property),
             self.0.inner().get_property(property),
