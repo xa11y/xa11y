@@ -28,11 +28,13 @@ def large_measure(app_name, capsys):
 
 
 def _timer(app_name, capsys):
-    def run(label, operation, validate, reset=None, *, metadata=None, repeats=5):
+    def run(label, operation, validate, reset=None, *, metadata=None, repeats=5, prepare=None):
         if repeats < 1:
             raise ValueError("Need at least one timed sample")
         samples = []
         for trial in range(1 + repeats):
+            if prepare:
+                operation = prepare()
             start = time.perf_counter_ns()
             try:
                 result = operation()
@@ -49,6 +51,8 @@ def _timer(app_name, capsys):
             from xa11y import _native
 
             if hasattr(_native, "_begin_read_metrics"):
+                if prepare:
+                    operation = prepare()
                 _native._begin_read_metrics()
                 try:
                     observed = operation()
@@ -309,11 +313,21 @@ def test_large_tree_queries(app, query_measure):
     query_measure(
         "descendant first", album.element, lambda node: node.name == "Play track 594"
     )
-    union = app.locator('button[name*="Play track"], link')
-    query_measure("union all", union.elements, lambda nodes: len(nodes) == 595 + 378)
+    # A 100-sample union can register more handles than the entire
+    # macOS cache. Rebind outside timing, including the diagnostic pass.
+    pid = app.pid
+
+    def prepare_union():
+        return xa11y.App.by_pid(pid).locator('button[name*="Play track"], link').elements
+
+    query_measure(
+        "union all", None, lambda nodes: len(nodes) == 595 + 378, prepare=prepare_union
+    )
 
 
 def test_large_tree_reads(app, large_measure):
+    # A previous workload may have evicted the session fixture's root.
+    app = xa11y.App.by_pid(app.pid)
     # Check every trial outside the timing window. Smaller partial results
     # must never look like an improvement in full page source latency.
     def size(node):
@@ -333,6 +347,7 @@ def test_large_tree_reads(app, large_measure):
 
 @pytest.mark.parametrize("budget", [32, 10000])
 def test_large_tree_capture(app, large_measure, budget):
+    app = xa11y.App.by_pid(app.pid)
     bounded = budget == 32
     info = {"max_depth": 64, "max_nodes": budget}
 
