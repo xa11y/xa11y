@@ -62,16 +62,8 @@ impl From<xa11y::Rect> for Rect {
 }
 
 impl Rect {
-    /// The core rect, refusing a non-finite, fractional or out-of-range
-    /// coordinate and a negative size with `InvalidActionDataError`.
-    /// `what` names the argument in the message (`"region"`, `"rect"`).
-    pub fn to_core(&self, what: &str) -> napi::Result<xa11y::Rect> {
-        Ok(xa11y::Rect {
-            x: crate::checked_window_coord(self.x, &format!("{what}.x"))?,
-            y: crate::checked_window_coord(self.y, &format!("{what}.y"))?,
-            width: checked_offset(self.width, &format!("{what}.width"))?,
-            height: checked_offset(self.height, &format!("{what}.height"))?,
-        })
+    pub fn to_core(&self) -> napi::Result<xa11y::CaptureRegion> {
+        xa11y::CaptureRegion::new(self.x, self.y, self.width, self.height).map_err(crate::map_err)
     }
 }
 

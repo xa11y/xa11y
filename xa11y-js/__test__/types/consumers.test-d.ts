@@ -206,6 +206,7 @@ async function checks() {
   const _png: Buffer = shot.toPng();
   shot.savePng('/tmp/out.png');
   const _mapped: boolean = shot.mappingAvailable;
+  const _effective: Rect | null = shot.effectiveRegion;
   const _imagePoint: number[] = shot.desktopToImage(10, 20);
   const _desktopPoint: number[] = shot.imageToDesktop(10, 20);
   const _imageRects: Rect[] = shot.desktopRectToImage({ x: 0, y: 0, width: 10, height: 10 });

@@ -3241,6 +3241,14 @@ impl Screenshot {
 
 #[pymethods]
 impl Screenshot {
+    /// Pixel-aligned desktop bounds for a region capture, absent for full captures.
+    #[getter]
+    fn effective_region(&self) -> Option<(f64, f64, f64, f64)> {
+        self.inner
+            .effective_region()
+            .map(|r| (r.x, r.y, r.width, r.height))
+    }
+
     /// Whether desktop/image coordinate conversion metadata is available.
     #[getter]
     fn mapping_available(&self) -> bool {
@@ -3248,38 +3256,29 @@ impl Screenshot {
     }
 
     /// Convert a desktop point to an image pixel.
-    fn desktop_to_image(&self, x: i32, y: i32) -> PyResult<(i32, i32)> {
-        let point = self
-            .inner
-            .desktop_to_image(xa11y::Point::new(x, y))
-            .map_err(to_py_err)?;
+    fn desktop_to_image(&self, x: f64, y: f64) -> PyResult<(i32, i32)> {
+        let point = self.inner.desktop_to_image((x, y)).map_err(to_py_err)?;
         Ok((point.x, point.y))
     }
 
     /// Convert an image pixel to a desktop point suitable for input.
-    fn image_to_desktop(&self, x: i32, y: i32) -> PyResult<(i32, i32)> {
-        let point = self
-            .inner
-            .image_to_desktop(xa11y::Point::new(x, y))
-            .map_err(to_py_err)?;
+    fn image_to_desktop(&self, x: f64, y: f64) -> PyResult<(i32, i32)> {
+        let point = self.inner.image_to_desktop((x, y)).map_err(to_py_err)?;
         Ok((point.x, point.y))
     }
 
     /// Convert a desktop rectangle to one or more image rectangles.
     fn desktop_rect_to_image(
         &self,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
     ) -> PyResult<Vec<Rect>> {
         self.inner
-            .desktop_rect_to_image(xa11y::Rect {
-                x,
-                y,
-                width,
-                height,
-            })
+            .desktop_rect_to_image(
+                xa11y::CaptureRegion::new(x, y, width, height).map_err(to_py_err)?,
+            )
             .map(|rects| {
                 rects
                     .into_iter()
@@ -3295,14 +3294,9 @@ impl Screenshot {
     }
 
     /// Crop by image pixels and preserve coordinate mapping metadata.
-    fn crop(&self, x: i32, y: i32, width: u32, height: u32) -> PyResult<Self> {
+    fn crop(&self, x: f64, y: f64, width: f64, height: f64) -> PyResult<Self> {
         self.inner
-            .crop(xa11y::Rect {
-                x,
-                y,
-                width,
-                height,
-            })
+            .crop(xa11y::CaptureRegion::new(x, y, width, height).map_err(to_py_err)?)
             .map(Self::plain)
             .map_err(to_py_err)
     }
@@ -3391,7 +3385,7 @@ fn parse_annotate_group(item: &Bound<'_, PyAny>) -> PyResult<xa11y::Locator> {
 fn screenshot(
     py: Python<'_>,
     element: Option<&Element>,
-    region: Option<(i32, i32, u32, u32)>,
+    region: Option<(f64, f64, f64, f64)>,
     annotate: Option<Vec<Bound<'_, PyAny>>>,
 ) -> PyResult<Screenshot> {
     if element.is_some() && region.is_some() {
@@ -3400,12 +3394,10 @@ fn screenshot(
         ));
     }
 
-    let rect = region.map(|(x, y, width, height)| xa11y::Rect {
-        x,
-        y,
-        width,
-        height,
-    });
+    let rect = region
+        .map(|(x, y, width, height)| xa11y::CaptureRegion::new(x, y, width, height))
+        .transpose()
+        .map_err(to_py_err)?;
 
     let Some(annotate) = annotate else {
         // No annotations requested: the plain capture path, unchanged.
@@ -3443,13 +3435,14 @@ fn screenshot(
                     width,
                     height,
                 })
-                .ok_or_else(|| to_py_err(xa11y::Error::NoElementBounds))?,
+                .ok_or_else(|| to_py_err(xa11y::Error::NoElementBounds))?
+                .into(),
         ),
         None => rect,
     };
 
     let result = py
-        .detach(move || xa11y::screenshot_annotated(rect, &groups))
+        .detach(move || xa11y::screenshot_annotated_region(rect, &groups))
         .map_err(to_py_err)?;
     Ok(Screenshot::annotated(result))
 }

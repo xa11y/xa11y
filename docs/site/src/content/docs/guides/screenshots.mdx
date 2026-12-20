@@ -18,6 +18,13 @@ The entry points are:
 - **Region** captures an explicit rectangle in desktop coordinates (physical pixels on Windows, logical points elsewhere).
 - **Element** captures the pixels under an accessibility element's current bounds.
 
+Region edges can be fractional. xa11y rounds inward after scaling to the
+display, so an edge at 0.5 on a 2× display lands exactly on pixel 1.
+A region must contain at least one whole pixel on each axis.
+Use `shot.effectiveRegion` in JavaScript, `shot.effective_region` in Python
+or `shot.effective_region()` in Rust to read the resulting desktop bounds.
+Full captures have no explicit region.
+
 Screenshots are decoupled from the accessibility and input layers. Capture never raises or activates the target window. Whatever pixels sit at the requested coordinates are returned, including any occluding windows. Bring the target to the foreground yourself if you need a clean capture.
 
 ## Permissions
@@ -43,6 +50,8 @@ Screenshots are decoupled from the accessibility and input layers. Capture never
 
         // Explicit region
         let shot = screenshot_region(Rect { x: 0, y: 0, width: 400, height: 300 })?;
+        let detail = screenshot_region(xa11y::CaptureRegion::new(0.5, 2.5, 101.5, 50.5)?)?;
+        detail.save_png("detail.png")?;
         shot.save_png("corner.png")?;
 
         // Pixels under an accessibility element

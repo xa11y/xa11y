@@ -16,15 +16,6 @@ use crate::locator::Locator;
 use crate::map_err;
 use crate::types::{checked_offset, Rect};
 
-/// A desktop or image point from raw JS numbers, each a whole number in the
-/// `i32` range (napi's own `i32` conversion would wrap or truncate).
-fn checked_point(x: f64, y: f64) -> napi::Result<xa11y::Point> {
-    Ok(xa11y::Point::new(
-        crate::checked_window_coord(x, "x")?,
-        crate::checked_window_coord(y, "y")?,
-    ))
-}
-
 /// One drawn annotation box: the tag in the image, and the element it came
 /// from.
 ///
@@ -142,6 +133,17 @@ impl Screenshot {
 
 #[napi]
 impl Screenshot {
+    /// Pixel-aligned desktop bounds for a region capture, absent for full captures.
+    #[napi(getter)]
+    pub fn effective_region(&self) -> Option<Rect> {
+        self.inner.effective_region().map(|r| Rect {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        })
+    }
+
     /// Whether desktop/image coordinate conversion metadata is available.
     #[napi(getter)]
     pub fn mapping_available(&self) -> bool {
@@ -151,20 +153,14 @@ impl Screenshot {
     /// Convert a desktop point to an image pixel, returned as `[x, y]`.
     #[napi]
     pub fn desktop_to_image(&self, x: f64, y: f64) -> napi::Result<Vec<i32>> {
-        let point = self
-            .inner
-            .desktop_to_image(checked_point(x, y)?)
-            .map_err(map_err)?;
+        let point = self.inner.desktop_to_image((x, y)).map_err(map_err)?;
         Ok(vec![point.x, point.y])
     }
 
     /// Convert an image pixel to a desktop point, returned as `[x, y]`.
     #[napi]
     pub fn image_to_desktop(&self, x: f64, y: f64) -> napi::Result<Vec<i32>> {
-        let point = self
-            .inner
-            .image_to_desktop(checked_point(x, y)?)
-            .map_err(map_err)?;
+        let point = self.inner.image_to_desktop((x, y)).map_err(map_err)?;
         Ok(vec![point.x, point.y])
     }
 
@@ -172,7 +168,7 @@ impl Screenshot {
     #[napi]
     pub fn desktop_rect_to_image(&self, rect: Rect) -> napi::Result<Vec<Rect>> {
         self.inner
-            .desktop_rect_to_image(rect.to_core("rect")?)
+            .desktop_rect_to_image(rect.to_core()?)
             .map(|rects| rects.into_iter().map(Into::into).collect())
             .map_err(map_err)
     }
@@ -181,7 +177,7 @@ impl Screenshot {
     #[napi]
     pub fn crop(&self, rect: Rect) -> napi::Result<Screenshot> {
         self.inner
-            .crop(rect.to_core("rect")?)
+            .crop(rect.to_core()?)
             .map(Screenshot::new)
             .map_err(map_err)
     }
@@ -259,7 +255,7 @@ impl Screenshot {
 
 pub enum CaptureOp {
     Full,
-    Region(xa11y::Rect),
+    Region(xa11y::CaptureRegion),
     // Box the Element (~280 bytes) so the enum stays small for hot paths.
     Element(Box<xa11y::Element>),
 }
@@ -313,7 +309,7 @@ pub fn screenshot_full() -> AsyncTask<CaptureTask> {
 )]
 pub fn screenshot_region(rect: crate::types::Rect) -> napi::Result<AsyncTask<CaptureTask>> {
     Ok(AsyncTask::new(CaptureTask {
-        op: CaptureOp::Region(rect.to_core("region")?),
+        op: CaptureOp::Region(rect.to_core()?),
     }))
 }
 
@@ -340,7 +336,7 @@ pub fn screenshot_element(element: &Element) -> AsyncTask<CaptureTask> {
 /// `CaptureTask::Output` to cover both would make every plain capture carry
 /// an empty legend through the worker pool.
 pub struct AnnotateTask {
-    region: Option<xa11y::Rect>,
+    region: Option<xa11y::CaptureRegion>,
     groups: Vec<xa11y::Locator>,
 }
 
@@ -349,7 +345,7 @@ impl Task for AnnotateTask {
     type JsValue = Screenshot;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        xa11y::screenshot_annotated(self.region, &self.groups).map_err(map_err)
+        xa11y::screenshot_annotated_region(self.region, &self.groups).map_err(map_err)
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
@@ -393,9 +389,10 @@ pub fn screenshot_annotated(
             element
                 .data
                 .bounds
-                .ok_or_else(|| map_err(xa11y::Error::NoElementBounds))?,
+                .ok_or_else(|| map_err(xa11y::Error::NoElementBounds))?
+                .into(),
         ),
-        None => region.map(|r| r.to_core("region")).transpose()?,
+        None => region.map(|r| r.to_core()).transpose()?,
     };
 
     Ok(AsyncTask::new(AnnotateTask {

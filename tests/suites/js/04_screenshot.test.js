@@ -160,3 +160,25 @@ test('savePng writes a valid PNG file', async (t) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('fractional regions preserve native pixels in plain and annotated captures', async (t) => {
+  const region = { x: 50.5, y: 2.5, width: 101.5, height: 50.5 };
+  for (const options of [{ region }, { region, annotate: [] }]) {
+    const shot = await tryCapture(() => xa11y.screenshot(options));
+    if (shot === null) return t.skip('capture unsupported in this session');
+    const s = shot.scale;
+    const x = Math.ceil(region.x * s);
+    const y = Math.ceil(region.y * s);
+    assert.equal(shot.width, Math.floor(152 * s) - x);
+    assert.equal(shot.height, Math.floor(53 * s) - y);
+    assert.deepEqual(shot.effectiveRegion, {
+      x: x / s, y: y / s, width: shot.width / s, height: shot.height / s,
+    });
+    assert.deepEqual(shot.desktopToImage(x / s, y / s), [0, 0]);
+    assert.deepEqual(shot.desktopRectToImage(region), [
+      { x: 0, y: 0, width: shot.width, height: shot.height },
+    ]);
+    const crop = shot.crop({ x: 0.5, y: 0.5, width: 4.5, height: 6.5 });
+    assert.deepEqual([crop.width, crop.height], [4, 6]);
+  }
+});

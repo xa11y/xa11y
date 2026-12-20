@@ -226,7 +226,7 @@ impl LinuxScreenshot {
         let shot = decode_png_to_rgba(&bytes)?;
         match rect {
             None => Ok(shot),
-            Some(r) => crop_rgba(shot, r),
+            Some(r) => shot.crop(r),
         }
     }
 }
@@ -283,23 +283,23 @@ impl ScreenshotProvider for LinuxScreenshot {
     }
 
     fn capture_region(&self, rect: Rect) -> Result<Screenshot> {
-        // `rect` is logical (matching `Element::bounds`); convert to the
-        // physical pixels the X server / portal image work in.
+        self.capture_area(rect.into())
+    }
+
+    fn capture_area(&self, area: xa11y_core::CaptureRegion) -> Result<Screenshot> {
         let scale = crate::scale::screenshot_scale();
-        let phys = rect.to_physical(scale);
+        let phys = area.inside_pixels(scale)?;
         let mut shot = match &self.backend {
             Backend::X11(x) => self.capture_x11(&x.conn, x.root, Some(phys)),
             Backend::Wayland { conn } => self.capture_wayland(conn, Some(phys)),
         }?;
         shot.scale = scale as f32;
-        let (width, height, shot_scale) = (shot.width, shot.height, shot.scale);
-        shot = shot.with_mapping(CaptureMapping::single(
-            Point::new(rect.x, rect.y),
-            width,
-            height,
-            shot_scale,
-        ));
-        Ok(shot)
+        // Portal crops intersect the image. X11 sends the exact bounds.
+        let (x, y) = match &self.backend {
+            Backend::Wayland { .. } => (phys.x.max(0), phys.y.max(0)),
+            Backend::X11(_) => (phys.x, phys.y),
+        };
+        shot.with_region_mapping(f64::from(x) / scale, f64::from(y) / scale, scale)
     }
 }
 
@@ -336,25 +336,4 @@ fn decode_png_to_rgba(bytes: &[u8]) -> Result<Screenshot> {
     };
 
     Ok(Screenshot::new(info.width, info.height, rgba, 1.0))
-}
-
-fn crop_rgba(shot: Screenshot, rect: Rect) -> Result<Screenshot> {
-    let (sw, sh, pixels, scale) = (shot.width, shot.height, shot.pixels, shot.scale);
-    let x = rect.x.max(0) as u32;
-    let y = rect.y.max(0) as u32;
-    if x >= sw || y >= sh {
-        return Err(Error::platform(-1, "crop rect outside captured image"));
-    }
-    let w = rect.width.min(sw - x);
-    let h = rect.height.min(sh - y);
-    if w == 0 || h == 0 {
-        return Err(Error::platform(-1, "crop rect has zero size"));
-    }
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for row in 0..h {
-        let start = ((y + row) * sw + x) as usize * 4;
-        let end = start + (w as usize) * 4;
-        out.extend_from_slice(&pixels[start..end]);
-    }
-    Ok(Screenshot::new(w, h, out, scale))
 }

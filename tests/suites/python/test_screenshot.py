@@ -151,3 +151,25 @@ def test_a_second_process_capturing_returns(app, xa11y_capabilities):
         assert "ScreenCaptureKit" in out, out
     else:
         assert out.startswith("captured"), out
+
+
+@pytest.mark.parametrize("annotate", [None, []])
+def test_fractional_capture_keeps_native_pixels(xa11y_capabilities, annotate):
+    import math
+
+    region = (50.5, 2.5, 101.5, 50.5)
+    with xa11y_capabilities.guard("screenshot"):
+        shot = xa11y.screenshot(region=region, annotate=annotate)
+
+    scale = shot.scale
+    x, y = math.ceil(region[0] * scale), math.ceil(region[1] * scale)
+    assert shot.width == math.floor(152 * scale) - x
+    assert shot.height == math.floor(53 * scale) - y
+    assert shot.effective_region == pytest.approx(
+        (x / scale, y / scale, shot.width / scale, shot.height / scale)
+    )
+    assert shot.desktop_to_image(x / scale, y / scale) == (0, 0)
+    (mask,) = shot.desktop_rect_to_image(*region)
+    assert (mask.x, mask.y, mask.width, mask.height) == (0, 0, shot.width, shot.height)
+    crop = shot.crop(0.5, 0.5, 4.5, 6.5)
+    assert (crop.width, crop.height) == (4, 6)
