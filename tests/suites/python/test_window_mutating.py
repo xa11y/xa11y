@@ -511,7 +511,12 @@ def test_controls_of_a_minimized_window_are_not_visible(
     if win is None or "restore" not in win.actions:
         pytest.skip("no window advertises both minimize and restore")
     button = app.locator(f'button[name="{app_config["ok_button_name"]}"]')
-    assert button.element().visible is True, "precondition: OK is visible before minimizing"
+    # An earlier test may have just restored this window, and UWP can reattach
+    # its CoreWindow after the frame (see the restore check below), so wait
+    # rather than read once: element() raises on that transient absence.
+    assert button.wait_visible(timeout=5.0).visible is True, (
+        "precondition: OK is visible before minimizing"
+    )
     try:
         print(f"minimized visibility dwell {minimized_dwell}s: minimize", flush=True)
         win.minimize()
