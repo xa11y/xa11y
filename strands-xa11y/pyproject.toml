@@ -60,9 +60,11 @@ dependencies = [
     # 0.16.0 is the same: its breaking changes (relations as objects,
     # `Capabilities.contains`, a sync `Element.text()`) are outside what this
     # package reads, and the exception names and diagnosis attributes it keys
-    # off are unchanged. `check_real_surface.py` holds this line against the
-    # version actually built from the tree.
-    "xa11y>=0.13.0,<0.17.0",
+    # off are unchanged. 0.17.0 only widens screenshot geometry from int to
+    # float, which still accepts the integer regions this package passes.
+    # `check_real_surface.py` holds this line against the version actually
+    # built from the tree.
+    "xa11y>=0.13.0,<0.18.0",
 ]
 
 [project.optional-dependencies]
