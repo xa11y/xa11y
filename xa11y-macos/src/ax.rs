@@ -31,6 +31,7 @@ type CFArrayRef = *const c_void;
 type CFIndex = isize;
 
 const AX_ERROR_SUCCESS: i32 = 0;
+const AX_ERROR_FAILURE: i32 = -25200;
 const AX_ERROR_INVALID_UI_ELEMENT: i32 = -25202;
 const AX_ERROR_CANNOT_COMPLETE: i32 = -25204;
 const AX_ERROR_ATTRIBUTE_UNSUPPORTED: i32 = -25205;
@@ -3521,11 +3522,13 @@ fn describe_cached_target(fullscreen: &AttrProbe, settable: &AttrProbe) -> Strin
 /// the entry transient reports exactly that pair (see
 /// [`WINDOW_FULLSCREEN_SETTLE_GRACE`]).
 ///
-/// An invalidated object mid-transition (`kAXErrorInvalidUIElement`) is
-/// retried on the next tick and recorded for the deadline diagnosis; every
-/// other failure returns with its own error, and an unmet promise fails at
-/// the deadline with a [`xa11y_core::Diagnosis`] naming what was last
-/// observed (tenet 1, tenet 6).
+/// A retry set that fails with an invalidated object mid-transition
+/// (`kAXErrorInvalidUIElement`) or with AppKit's generic refusal
+/// (`kAXErrorFailure`, see [`fullscreen_set_retryable`]) is retried on the
+/// next tick and recorded for the deadline diagnosis; every other failure
+/// returns with its own error, and an unmet promise fails at the deadline with
+/// a [`xa11y_core::Diagnosis`] naming what was last observed and the last
+/// set error (tenet 1, tenet 6).
 fn settle_window_fullscreen(
     el_ptr: AXUIElementRef,
     want: bool,
@@ -3564,13 +3567,12 @@ fn settle_window_fullscreen(
                     // not any attempt.
                     last_set_error = None;
                 }
-                Err(err) => match classify_element_churn(&err) {
-                    // The invalidated object is the one expected retry: the
-                    // next tick re-issues the set, and the deadline diagnosis
-                    // records the last attempt.
-                    ElementChurn::Gone => last_set_error = Some(err.to_string()),
-                    ElementChurn::Unreachable | ElementChurn::Fatal => return Err(err),
-                },
+                // The next tick re-issues the set, and the deadline diagnosis
+                // records the last attempt.
+                Err(err) if fullscreen_set_retryable(&err) => {
+                    last_set_error = Some(err.to_string());
+                }
+                Err(err) => return Err(err),
             }
         }
         if Instant::now() >= deadline {
@@ -3592,6 +3594,34 @@ fn settle_window_fullscreen(
             ));
         }
         std::thread::sleep(WINDOW_FULLSCREEN_SETTLE_INTERVAL);
+    }
+}
+
+/// Whether a failed `AXFullScreen` set inside [`settle_window_fullscreen`] is
+/// retried on the next tick rather than returned.
+///
+/// Two codes are transition churn, not a verdict on the window:
+///
+/// * `kAXErrorInvalidUIElement` — the window object was recreated mid-transition
+///   ([`ElementChurn::Gone`]).
+/// * `kAXErrorFailure` — AppKit refused the set while the window was still
+///   transitioning. Observed in CI on a Tauri window: a CLI `restore` issued
+///   right after `enter-fullscreen` returned failed with `Set
+///   AXFullScreen=false failed` (-25200) on its first set. The settle exists
+///   because sets issued mid-transition are discarded; this is the same
+///   transition refusing the set out loud instead of silently.
+///
+/// Retrying is the same absolute set re-issued, not a different mechanism
+/// (tenet 1). A window that keeps refusing still fails, at the deadline,
+/// with that refusal in the diagnosis (tenet 6). `kAXErrorCannotComplete` is
+/// a wedged app and still propagates at once.
+fn fullscreen_set_retryable(err: &Error) -> bool {
+    match err {
+        Error::Platform { code, .. } => {
+            *code == AX_ERROR_FAILURE as i64
+                || classify_element_churn_code(*code) == ElementChurn::Gone
+        }
+        _ => false,
     }
 }
 
@@ -8092,6 +8122,24 @@ mod tests {
         // underlying call with kAXErrorInvalidUIElement.
         let result = find_close_button(std::ptr::null(), Role::Window);
         assert!(matches!(result, Err(Error::Platform { .. })));
+    }
+
+    #[test]
+    fn fullscreen_set_retries_only_transition_churn() {
+        let code = |c: i32| Error::platform(c as i64, "Set AXFullScreen=false failed");
+        assert!(fullscreen_set_retryable(&code(AX_ERROR_FAILURE)));
+        assert!(fullscreen_set_retryable(&code(AX_ERROR_INVALID_UI_ELEMENT)));
+        // A wedged app, an unsupported attribute and a non-platform error are
+        // verdicts, not churn: they still propagate at once.
+        assert!(!fullscreen_set_retryable(&code(AX_ERROR_CANNOT_COMPLETE)));
+        assert!(!fullscreen_set_retryable(&code(
+            AX_ERROR_ATTRIBUTE_UNSUPPORTED
+        )));
+        assert!(!fullscreen_set_retryable(&code(AX_ERROR_NOT_IMPLEMENTED)));
+        assert!(!fullscreen_set_retryable(&Error::ActionNotSupported {
+            action: "restore".to_string(),
+            role: Role::Window,
+        }));
     }
 
     #[test]
