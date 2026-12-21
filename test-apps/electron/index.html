@@ -182,7 +182,9 @@ Line 3</textarea>
     const pixelOffset = document.getElementById('pixel-offset');
     pixelScroll.scrollTo(400, 400);
     pixelScroll.addEventListener('scroll', () => {
-      pixelOffset.textContent = `${pixelScroll.scrollLeft},${pixelScroll.scrollTop}`;
+      // Rewrite the existing text node rather than textContent, which swaps
+      // in a new one and lets an accessibility read land between the two.
+      pixelOffset.firstChild.data = `${pixelScroll.scrollLeft},${pixelScroll.scrollTop}`;
     });
   </script>
 </body>
