@@ -1,0 +1,17 @@
+{
+  "linux": {
+    "workers": 4, "latency": 185.0, "call": 21.0, "name": 21.0, "get_text": 21.0,
+    "match_visit": 1.4, "match_ref": 11.0
+  },
+  "macos": {
+    "workers": 3, "latency": 96.0, "attribute": 19.8, "batch": 66.0, "batched": 3.6, "actions": 55.0
+  },
+  "windows_qt": {
+    "latency": 100.0, "windows": 2000.0, "full": 500.0, "projected": 240.0,
+    "packet": 66.0, "hydrate": 1700.0, "condition": 30.0, "probes": true
+  },
+  "windows_wpf": {
+    "latency": 100.0, "windows": 2000.0, "full": 4390.0, "projected": 1780.0,
+    "packet": 1180.0, "hydrate": 8140.0, "condition": 600.0, "probes": false
+  }
+}
