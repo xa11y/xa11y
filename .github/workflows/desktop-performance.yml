@@ -66,6 +66,7 @@ jobs:
             electron: true
           - os: windows-latest
             app: qt
+            electron: true
           - os: windows-latest
             app: wpf
     steps:

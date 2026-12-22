@@ -146,6 +146,7 @@ impl Usage {
 #[derive(Clone)]
 pub struct Sim {
     state: Rc<RefCell<State>>,
+    workers: usize,
     latency: u64,
 }
 
@@ -168,8 +169,13 @@ impl Sim {
                 peak: 0,
                 summed: 0,
             })),
+            workers: workers.max(1),
             latency: nanos(latency_us),
         }
+    }
+
+    pub fn workers(&self) -> usize {
+        self.workers
     }
 
     pub fn now_us(&self) -> f64 {

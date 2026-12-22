@@ -24,7 +24,7 @@ pub struct Costs {
     pub actions: f64,
 }
 
-/// Departures from what production does today.
+/// Departures from what xa11y 0.17 does. Production sets all of them.
 #[derive(Clone, Copy, Default)]
 pub struct Options {
     /// Fetch the attributes a name comes from in the batch that identifies
@@ -152,6 +152,10 @@ impl Provider<'_> {
                 // cells are recognised from the same batch.
                 if at == 1 {
                     self.attribute(parent, &Skip::default()).await;
+                }
+                if children.len() > take {
+                    // Roles decide which children the budget is spent on.
+                    join_all(children.iter().map(|child| self.batch(*child, 2))).await;
                 }
                 join_all(children[..take].iter().map(|child| async move {
                     self.batch(*child, SNAPSHOT_ATTRIBUTES + 1).await;

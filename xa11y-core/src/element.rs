@@ -1017,10 +1017,14 @@ pub(crate) fn build_tree_node(
             } else if let Some(read) = root_children.take() {
                 read()?
             } else if let Some(read) = &reader {
-                read(&next.data, usize::MAX)?
-                    .1
-                    .map(|data| Element::new(data, Arc::clone(&next.provider)))
-                    .collect()
+                read(
+                    &next.data,
+                    max_depth.map_or(usize::MAX, |max| max - depth),
+                    usize::MAX,
+                )?
+                .1
+                .map(|data| Element::new(data, Arc::clone(&next.provider)))
+                .collect()
             } else {
                 next.children()?
             };

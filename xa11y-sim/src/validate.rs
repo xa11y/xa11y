@@ -2,7 +2,7 @@
 
 use crate::op::Op;
 use crate::tree::SimTree;
-use crate::{strategies, Platform, Profiles};
+use crate::{strategies, Platform, Profiles, BEFORE};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -53,12 +53,15 @@ impl Recording {
 
     pub fn compare(&self, platform: Platform, profiles: &Profiles) -> Result<Vec<Row<'_>>, String> {
         let tree = SimTree::library(platform.flavor());
-        let current = strategies(platform)[0];
+        let mut known = strategies(platform).into_iter();
+        let before = known
+            .find(|s| s.name == BEFORE)
+            .ok_or("nothing models the recorded version")?;
         self.rows(platform)
             .iter()
             .map(|recorded| {
                 let op = Op::parse(&recorded.op, recorded.query.as_deref())?;
-                let (_, usage) = current.simulate(platform, &tree, profiles, &op)?;
+                let (_, usage) = before.simulate(platform, &tree, profiles, &op)?;
                 Ok(Row {
                     recorded,
                     ms: usage.ms,

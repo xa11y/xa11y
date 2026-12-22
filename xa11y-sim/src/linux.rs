@@ -27,13 +27,19 @@ pub struct Costs {
     pub match_ref: f64,
 }
 
-/// Departures from what production does today.
+/// Departures from what xa11y 0.17 does. Production sets all of them: see
+/// `strategies`.
 #[derive(Clone, Copy, Default)]
 pub struct Options {
     /// Keep reading ahead for as long as the walk needs, not for 60 ms.
     pub unbounded_prefetch: bool,
-    /// Search this many nodes in order, then read ahead over the rest.
+    /// Search this many nodes in order before asking for more at once.
     pub probe: Option<usize>,
+    /// After the probe, believe a match the application reports and walk
+    /// everything otherwise. Without it, read ahead over the rest.
+    pub verified_pushdown: bool,
+    /// Calls in flight, where the cost profile has a runner's thread count.
+    pub workers: Option<usize>,
     /// Ask the application for the nodes with the selector's roles.
     pub role_pushdown: bool,
     /// `GetText(0, -1)` without a `CharacterCount` first.
@@ -428,7 +434,7 @@ impl Provider<'_> {
         let mut reads = FuturesUnordered::new();
         let mut order = Vec::new();
         loop {
-            while reads.len() < 32 {
+            while reads.len() < self.sim.workers() {
                 let Some(node) = queue.pop_front() else { break };
                 reads.push(async move {
                     self.pipeline(node, true).await;
@@ -645,14 +651,34 @@ pub async fn run(
         });
         if hit.is_none() {
             let skip = Skip::default();
-            for node in 0..tree.len().min(nodes) {
-                provider.list(node, &skip).await;
-                provider.identify(node, &skip).await;
-                for clause in &clauses {
-                    provider.matches(node, clause, &skip).await;
+            let read = |node: usize| {
+                let (provider, clauses, skip) = (&provider, &clauses, &skip);
+                async move {
+                    provider.list(node, skip).await;
+                    provider.identify(node, skip).await;
+                    for clause in clauses {
+                        provider.matches(node, clause, skip).await;
+                    }
+                }
+            };
+            let prefix: Vec<usize> = (0..tree.len().min(nodes)).collect();
+            // Read ahead takes over a probe that went one node at a time.
+            let block = if options.verified_pushdown {
+                sim.workers()
+            } else {
+                1
+            };
+            for block in prefix.chunks(block) {
+                join_all(block.iter().map(|node| read(*node))).await;
+            }
+            if !options.verified_pushdown {
+                provider.prefetch(&clauses, budget).await;
+            } else if can_push_down(op) && tree.len() > nodes {
+                let hits = provider.pushdown(op).await?;
+                if !hits.is_empty() {
+                    return Ok(op.answer(hits));
                 }
             }
-            provider.prefetch(&clauses, budget).await;
         }
     } else if !first && bound.is_none() {
         provider.prefetch(&clauses, budget).await;
@@ -660,7 +686,7 @@ pub async fn run(
     let spread = Spread {
         sequential: 0,
         eager: !op.hydrates() && clauses.iter().all(|c| !c.filters.is_empty()),
-        block: costs.workers,
+        block: sim.workers(),
     };
     walk::resolve(&provider, op, bound, spread, false)
         .await

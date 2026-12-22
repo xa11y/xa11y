@@ -8,8 +8,9 @@ use crate::op::{Answer, Op};
 use crate::tree::SimTree;
 use serde::Deserialize;
 use std::cell::Cell;
-use xa11y_core::query_plan::{plan_query, Query, QueryOutput, ReadStrategy};
+use xa11y_core::query_plan::{plan_query, Descendant, Query, QueryOutput, ReadStrategy};
 use xa11y_core::selector::find_elements_in_tree_group;
+use xa11y_core::MAX_TREE_DEPTH;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Costs {
@@ -32,7 +33,10 @@ pub struct Costs {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Plan {
-    /// Whatever production picks, with no history for this query.
+    /// What xa11y 0.17 picks, with no history for this query.
+    Before,
+    /// Whatever production picks: the same, but a packet for a path of two
+    /// selectors. Its longer probe needs an earlier packet to pace it.
     Production,
     /// The same with the cardinality of an earlier run of the query.
     Warm,
@@ -162,6 +166,12 @@ impl Provider<'_> {
         }
         let chosen = plan_query(query, eligible.then_some(ReadStrategy::Projected)).strategy;
         let bounded = op.limit().is_some();
+        let path = Descendant::compile(group, MAX_TREE_DEPTH).is_some();
+        let plan = match plan {
+            Plan::Production | Plan::Warm if path => Plan::Packet,
+            Plan::Before => Plan::Production,
+            other => other,
+        };
         match plan {
             Plan::Production | Plan::Warm if chosen == ReadStrategy::Projected => {
                 if !bounded {
@@ -183,7 +193,7 @@ impl Provider<'_> {
                 self.walk("FullChildren", costs.full, lists).await;
                 Ok(op.answer(hits))
             }
-            Plan::Production | Plan::Warm | Plan::Full => {
+            Plan::Before | Plan::Production | Plan::Warm | Plan::Full => {
                 self.walk("FullChildren", costs.full, lists).await;
                 Ok(op.answer(hits))
             }

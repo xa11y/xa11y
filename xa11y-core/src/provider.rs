@@ -16,9 +16,19 @@ fn unsupported(method: &str) -> Error {
 /// Optional per-walk child reader. Keep provider state on this closure, never
 /// on the elements returned by the walk. The iterator may defer work past
 /// the budget, exactly as in [`Provider::capture_children`].
+///
+/// The arguments are the parent, how many levels below it the walk may read
+/// (at least 1; `usize::MAX` for no limit), and the node budget. The levels
+/// let a reader look ahead at other parents without passing the walk's depth
+/// limit. A reader may be asked about any parent it returned, in any order.
 #[doc(hidden)]
 pub type TraversalReader<'a> = Box<
-    dyn Fn(&ElementData, usize) -> Result<(usize, Box<dyn Iterator<Item = ElementData> + 'a>)> + 'a,
+    dyn Fn(
+            &ElementData,
+            usize,
+            usize,
+        ) -> Result<(usize, Box<dyn Iterator<Item = ElementData> + 'a>)>
+        + 'a,
 >;
 
 /// Platform backend trait for accessibility tree access.

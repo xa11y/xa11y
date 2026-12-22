@@ -16,6 +16,10 @@ cargo run --release -p xa11y-sim -- help
 `{role, name, value, children}`, the shape `tree()` returns. The command exits
 1 if a strategy returns a different answer from core's reference resolver.
 
+`current` is what the providers do now, on Linux for Chromium. `v0.17` is what
+they did when `recorded/` was made, and the other strategies each change one
+thing about it.
+
 ## What is real and what is modelled
 
 | | |
@@ -37,14 +41,14 @@ the check on that, and they need re-recording when a provider's reads change.
 
 Costs are in `profiles.json`. Each strategy prints its basis:
 
-- `calibrated`: production's own path, compared with recorded times and calls.
+- `calibrated`: the path of 0.17, compared with recorded times and calls.
 - `derived`: new control flow over calls with calibrated costs.
 - `measured`: relies on a native call timed locally, on Chromium only.
 - `extrapolated`: fitted to published timings of 79- to 139-node trees.
 - `assumed`: relies on a native call nobody has timed.
 
-Fidelity on the 4,350-node Electron tree, after scaling each run by one
-machine-speed factor:
+Fidelity of `v0.17` on the 4,350-node Electron tree, after scaling each run by
+one machine-speed factor:
 
 | | Call counts | Fitted run | Held-out run |
 |---|---|---|---|
@@ -54,16 +58,33 @@ machine-speed factor:
 
 The early hit, which takes 5 ms, is off by up to 57% on macOS.
 
-Two results are the best evidence that it predicts changes and not only the
-paths it was fitted to. Both use a third machine and Chromium 1243, with
-production xa11y built as is and with the 60 ms read-ahead cap in
-`collection.rs` raised to 5 s. The profile was rescaled for that machine.
+It was also used to predict changes. Both comparisons below are on Linux, on a
+third machine with Chromium 1243. In the first, 0.17 was built as is and with
+the 60 ms read-ahead cap in `collection.rs` raised to 5 s. The profile was
+rescaled for that machine.
 
-| Query | Now, measured | Now, simulated | Uncapped, measured | Uncapped, simulated |
+| Query | 0.17, measured | 0.17, simulated | Uncapped, measured | Uncapped, simulated |
 |---|---|---|---|---|
 | count, name substring | 602–624 ms | 507 ms | 258–316 ms | 259 ms |
 | count, role only | 519–570 ms | 470 ms | 195–236 ms | 222 ms |
 | `[name] button`, first | 781–829 ms | 743 ms | 303–304 ms | 330 ms |
+
+The second is every change that followed from it, `v0.17` against `current`:
+
+| Operation | Measured | | Simulated |
+|---|---|---|---|
+| first match, late | 707 → 142 ms | 5.0x | 6.6x |
+| miss | 699 → 454 ms | 1.5x | 2.0x |
+| count, name substring | 661 → 239 ms | 2.8x | 2.0x |
+| `[name] button`, first | 885 → 308 ms | 2.9x | 2.1x |
+| union, all | 1,279 → 649 ms | 2.0x | 2.4x |
+| `tree()` | 3,555 → 934 ms | 3.8x | 7.1x |
+| capture, 32 nodes | 26 → 22 ms | 1.2x | 3.8x |
+| capture, all | 6,190 → 2,299 ms | 2.7x | 4.6x |
+
+Every change it favoured was an improvement, but the sizes were off. The model
+is too optimistic about `tree()` and full captures by about twofold, and about a
+small capture by threefold.
 
 The Linux service time (`call`) comes from this experiment, because recordings
 of production alone cannot separate it from latency. An earlier value fitted to

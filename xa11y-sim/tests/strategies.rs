@@ -1,5 +1,5 @@
-//! Every strategy must return production's answer, and production's own model
-//! must keep matching what CI recorded.
+//! Every strategy must return core's answer, and the model of the recorded
+//! version must keep matching what CI recorded.
 
 use xa11y_sim::op::Op;
 use xa11y_sim::tree::SimTree;
@@ -81,10 +81,10 @@ fn agrees(platform: Platform, trees: &[&str]) {
     }
 }
 
-/// Call counts are the machine-independent half of the model. If a provider
-/// changes what it reads, re-record and this says where the model is stale.
+/// Call counts are the machine-independent half of the model. After a provider
+/// changes what it reads, re-record and point `BEFORE` at that model.
 #[test]
-fn production_matches_recorded_calls_and_times() {
+fn the_recorded_version_matches_its_calls_and_times() {
     let profiles = Profiles::builtin().expect("checked-in profile parses");
     let recordings = [
         Recording::fit().expect("recording parses"),

@@ -98,6 +98,10 @@ pub struct Strategy {
     variant: Variant,
 }
 
+/// What the recordings in `recorded/` were made with. The strategies that
+/// change one thing start from it.
+pub const BEFORE: &str = "v0.17";
+
 /// Every strategy for a platform. The first is what production does.
 pub fn strategies(platform: Platform) -> Vec<Strategy> {
     let linux = |name, summary, basis, options| Strategy {
@@ -120,16 +124,30 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
     };
     match platform {
         Platform::Linux => {
-            let now = linux::Options::default();
+            let before = linux::Options::default();
             vec![
-                linux("current", "what production does", Basis::Calibrated, now),
+                linux(
+                    "current",
+                    "what production does on Chromium",
+                    Basis::Measured,
+                    linux::Options {
+                        unbounded_prefetch: true,
+                        probe: Some(512),
+                        verified_pushdown: true,
+                        workers: Some(16),
+                        one_call_text: true,
+                        pipelined_dump: true,
+                        ..before
+                    },
+                ),
+                linux(BEFORE, "what 0.17 does", Basis::Calibrated, before),
                 linux(
                     "unbounded-prefetch",
                     "read ahead past the 60 ms cap",
                     Basis::Derived,
                     linux::Options {
                         unbounded_prefetch: true,
-                        ..now
+                        ..before
                     },
                 ),
                 linux(
@@ -139,7 +157,7 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     linux::Options {
                         unbounded_prefetch: true,
                         probe: Some(64),
-                        ..now
+                        ..before
                     },
                 ),
                 linux(
@@ -148,7 +166,7 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     Basis::Derived,
                     linux::Options {
                         one_call_text: true,
-                        ..now
+                        ..before
                     },
                 ),
                 linux(
@@ -158,7 +176,7 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     linux::Options {
                         one_call_text: true,
                         pipelined_dump: true,
-                        ..now
+                        ..before
                     },
                 ),
                 linux(
@@ -167,22 +185,33 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     Basis::Measured,
                     linux::Options {
                         role_pushdown: true,
-                        ..now
+                        ..before
                     },
                 ),
             ]
         }
         Platform::MacOS => {
-            let now = macos::Options::default();
+            let before = macos::Options::default();
             vec![
-                macos("current", "what production does", Basis::Calibrated, now),
+                macos(
+                    "current",
+                    "what production does",
+                    Basis::Derived,
+                    macos::Options {
+                        batch_names: true,
+                        batch_children: true,
+                        one_batch_capture: true,
+                        parallel_hits: true,
+                    },
+                ),
+                macos(BEFORE, "what 0.17 does", Basis::Calibrated, before),
                 macos(
                     "batched-names",
                     "name fields in the listing batch when every name is needed",
                     Basis::Derived,
                     macos::Options {
                         batch_names: true,
-                        ..now
+                        ..before
                     },
                 ),
                 macos(
@@ -191,7 +220,7 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     Basis::Derived,
                     macos::Options {
                         batch_children: true,
-                        ..now
+                        ..before
                     },
                 ),
                 macos(
@@ -200,7 +229,7 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     Basis::Derived,
                     macos::Options {
                         one_batch_capture: true,
-                        ..now
+                        ..before
                     },
                 ),
                 macos(
@@ -209,7 +238,7 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     Basis::Derived,
                     macos::Options {
                         parallel_hits: true,
-                        ..now
+                        ..before
                     },
                 ),
             ]
@@ -223,6 +252,7 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     known,
                     windows::Plan::Production,
                 ),
+                windows(BEFORE, "what 0.17 does", known, windows::Plan::Before),
                 windows(
                     "current-warm",
                     "the same with this query's hit count remembered",
@@ -262,6 +292,9 @@ impl Strategy {
     /// Whether this strategy changes anything for `op`, so that a table does
     /// not list the current plan under several names.
     pub fn applies(&self, op: &Op) -> bool {
+        if ["current", BEFORE].contains(&self.name) {
+            return true;
+        }
         let query = op.group().is_some();
         let dump = !query;
         let every_name = op.group().is_some_and(|g| {
@@ -300,7 +333,7 @@ impl Strategy {
                 }
             }
             Variant::Windows(plan) => match plan {
-                windows::Plan::Production => true,
+                windows::Plan::Production | windows::Plan::Before => true,
                 windows::Plan::Warm => op.hydrates() && op.limit().is_none(),
                 windows::Plan::Full => query,
                 windows::Plan::Projected | windows::Plan::Packet | windows::Plan::Condition => {
@@ -320,7 +353,7 @@ impl Strategy {
         let (answer, usage) = match self.variant {
             Variant::Linux(options) => {
                 let costs = &profiles.linux;
-                let sim = Sim::new(costs.workers, costs.latency);
+                let sim = Sim::new(options.workers.unwrap_or(costs.workers), costs.latency);
                 sim.run(linux::run(&sim, tree, costs, op, options))
             }
             Variant::MacOS(options) => {

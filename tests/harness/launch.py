@@ -135,8 +135,12 @@ def _app_command(app: str) -> tuple[list[str], dict[str, str], list[str], str | 
         )
 
     if app == "electron":
+        modules = PROJECT_ROOT / "test-apps" / "electron" / "node_modules"
+        # `.bin` holds a shell wrapper on Windows, which a process can't start.
         electron_bin = str(
-            PROJECT_ROOT / "test-apps" / "electron" / "node_modules" / ".bin" / "electron"
+            modules / "electron" / "dist" / "electron.exe"
+            if sys.platform == "win32"
+            else modules / ".bin" / "electron"
         )
         main_js = str(PROJECT_ROOT / "test-apps" / "electron" / "main.js")
         return (

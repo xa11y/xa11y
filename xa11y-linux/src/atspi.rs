@@ -1,7 +1,7 @@
 //! Real AT-SPI2 backend implementation using zbus D-Bus bindings.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use xa11y_core::handle_cache::{BoundedHandleCache, MAX_CACHED_ELEMENTS};
 use xa11y_core::query_plan::{plan_query, Query, QueryOutput, ReadStrategy};
@@ -20,9 +20,13 @@ use zbus::DBusError;
 
 use crate::window::{ActiveWindow, WindowManager};
 
+mod ahead;
+use ahead::{off_pool, overlapped};
 mod bounded;
 mod collection;
 use collection::QueryCache;
+#[cfg(test)]
+mod ahead_tests;
 #[cfg(test)]
 mod bus_daemon_tests;
 mod rich;
@@ -181,6 +185,9 @@ struct QueryWalk<'a> {
     limit: Option<usize>,
     pid: Option<u32>,
     output: QueryOutput,
+    /// Visits a first-match walk may still make before it gives up so that
+    /// the application can be asked instead. Negative once it has.
+    probe: Option<AtomicIsize>,
 }
 
 /// The optional AT-SPI interfaces an object reports via
@@ -1566,15 +1573,21 @@ impl LinuxProvider {
         let proxy = self
             .make_proxy(&aref.bus_name, &aref.path, "org.a11y.atspi.Text")
             .ok()?;
-        let char_count: i32 = proxy.get_property("CharacterCount").ok()?;
-        if char_count > 0 {
-            let reply = proxy.call_method("GetText", &(0i32, char_count)).ok()?;
-            let text: String = reply.body().deserialize().ok()?;
-            if !text.is_empty() {
-                return Some(text);
+        // Chromium takes an end of -1 as the whole text, which saves asking for
+        // the length. Other toolkits are not known to agree on that.
+        let end = match self.cached_toolkit(&aref.bus_name) {
+            Some(ApplicationToolkit::Chromium) => -1,
+            _ => {
+                let count: i32 = proxy.get_property("CharacterCount").ok()?;
+                if count <= 0 {
+                    return None;
+                }
+                count
             }
-        }
-        None
+        };
+        let reply = proxy.call_method("GetText", &(0i32, end)).ok()?;
+        let text: String = reply.body().deserialize().ok()?;
+        (!text.is_empty()).then_some(text)
     }
 
     /// Cache an AccessibleRef of `role` and return its handle (the one it
@@ -3071,13 +3084,14 @@ impl LinuxProvider {
             limit: first_stage_limit,
             pid: root.pid,
             output,
+            probe: None,
         };
         if walk.path.is_none()
             && limit == Some(1)
             && clauses.iter().all(|simple| simple.nth.is_none())
         {
             return Ok(self
-                .first_query_match(&start, 0, &walk)?
+                .first_or_pushed_match(&start, &mut walk)?
                 .into_iter()
                 .collect());
         }
@@ -3277,6 +3291,15 @@ impl LinuxProvider {
         let registry = parent.bus_name == "org.a11y.atspi.Registry";
         let saw_child = std::sync::atomic::AtomicBool::new(false);
         let search = |child: &AccessibleRef| {
+            if walk
+                .probe
+                .as_ref()
+                .is_some_and(|left| left.fetch_sub(1, Ordering::Relaxed) <= 0)
+            {
+                // Unread, which is not the same as childless.
+                saw_child.store(true, Ordering::Relaxed);
+                return Ok(None);
+            }
             self.visit_query_child(child.clone(), registry, &walk.cache, |child, reads| {
                 saw_child.store(true, Ordering::Relaxed);
                 if walk.clauses.iter().any(|simple| {
@@ -3483,53 +3506,19 @@ impl Provider for LinuxProvider {
         let Some(element) = element else {
             return self.list_apps();
         };
+        if off_pool() {
+            return overlapped(|| self.get_children(Some(element)));
+        }
         let refs = self.element_child_refs(element, None)?;
         Ok(self.build_child_snapshots(&refs, element.pid, &AncestorMemo::default()))
     }
 
     fn tree_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
-        Some(Box::new(move |parent, _| {
-            let refs = self.element_child_refs(parent, None)?;
-            let projected: Vec<_> = refs
-                .into_par_iter()
-                .map(carry_deadline(
-                    |(node, number): (AccessibleRef, Option<u32>)| {
-                        let reads = QueryReads::default();
-                        let number =
-                            number.unwrap_or_else(|| self.get_role_number(&node).unwrap_or(0));
-                        let role = self.resolve_role_with_number(&node, number, &reads);
-                        let (name, value) = join_carrying_deadline(
-                            || self.get_name(&node).ok().filter(|s| !s.is_empty()),
-                            || {
-                                if role_has_value(role) {
-                                    self.query_value(&node, &reads).map(str::to_owned)
-                                } else {
-                                    None
-                                }
-                            },
-                        );
-                        // Internal DFS frame only. Neither actions nor window
-                        // bindings are exposed by TreeNode.
-                        let mut data = ElementData::for_role(role);
-                        data.name = xa11y_core::text::strip_bidi_opt(name.or_else(|| {
-                            (role == Role::StaticText).then(|| value.clone()).flatten()
-                        }));
-                        data.value = xa11y_core::text::strip_bidi_opt(value);
-                        data.pid = parent.pid;
-                        data.handle = self.cache_element(node, role);
-                        data
-                    },
-                ))
-                .collect();
-            Ok((projected.len(), Box::new(projected.into_iter())))
-        }))
+        Some(self.tree_ahead())
     }
 
     fn traversal_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
-        let memo = Arc::new(AncestorMemo::default());
-        Some(Box::new(move |parent, budget| {
-            self.read_children_in(parent, budget, Arc::clone(&memo))
-        }))
+        Some(self.capture_ahead())
     }
 
     fn capture_children(
@@ -3546,6 +3535,9 @@ impl Provider for LinuxProvider {
         group: &xa11y_core::SelectorGroup,
         prefix: usize,
     ) -> Result<(Vec<ElementData>, usize)> {
+        if off_pool() {
+            return overlapped(|| self.find_elements_prefix(root, group, prefix));
+        }
         group.validate()?;
         let query = Query::new(group, QueryOutput::Elements, None);
         if !query.covered_by(|_| true, true) {
@@ -3582,6 +3574,9 @@ impl Provider for LinuxProvider {
         limit: Option<usize>,
         max_depth: Option<u32>,
     ) -> Result<usize> {
+        if off_pool() {
+            return overlapped(|| self.count_elements_group(root, group, limit, max_depth));
+        }
         group.validate()?;
         let query = Query::new(group, QueryOutput::Count, limit);
         // The matcher resolves any required field on demand. The ref-only
@@ -3616,6 +3611,9 @@ impl Provider for LinuxProvider {
         limit: Option<usize>,
         max_depth: Option<u32>,
     ) -> Result<Vec<ElementData>> {
+        if off_pool() {
+            return overlapped(|| self.find_elements_group(root, group, limit, max_depth));
+        }
         // The AST's fields are public, so a hand-built group can break the
         // invariants the walk below indexes on (`clause.segments[0]`, Root
         // only first, 1-based `:nth`). Reject it before traversal.
@@ -3661,6 +3659,7 @@ impl Provider for LinuxProvider {
             limit: plan.first_stage_limit,
             pid: pid_from_root,
             output: QueryOutput::Elements,
+            probe: None,
         };
         walk.cache = Arc::new(self.query_prefetch(&start_ref, &walk));
         let phase1 = self.collect_matching_refs_group(&start_ref, 0, &walk, None)?;
@@ -3740,6 +3739,7 @@ impl Provider for LinuxProvider {
                             limit: None,
                             pid: parent.pid,
                             output: QueryOutput::Elements,
+                            probe: None,
                         };
                         let start = self.get_cached(parent.handle)?;
                         Ok(self
