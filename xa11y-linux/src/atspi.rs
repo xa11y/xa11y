@@ -1,7 +1,7 @@
 //! Real AT-SPI2 backend implementation using zbus D-Bus bindings.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use xa11y_core::handle_cache::{BoundedHandleCache, MAX_CACHED_ELEMENTS};
 use xa11y_core::query_plan::{plan_query, Query, QueryOutput, ReadStrategy};
@@ -174,6 +174,27 @@ struct QueryMatch {
 struct QuerySnapshot {
     data: ElementData,
     action_indices: Option<HashMap<String, i32>>,
+}
+
+/// Siblings a first-match walk searches together after the first.
+const FIRST_SIBLINGS: usize = 4;
+
+/// Where a first-match walk stands among siblings searched at the same time,
+/// at every level above it.
+struct Later<'a> {
+    /// The first sibling known to hold a hit.
+    earliest: &'a AtomicUsize,
+    index: usize,
+    outer: Option<&'a Later<'a>>,
+}
+
+impl Later<'_> {
+    /// Whether a hit is known earlier in document order, so that nothing
+    /// found from here on can be the answer.
+    fn than_a_hit(&self) -> bool {
+        self.earliest.load(Ordering::Relaxed) < self.index
+            || self.outer.is_some_and(Self::than_a_hit)
+    }
 }
 
 struct QueryWalk<'a> {
@@ -3281,8 +3302,9 @@ impl LinuxProvider {
         parent: &AccessibleRef,
         depth: u32,
         walk: &QueryWalk<'_>,
+        later: Option<&Later<'_>>,
     ) -> Result<Option<QueryMatch>> {
-        if depth > walk.max_depth {
+        if depth > walk.max_depth || later.is_some_and(Later::than_a_hit) {
             return Ok(None);
         }
         let Some(children) = walk.cache.children(self, parent)? else {
@@ -3290,7 +3312,18 @@ impl LinuxProvider {
         };
         let registry = parent.bus_name == "org.a11y.atspi.Registry";
         let saw_child = std::sync::atomic::AtomicBool::new(false);
-        let search = |child: &AccessibleRef| {
+        let earliest = AtomicUsize::new(usize::MAX);
+        let search = |index: usize, child: &AccessibleRef| {
+            let later = Later {
+                earliest: &earliest,
+                index,
+                outer: later,
+            };
+            if later.than_a_hit() {
+                // Unread too, and the earlier hit is the answer.
+                saw_child.store(true, Ordering::Relaxed);
+                return Ok(None);
+            }
             if walk
                 .probe
                 .as_ref()
@@ -3300,37 +3333,59 @@ impl LinuxProvider {
                 saw_child.store(true, Ordering::Relaxed);
                 return Ok(None);
             }
-            self.visit_query_child(child.clone(), registry, &walk.cache, |child, reads| {
-                saw_child.store(true, Ordering::Relaxed);
-                if walk.clauses.iter().any(|simple| {
-                    self.matches_ref(&child, simple, walk.pid, &reads, &walk.ancestors)
-                }) {
-                    return Ok(Some(QueryMatch { aref: child, reads }));
-                }
-                match self.first_query_match(&child, depth + 1, walk) {
-                    hit @ (Ok(_) | Err(Error::AccessibilityNotEnabled { .. })) => hit,
-                    Err(_) => Ok(None),
-                }
-            })
+            let hit =
+                self.visit_query_child(child.clone(), registry, &walk.cache, |child, reads| {
+                    saw_child.store(true, Ordering::Relaxed);
+                    if walk.clauses.iter().any(|simple| {
+                        self.matches_ref(&child, simple, walk.pid, &reads, &walk.ancestors)
+                    }) {
+                        return Ok(Some(QueryMatch { aref: child, reads }));
+                    }
+                    match self.first_query_match(&child, depth + 1, walk, Some(&later)) {
+                        hit @ (Ok(_) | Err(Error::AccessibilityNotEnabled { .. })) => hit,
+                        Err(_) => Ok(None),
+                    }
+                });
+            if !matches!(hit, Ok(None)) {
+                earliest.fetch_min(index, Ordering::Relaxed);
+            }
+            hit
         };
-        let search_parallel = carry_deadline(|child: &AccessibleRef| search(child).transpose());
+        let search_parallel = carry_deadline(|(index, child): (usize, &AccessibleRef)| {
+            search(index, child).transpose()
+        });
         // Selective existence probes often miss. Keep siblings concurrent so a
         // large first branch cannot serialize those misses. For broad predicates
         // or returned elements, favor an early stop on the common first child.
         let selective_count = walk.output == QueryOutput::Count
             && walk.clauses.iter().all(|clause| !clause.filters.is_empty());
-        let hit = if selective_count {
-            children.par_iter().find_map_first(search_parallel)
-        } else if let Some((first, rest)) = children.split_first() {
-            if let Some(hit) = search(first)? {
-                return Ok(Some(hit));
-            }
-            rest.par_iter()
-                .by_exponential_blocks()
-                .find_map_first(search_parallel)
-        } else {
-            None
-        };
+        let hit =
+            if selective_count {
+                children
+                    .par_iter()
+                    .enumerate()
+                    .find_map_first(search_parallel)
+            } else if let Some((first, rest)) = children.split_first() {
+                if let Some(hit) = search(0, first)? {
+                    return Ok(Some(hit));
+                }
+                // Siblings searched beside the one that holds the hit are wasted
+                // calls the application answers first, so begin narrow and widen
+                // as the hit proves to be far.
+                let (mut from, mut width) = (0, FIRST_SIBLINGS);
+                loop {
+                    let to = (from + width).min(rest.len());
+                    let hit = (from..to).into_par_iter().find_map_first(carry_deadline(
+                        |index: usize| search(index + 1, &rest[index]).transpose(),
+                    ));
+                    if hit.is_some() || to == rest.len() {
+                        break hit;
+                    }
+                    (from, width) = (to, width * 2);
+                }
+            } else {
+                None
+            };
         if let Some(hit) = hit {
             return hit.map(Some);
         }

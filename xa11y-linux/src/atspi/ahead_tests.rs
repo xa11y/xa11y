@@ -224,6 +224,22 @@ fn other_toolkits_are_never_asked() {
 }
 
 #[test]
+fn siblings_searched_together_keep_order_and_stop_at_the_hit() {
+    let page = page(ApplicationToolkit::Other, Vec::new(), false);
+    // Later groups hold matches too, and are searched at the same time.
+    for _ in 0..20 {
+        assert_eq!(first(&page, r#"[name*="99"]"#).as_deref(), Some("Node 99"));
+    }
+    page.calls.children.store(0, Ordering::SeqCst);
+    assert_eq!(
+        first(&page, r#"[name="Node 70"]"#).as_deref(),
+        Some("Node 70")
+    );
+    // The third group: at most the first five are read.
+    assert!(page.calls.children.load(Ordering::SeqCst) <= 1 + 5 * (1 + BUTTONS));
+}
+
+#[test]
 fn tree_reads_each_list_once_and_stops_at_the_depth() {
     let page = page(ApplicationToolkit::Chromium, Vec::new(), false);
     let element = page.app.as_element();

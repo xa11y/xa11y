@@ -260,7 +260,7 @@ impl LinuxProvider {
     ) -> Result<Option<QueryMatch>> {
         if let Some(roles) = self.pushed_roles(root, walk) {
             walk.probe = Some(AtomicIsize::new(PROBE_VISITS));
-            let hit = self.first_query_match(root, 0, walk);
+            let hit = self.first_query_match(root, 0, walk, None);
             let left = walk.probe.take().map_or(0, AtomicIsize::into_inner);
             // An abandoned walk may have missed an earlier match than the one
             // it returned. Its reads stay in the cache for what follows.
@@ -277,7 +277,7 @@ impl LinuxProvider {
                 ),
             }
         }
-        self.first_query_match(root, 0, walk)
+        self.first_query_match(root, 0, walk, None)
     }
 
     /// The role numbers to ask for, if the selector's roles decide enough and
