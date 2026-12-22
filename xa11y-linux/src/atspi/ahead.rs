@@ -12,7 +12,7 @@ use super::{
 use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use xa11y_core::provider::TraversalReader;
 use xa11y_core::{Deadline, ElementData, Error, Result, Role};
@@ -21,7 +21,7 @@ use xa11y_core::{Deadline, ElementData, Error, Result, Role};
 /// faster.
 const IN_FLIGHT: usize = 16;
 /// Nodes one read-ahead of `tree()` may cover, well inside the handle cache.
-const TREE_NODES: usize = 8192;
+const TREE_NODES: isize = 8192;
 /// Core refuses a deeper tree (`TREE_DEPTH_LIMIT`).
 const TREE_DEPTH: usize = 128;
 /// Parents whose children `capture()` reads together, at most.
@@ -61,7 +61,7 @@ type Children = Result<Vec<ElementData>>;
 /// One `tree()` read-ahead, shared by its branches.
 struct TreeAhead {
     ready: Mutex<HashMap<u64, Children>>,
-    left: AtomicUsize,
+    left: AtomicIsize,
     /// A read failed for a reason other than the node being gone. Leave the
     /// rest to the walk, which stops at the first such failure.
     failed: AtomicBool,
@@ -96,7 +96,7 @@ impl LinuxProvider {
                 None => {
                     let ahead = TreeAhead {
                         ready: Mutex::default(),
-                        left: AtomicUsize::new(TREE_NODES),
+                        left: AtomicIsize::new(TREE_NODES),
                         failed: AtomicBool::new(false),
                     };
                     let children = overlapped(|| {
@@ -138,13 +138,9 @@ impl LinuxProvider {
         children
             .par_iter()
             .for_each(carry_deadline(|child: &ElementData| {
-                let spend = |left: usize| left.checked_sub(1);
                 if ahead.failed.load(Ordering::Relaxed)
                     || path.contains(&child.handle)
-                    || ahead
-                        .left
-                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, spend)
-                        .is_err()
+                    || ahead.left.fetch_sub(1, Ordering::Relaxed) <= 0
                 {
                     return;
                 }
