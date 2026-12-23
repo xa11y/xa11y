@@ -485,6 +485,18 @@ Auto-waiting actions wait for `visible`, and scroll a control that is only scrol
 
 An item under a collapsed parent that also lies outside a scrolling ancestor's bounds reads `scrolled_out`, because the scroll check runs before `IsOffscreen` is consulted. Scrolling doesn't reveal it: ScrollItem accepts the call and the item stays hidden until its parent expands. The auto-wait stops calling it after three accepted calls, and its timeout says the item stayed scrolled out. Expand the parent first.
 
+### Visible state (macOS)
+
+On macOS, `visible` is false only when the element reports `AXHidden` as true. An element that doesn't report `AXHidden` reads as visible, so `visible` being true means "not reported hidden". It doesn't prove that the element is on screen or can be clicked, and an auto-wait on `visible` can succeed on a control that is scrolled out of view.
+
+Chromium-based apps, including Electron apps, are the common case. Chromium doesn't report a scrolled-out control as hidden, and it moves the control's reported frame to the nearest edge of the clipping container. A frame that lies fully outside the container collapses to 1 point along the scrolled axis. So several rows scrolled past the same edge can have the same thin rectangle, such as 223 × 1. Each one still reads as visible.
+
+For a partly clipped control, the frame covers only the part inside the container. Table rows, columns and cells are the exception: their frames aren't clipped, and can lie outside the visible area.
+
+xa11y passes these values through unchanged. The accessibility API gives it no signal to correct them. Chromium's `AXVisibleChildren` lists every child, scrolled out or not. A thin frame isn't proof either, because a real divider can be 1 point high.
+
+Before using `bounds` for pointer input or a screenshot region in such an app, call `scroll_into_view()` on the element, then read the element again for its new `bounds`.
+
 ### Hidden reason
 
 When `visible` is false, `hidden_reason` says why, and it is `None` (`null` in JavaScript) whenever `visible` is true. When more than one reason applies, the first in this table wins:
@@ -506,7 +518,7 @@ What each platform can tell apart:
   - A read that fails during these checks gives `unknown`, and so does a failed read of the element's own bounds or state set. Event targets skip the ancestor walk and report `unknown` for the `Visible`-without-`Showing` case.
   - GTK 4 keeps `Visible` and `Showing` on widgets scrolled out of a `GtkScrolledWindow`, so they read as visible.
   - The auto-wait's scroll is `Component.ScrollTo`. Qt has no `ScrollTo`, so `scroll_into_view()` on a Qt row returns `ActionNotSupported`, and an action on a scrolled-out Qt row times out with a diagnosis that says the scroll was refused. A `false` reply from `ScrollTo` counts as a refusal too.
-- **macOS** has only `AXHidden`, which carries no reason, so every hidden element reports `not_showing`.
+- **macOS** has only `AXHidden`, which carries no reason, so every hidden element reports `not_showing`. A scrolled-out element may not be reported hidden at all. See [visible state (macOS)](#visible-state-macos).
 
 A timeout on an element that matched but stayed hidden carries the reason in its diagnosis. See [errors](/reference/errors/).
 
