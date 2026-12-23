@@ -337,7 +337,7 @@ def test_large_tree_reads(app, large_measure):
 
     def check_tree(tree):
         count = size(tree)
-        assert count >= 3500
+        assert count >= 4300
         return count == tree_info.setdefault("nodes", count)
 
     large_measure(
@@ -360,7 +360,7 @@ def test_large_tree_capture(app, large_measure, budget):
         if bounded:
             assert len(cap) == budget
         else:
-            assert len(cap) >= 3500
+            assert len(cap) >= 4300
             if "roles" not in info:
                 nodes = cap.nodes
                 info["roles"] = dict(Counter(node.role for node in nodes))

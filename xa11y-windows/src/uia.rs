@@ -1428,11 +1428,9 @@ impl WindowsProvider {
         request: &IUIAutomationCacheRequest,
     ) -> Result<IUIAutomationElement> {
         let tree = uia_call(|| unsafe { request.Clone() })?;
-        let view = uia_call(|| unsafe { self.automation.ControlViewCondition() })?;
-        uia_call(|| unsafe {
-            tree.SetTreeFilter(&view)?;
-            tree.SetTreeScope(TreeScope_Subtree)
-        })?;
+        // The request keeps its raw view filter. The control view leaves out
+        // nodes that listing children finds, such as a web button's text.
+        uia_call(|| unsafe { tree.SetTreeScope(TreeScope_Subtree) })?;
         let _call = metered("BuildUpdatedCache(Subtree)", element);
         uia_call(|| unsafe { element.BuildUpdatedCache(&tree) })
             .map_err(|error| stale_if_gone(data, error))
