@@ -1,5 +1,6 @@
 {
  "source": "desktop performance job, GitHub Actions run 50594331307",
+ "strategy": "v0.17",
  "linux": [
   {
    "name": "exact first early",

@@ -23,17 +23,25 @@ use tree::{Flavor, SimTree};
 pub enum Platform {
     Linux,
     MacOS,
+    WindowsChromium,
     WindowsQt,
     WindowsWpf,
 }
 
 impl Platform {
-    pub const ALL: [Self; 4] = [Self::Linux, Self::MacOS, Self::WindowsQt, Self::WindowsWpf];
+    pub const ALL: [Self; 5] = [
+        Self::Linux,
+        Self::MacOS,
+        Self::WindowsChromium,
+        Self::WindowsQt,
+        Self::WindowsWpf,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Linux => "linux",
             Self::MacOS => "macos",
+            Self::WindowsChromium => "windows-chromium",
             Self::WindowsQt => "windows-qt",
             Self::WindowsWpf => "windows-wpf",
         }
@@ -43,7 +51,7 @@ impl Platform {
         match self {
             Self::Linux => Flavor::Linux,
             Self::MacOS => Flavor::MacOS,
-            Self::WindowsQt | Self::WindowsWpf => Flavor::Windows,
+            Self::WindowsChromium | Self::WindowsQt | Self::WindowsWpf => Flavor::Windows,
         }
     }
 }
@@ -53,6 +61,7 @@ impl Platform {
 pub struct Profiles {
     pub linux: linux::Costs,
     pub macos: macos::Costs,
+    pub windows_chromium: windows::Costs,
     pub windows_qt: windows::Costs,
     pub windows_wpf: windows::Costs,
 }
@@ -132,7 +141,8 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                     Basis::Measured,
                     linux::Options {
                         unbounded_prefetch: true,
-                        probe: Some(512),
+                        // 16 visits below the window.
+                        probe: Some(18),
                         verified_pushdown: true,
                         workers: Some(16),
                         one_call_text: true,
@@ -243,8 +253,12 @@ pub fn strategies(platform: Platform) -> Vec<Strategy> {
                 ),
             ]
         }
-        Platform::WindowsQt | Platform::WindowsWpf => {
-            let known = Basis::Extrapolated;
+        Platform::WindowsChromium | Platform::WindowsQt | Platform::WindowsWpf => {
+            let known = if platform == Platform::WindowsChromium {
+                Basis::Calibrated
+            } else {
+                Basis::Extrapolated
+            };
             vec![
                 windows(
                     "current",
@@ -362,10 +376,10 @@ impl Strategy {
                 sim.run(macos::run(&sim, tree, costs, op, options))
             }
             Variant::Windows(plan) => {
-                let costs = if platform == Platform::WindowsQt {
-                    &profiles.windows_qt
-                } else {
-                    &profiles.windows_wpf
+                let costs = match platform {
+                    Platform::WindowsChromium => &profiles.windows_chromium,
+                    Platform::WindowsQt => &profiles.windows_qt,
+                    _ => &profiles.windows_wpf,
                 };
                 let sim = Sim::new(1, costs.latency);
                 sim.run(windows::run(&sim, tree, costs, op, plan))

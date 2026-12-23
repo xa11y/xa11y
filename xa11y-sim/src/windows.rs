@@ -27,8 +27,12 @@ pub struct Costs {
     /// measurement of `FindAll` with a selective condition exists yet.
     pub condition: f64,
     /// Whether production probes four child lists before asking for a
-    /// packet. True for Qt only; WPF finishes the child walk.
+    /// packet. WPF finishes the child walk instead.
     pub probes: bool,
+    /// Visiting a node with a whole-window request for every property.
+    pub packet_full: f64,
+    /// Whether 0.17 could read this toolkit's windows whole.
+    pub packets_in_017: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,6 +67,9 @@ pub fn metadata_only(op: &Op) -> bool {
         segments.all(|s| s.simple.filters.iter().all(|f| projects(&f.attr)))
     })
 }
+
+/// The capture budget from which production reads windows whole.
+const WHOLE_WINDOW_BUDGET: usize = 1000;
 
 struct Provider<'a> {
     sim: &'a Sim,
@@ -129,7 +136,12 @@ impl Provider<'_> {
         let costs = self.costs;
         let nodes = self.tree.len();
         let group = match op {
-            // Every node is read in full on both paths.
+            Op::Tree | Op::Capture(WHOLE_WINDOW_BUDGET..) if plan != Plan::Before => {
+                self.call("Windows", costs.windows, 0).await;
+                let service = costs.packet_full * (nodes - 1) as f64;
+                self.call("SubtreePacket", service, 1).await;
+                return op.oracle(self.tree);
+            }
             Op::Tree => {
                 self.walk("FullChildren", costs.full, nodes - 1).await;
                 return op.oracle(self.tree);
@@ -169,6 +181,10 @@ impl Provider<'_> {
         let path = Descendant::compile(group, MAX_TREE_DEPTH).is_some();
         let plan = match plan {
             Plan::Production | Plan::Warm if path => Plan::Packet,
+            Plan::Before if !costs.packets_in_017 && chosen == ReadStrategy::Projected => {
+                Plan::Projected
+            }
+            Plan::Before if !costs.packets_in_017 => Plan::Full,
             Plan::Before => Plan::Production,
             other => other,
         };

@@ -480,8 +480,8 @@ impl Provider<'_> {
         order
     }
 
-    /// `capture()` with a whole level's reads overlapped, dropping children
-    /// the budget excludes before reading anything about them.
+    /// `capture()` with a whole level's reads overlapped. Of a child the budget
+    /// excludes only the role is read: a nested application is not a child.
     async fn capture_pipelined(&self, budget: usize) -> Vec<usize> {
         let mut order = vec![0];
         let mut level = 0..1;
@@ -490,7 +490,13 @@ impl Provider<'_> {
             join_all(parents.iter().map(|p| self.must("GetChildren", *p))).await;
             let start = order.len();
             let children = parents.iter().flat_map(|p| &self.tree.nodes[*p].children);
-            order.extend(children.take(budget - start));
+            order.extend(children.clone().take(budget - start));
+            join_all(children.map(|c| async {
+                if self.claim(*c, Field::Role) {
+                    self.must("GetRole", *c).await;
+                }
+            }))
+            .await;
             join_all(order[start..].iter().map(|c| self.snapshot(*c))).await;
             level = start..order.len();
         }

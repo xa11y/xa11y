@@ -6,12 +6,19 @@
   "macos": {
     "workers": 3, "latency": 96.0, "attribute": 19.8, "batch": 66.0, "batched": 3.6, "actions": 55.0
   },
+  "windows_chromium": {
+    "latency": 100.0, "windows": 2000.0, "full": 1540.0, "projected": 660.0,
+    "packet": 66.0, "packet_full": 300.0, "hydrate": 1700.0, "condition": 30.0,
+    "probes": true, "packets_in_017": false
+  },
   "windows_qt": {
     "latency": 100.0, "windows": 2000.0, "full": 500.0, "projected": 240.0,
-    "packet": 66.0, "hydrate": 1700.0, "condition": 30.0, "probes": true
+    "packet": 66.0, "packet_full": 300.0, "hydrate": 1700.0, "condition": 30.0,
+    "probes": true, "packets_in_017": true
   },
   "windows_wpf": {
     "latency": 100.0, "windows": 2000.0, "full": 4390.0, "projected": 1780.0,
-    "packet": 1180.0, "hydrate": 8140.0, "condition": 600.0, "probes": false
+    "packet": 1180.0, "packet_full": 1500.0, "hydrate": 8140.0, "condition": 600.0,
+    "probes": false, "packets_in_017": true
   }
 }
