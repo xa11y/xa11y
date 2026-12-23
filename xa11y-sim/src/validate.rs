@@ -2,7 +2,7 @@
 
 use crate::op::Op;
 use crate::tree::SimTree;
-use crate::{strategies, Platform, Profiles, BEFORE};
+use crate::{strategies, Platform, Profiles};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -12,14 +12,20 @@ pub struct Recorded {
     op: String,
     query: Option<String>,
     pub ms: f64,
-    pub calls: BTreeMap<String, u64>,
+    calls: BTreeMap<String, u64>,
 }
 
 #[derive(Deserialize)]
 pub struct Recording {
     pub source: String,
+    /// The strategy that models the version recorded.
+    pub strategy: String,
+    #[serde(default)]
     linux: Vec<Recorded>,
+    #[serde(default)]
     macos: Vec<Recorded>,
+    #[serde(default)]
+    windows: Vec<Recorded>,
 }
 
 pub struct Row<'a> {
@@ -28,8 +34,43 @@ pub struct Row<'a> {
     pub calls: u64,
 }
 
+impl Recorded {
+    /// Calls that reach the application. A cached UIA element answers
+    /// `GetRuntimeId` itself, in about a microsecond.
+    pub fn total_calls(&self) -> u64 {
+        let native = self
+            .calls
+            .iter()
+            .filter(|(name, _)| *name != "GetRuntimeId");
+        native.map(|(_, count)| count).sum()
+    }
+}
+
 impl Recording {
-    /// The run `calibrate` fits.
+    /// Every checked-in run, with what it is used for.
+    pub fn all() -> Result<[(&'static str, Self); 4], String> {
+        Ok([
+            ("fitted", Self::fit()?),
+            ("held out", Self::holdout()?),
+            ("current", Self::current()?),
+            ("Windows before", Self::windows_before()?),
+        ])
+    }
+
+    /// Windows before it read Chromium windows whole. The run was of a later
+    /// version than 0.17, which differs in descendant queries only, so the
+    /// recording leaves that one out.
+    pub fn windows_before() -> Result<Self, String> {
+        Self::parse(include_str!("../recorded/windows-before.json"))
+    }
+
+    /// What production does now. Never fitted automatically: `calibrate` uses
+    /// `fit` alone.
+    pub fn current() -> Result<Self, String> {
+        Self::parse(include_str!("../recorded/current.json"))
+    }
+
+    /// The run of 0.17 `calibrate` fits.
     pub fn fit() -> Result<Self, String> {
         Self::parse(include_str!("../recorded/fit.json"))
     }
@@ -47,6 +88,7 @@ impl Recording {
         match platform {
             Platform::Linux => &self.linux,
             Platform::MacOS => &self.macos,
+            Platform::WindowsChromium => &self.windows,
             Platform::WindowsQt | Platform::WindowsWpf => &[],
         }
     }
@@ -54,14 +96,14 @@ impl Recording {
     pub fn compare(&self, platform: Platform, profiles: &Profiles) -> Result<Vec<Row<'_>>, String> {
         let tree = SimTree::library(platform.flavor());
         let mut known = strategies(platform).into_iter();
-        let before = known
-            .find(|s| s.name == BEFORE)
+        let model = known
+            .find(|s| s.name == self.strategy)
             .ok_or("nothing models the recorded version")?;
         self.rows(platform)
             .iter()
             .map(|recorded| {
                 let op = Op::parse(&recorded.op, recorded.query.as_deref())?;
-                let (_, usage) = before.simulate(platform, &tree, profiles, &op)?;
+                let (_, usage) = model.simulate(platform, &tree, profiles, &op)?;
                 Ok(Row {
                     recorded,
                     ms: usage.ms,
@@ -97,7 +139,7 @@ fn knobs(platform: Platform, p: &mut Profiles) -> Vec<&mut f64> {
                 &mut c.actions,
             ]
         }
-        Platform::WindowsQt | Platform::WindowsWpf => Vec::new(),
+        Platform::WindowsChromium | Platform::WindowsQt | Platform::WindowsWpf => Vec::new(),
     }
 }
 

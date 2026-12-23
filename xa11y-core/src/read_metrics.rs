@@ -14,7 +14,7 @@ struct Sample {
     hits: usize,
     active: usize,
     peak: usize,
-    wait: std::time::Duration,
+    wait: BTreeMap<String, std::time::Duration>,
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -32,9 +32,12 @@ pub fn finish() -> serde_json::Value {
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .unwrap_or_default();
+    let ms = |d: &std::time::Duration| d.as_secs_f64() * 1000.0;
+    let by_method: BTreeMap<_, _> = s.wait.iter().map(|(m, d)| (m, ms(d))).collect();
     serde_json::json!({
         "calls": s.calls, "unique_nodes": s.nodes.len(), "cache_hits": s.hits,
-        "peak_in_flight": s.peak, "summed_call_ms": s.wait.as_secs_f64()*1000.0
+        "peak_in_flight": s.peak, "summed_call_ms": by_method.values().sum::<f64>(),
+        "call_ms": by_method
     })
 }
 
@@ -58,7 +61,11 @@ pub fn call(method: &str, identity: impl FnOnce() -> u64) -> Option<impl Drop> {
     s.nodes.insert(node);
     s.active += 1;
     s.peak = s.peak.max(s.active);
-    Some(InFlight(Instant::now(), s.session.clone()))
+    Some(InFlight(
+        Instant::now(),
+        s.session.clone(),
+        method.to_owned(),
+    ))
 }
 
 pub fn key(value: impl Hash) -> u64 {
@@ -67,7 +74,7 @@ pub fn key(value: impl Hash) -> u64 {
     h.finish()
 }
 
-struct InFlight(Instant, std::sync::Arc<()>);
+struct InFlight(Instant, std::sync::Arc<()>, String);
 
 impl Drop for InFlight {
     fn drop(&mut self) {
@@ -77,7 +84,7 @@ impl Drop for InFlight {
                 return;
             }
             s.active = s.active.saturating_sub(1);
-            s.wait += elapsed;
+            *s.wait.entry(std::mem::take(&mut self.2)).or_default() += elapsed;
         }
     }
 }
@@ -97,5 +104,7 @@ fn metrics_separate_observations_and_count_overlaps() {
     assert_eq!(data["unique_nodes"], 1);
     assert_eq!(data["cache_hits"], 1);
     assert_eq!(data["calls"], serde_json::json!({"first":1,"second":1}));
+    let methods = data["call_ms"].as_object().expect("per method").keys();
+    assert_eq!(methods.collect::<Vec<_>>(), ["first", "second"]);
     assert!(call("off", || panic!("disabled")).is_none());
 }

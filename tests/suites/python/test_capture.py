@@ -8,6 +8,7 @@ name exactly the node read.
 from __future__ import annotations
 
 import time
+from collections import Counter
 
 import pytest
 
@@ -33,6 +34,45 @@ def test_capture_is_a_consistent_pre_order(app):
     sub = cap.subtree(cap.nodes[1].index)
     assert sub[0].index == 1
     assert all(n.depth > cap.nodes[1].depth for n in sub[1:])
+
+
+def test_every_way_of_reading_finds_the_same_nodes(app):
+    """Backends read a whole window at once for some calls and one child list
+    at a time for others. A bulk read that filters differently loses nodes and
+    still looks like a complete answer.
+    """
+
+    def walk(element):
+        children = [walk(child) for child in element.children()]
+        return (element.role, element.name, children)
+
+    def shape(node):
+        children = [shape(child) for child in node["children"]]
+        return (node["role"], node["name"], children)
+
+    def flatten(node):
+        return [node[:2]] + [n for child in node[2] for n in flatten(child)]
+
+    def listed():
+        return [walk(window) for window in app.children()]
+
+    # Retried only while the app itself is changing between two walks.
+    for _ in range(3):
+        before = listed()
+        tree = [shape(window) for window in app.tree(max_depth=64)["children"]]
+        captured = app.capture(max_nodes=5000).nodes[1:]
+        nodes = [node for window in before for node in flatten(window)]
+        roles = Counter(role for role, _ in nodes)
+        counted = {role: app.locator(role).count() for role in roles}
+        found = {role: len(app.locator(role).elements()) for role in roles}
+        if listed() == before:
+            break
+    else:
+        pytest.fail("the app never held still for two equal walks")
+    assert [n for window in tree for n in flatten(window)] == nodes
+    assert [(n.role, n.name) for n in captured] == nodes
+    assert counted == roles
+    assert found == roles
 
 
 def test_the_node_limit_keeps_the_top_of_the_tree(app):

@@ -14,7 +14,7 @@ use xa11y_core::query_plan::{plan_query, ExecutionPlan, Query, QueryOutput, Read
 use windows::core::{implement, Interface, BOOL};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT};
-use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetDesktopWindow, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
@@ -455,7 +455,7 @@ impl WindowsProvider {
     /// element after `FindAllBuildCache`. WindowPattern / TransformPattern are
     /// only needed on window/dialog roles, so their live acquisition stays
     /// role-gated instead of adding two patterns to every node's bulk request.
-    /// The pattern's `Current*` properties remain live where callers need them.
+    /// Their state comes with the same snapshot (see [`snapshot_value`]).
     ///
     /// For WindowPattern / TransformPattern, only the known "pattern absent"
     /// HRESULTs (see [`is_pattern_absent`]) become `None`. A stale element or
@@ -636,14 +636,21 @@ impl WindowsProvider {
 
     /// The clip `element`'s children are built under: the one it sits under
     /// narrowed by its own viewport (issue #502). Costs one refresh of
-    /// `element`, plus whatever [`Self::inherited_clip_of`] needs.
+    /// `element` unless this traversal just read it, plus whatever [`Self::inherited_clip_of`] needs.
     fn children_clip_of(
         &self,
         dpi: &crate::dpi::DpiScope,
         handle: u64,
         element: &IUIAutomationElement,
-        reads: &mut ScrollObservation,
+        reads: &mut TraversalReads,
     ) -> Result<Clip> {
+        // This observation built the element, with these properties among them.
+        if reads.built.contains(&handle) {
+            return self
+                .inherited_clip_of(dpi, handle, element, reads)?
+                .below(dpi, element);
+        }
+        let _call = metered("BuildUpdatedCache(Scroll)", element);
         let fresh =
             uia_call(|| unsafe { element.BuildUpdatedCache(self.scroll_request.get(dpi)) })?;
         self.inherited_clip_of(dpi, handle, &fresh, reads)?
@@ -663,7 +670,7 @@ impl WindowsProvider {
         dpi: &crate::dpi::DpiScope,
         handle: u64,
         fresh: &IUIAutomationElement,
-        reads: &mut ScrollObservation,
+        reads: &mut TraversalReads,
     ) -> Result<Clip> {
         // Read as `build_element_data_in` reads it: a failure is no bounds,
         // and no bounds never reuses a record.
@@ -699,7 +706,7 @@ impl WindowsProvider {
         &self,
         dpi: &crate::dpi::DpiScope,
         clip: &Clip,
-        reads: &mut ScrollObservation,
+        reads: &mut TraversalReads,
     ) -> Result<bool> {
         for source in clip.sources.iter() {
             // ClipSource clones retain the same COM interface. Holding that
@@ -762,7 +769,7 @@ impl WindowsProvider {
             dpi,
             root_handle,
             &fresh_root,
-            &mut ScrollObservation::default(),
+            &mut TraversalReads::default(),
         )?;
         let len = count.max(0) as usize;
         let elements: Vec<IUIAutomationElement> = (0..count)
@@ -865,11 +872,7 @@ impl WindowsProvider {
             .cloned();
         if let Some(record) = remembered {
             if !cached_own_hwnd(child)?.is_some_and(resets_clip)
-                && self.clip_still_holds(
-                    dpi,
-                    &record.inherited,
-                    &mut ScrollObservation::default(),
-                )?
+                && self.clip_still_holds(dpi, &record.inherited, &mut TraversalReads::default())?
             {
                 let mut sources = record.inherited.sources;
                 if let Some(nearest) = sources.last() {
@@ -886,7 +889,7 @@ impl WindowsProvider {
                 return Ok(Clip { rect, sources });
             }
         }
-        self.walk_inherited_clip(dpi, parent, &mut ScrollObservation::default())
+        self.walk_inherited_clip(dpi, parent, &mut TraversalReads::default())
     }
 
     /// The clip `element` sits under, found by walking the raw view up to
@@ -898,7 +901,7 @@ impl WindowsProvider {
         &self,
         dpi: &crate::dpi::DpiScope,
         element: &IUIAutomationElement,
-        reads: &mut ScrollObservation,
+        reads: &mut TraversalReads,
     ) -> Result<Clip> {
         if cached_own_hwnd(element)?.is_some_and(resets_clip) {
             return Ok(Clip::default());
@@ -1285,7 +1288,7 @@ impl WindowsProvider {
     fn observed_children(
         &self,
         element: Option<&ElementData>,
-        reads: &mut ScrollObservation,
+        reads: &mut TraversalReads,
         prefetched: Option<Result<Option<AgileChildArray>>>,
     ) -> Result<Vec<ElementData>> {
         uia_gate("get_children")?;
@@ -1325,12 +1328,14 @@ impl WindowsProvider {
                 let uia = self.get_cached(element_data.handle)?;
                 // The parent having gone is its own staleness, not "no
                 // children".
-                let children = match prefetched {
-                    Some(packet) => packet.and_then(|array| {
+                let whole = self.whole_window(dpi, element_data, &uia, reads)?;
+                let children = match (&whole, prefetched) {
+                    (Some(node), _) => cached_children(node),
+                    (None, Some(packet)) => packet.and_then(|array| {
                         let array = array.map(|a| uia_call(|| a.resolve())).transpose()?;
                         child_array_items(array)
                     }),
-                    None => self.uia_children(dpi, &uia),
+                    (None, None) => self.uia_children(dpi, &uia),
                 }
                 .map_err(|e| stale_if_gone(element_data, e))?;
                 if children.is_empty() {
@@ -1351,21 +1356,84 @@ impl WindowsProvider {
                 };
                 let pid = element_data.pid;
                 let mut data = Vec::with_capacity(children.len());
-                for child in children {
+                for native in children {
                     if let Some(child) = live_snapshot(self.build_element_data_in(
                         dpi,
-                        &child,
+                        &native,
                         pid,
                         host_hwnd,
                         HostHint::Parent,
                         &clip,
                     ))? {
+                        reads.built.insert(child.handle);
+                        if let (Some(nodes), true) = (&mut reads.whole, whole.is_some()) {
+                            nodes.insert(child.handle, native);
+                        }
                         data.push(child);
                     }
                 }
                 Ok(data)
             }
         }
+    }
+
+    /// One `tree()` or `capture()`: later reads use what earlier ones saw.
+    ///
+    /// A walk that will want the whole window reads it in one call. One that
+    /// is bounded in depth, size or time cannot stop such a call early, so it
+    /// reads level by level.
+    fn traversal(&self) -> xa11y_core::provider::TraversalReader<'_> {
+        let reads = std::cell::RefCell::<TraversalReads>::default();
+        Box::new(move |parent, levels, budget| {
+            let mut reads = reads.borrow_mut();
+            if reads.whole.is_none()
+                && levels >= WHOLE_WINDOW_LEVELS
+                && budget >= WHOLE_WINDOW_BUDGET
+                && xa11y_core::deadline::Deadline::current().is_none()
+            {
+                reads.whole = Some(HashMap::new());
+            }
+            let children = self.observed_children(Some(parent), &mut reads, None)?;
+            Ok((children.len(), Box::new(children.into_iter())))
+        })
+    }
+
+    /// `parent` with everything below it in its cache, when this traversal
+    /// reads windows whole and `parent` is such a window or inside one.
+    fn whole_window(
+        &self,
+        dpi: &crate::dpi::DpiScope,
+        parent: &ElementData,
+        element: &IUIAutomationElement,
+        reads: &TraversalReads,
+    ) -> Result<Option<IUIAutomationElement>> {
+        let Some(nodes) = &reads.whole else {
+            return Ok(None);
+        };
+        if let Some(node) = nodes.get(&parent.handle) {
+            return Ok(Some(node.clone()));
+        }
+        if !is_packet_root(parent, element)? {
+            return Ok(None);
+        }
+        self.subtree_packet(parent, element, self.batch_request.get(dpi))
+            .map(Some)
+    }
+
+    /// `element` with its whole subtree in its cache, in one call.
+    fn subtree_packet(
+        &self,
+        data: &ElementData,
+        element: &IUIAutomationElement,
+        request: &IUIAutomationCacheRequest,
+    ) -> Result<IUIAutomationElement> {
+        let tree = uia_call(|| unsafe { request.Clone() })?;
+        // The request keeps its raw view filter. The control view leaves out
+        // nodes that listing children finds, such as a web button's text.
+        uia_call(|| unsafe { tree.SetTreeScope(TreeScope_Subtree) })?;
+        let _call = metered("BuildUpdatedCache(Subtree)", element);
+        uia_call(|| unsafe { element.BuildUpdatedCache(&tree) })
+            .map_err(|error| stale_if_gone(data, error))
     }
 
     fn last_packet(&self) -> Duration {
@@ -1388,21 +1456,9 @@ impl WindowsProvider {
         // a batched window already belong to this query-local tree.
         let cached_parent = if cached.is_some() {
             cached
-        } else if batch_window
-            && matches!(parent.role, Role::Window | Role::Dialog)
-            && packet_framework(parent)
-            && cached_own_hwnd(&element)?.is_some()
-        {
-            let tree = uia_call(|| unsafe { properties.request.Clone() })?;
-            let view = uia_call(|| unsafe { self.automation.ControlViewCondition() })?;
-            uia_call(|| unsafe {
-                tree.SetTreeFilter(&view)?;
-                tree.SetTreeScope(TreeScope_Subtree)
-            })?;
+        } else if batch_window && is_packet_root(parent, &element)? {
             let started = Instant::now();
-            let _call = metered("BuildUpdatedCache(Subtree)", &element);
-            let packet = uia_call(|| unsafe { element.BuildUpdatedCache(&tree) })
-                .map_err(|error| stale_if_gone(parent, error))?;
+            let packet = self.subtree_packet(parent, &element, &properties.request)?;
             let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
             self.packet_micros.store(micros, Ordering::Relaxed);
             Some(packet)
@@ -1411,19 +1467,7 @@ impl WindowsProvider {
         };
         let from_subtree = cached_parent.is_some();
         let children = if let Some(cached) = cached_parent {
-            // UIA returns S_OK with a null array for a cached leaf.
-            match unsafe { cached.GetCachedChildren() } {
-                Ok(array) => (0..uia_len(&array)?)
-                    .map(|i| uia_get(&array, i))
-                    .collect::<Result<Vec<_>>>()?,
-                Err(e) if e.code().is_ok() => Vec::new(),
-                Err(e) => {
-                    return Err(Error::platform(
-                        i64::from(e.code().0),
-                        format!("reading cached UIA children failed: {e}"),
-                    ))
-                }
-            }
+            cached_children(&cached)?
         } else {
             self.uia_children_requested(&element, &properties.request)
                 .map_err(|error| stale_if_gone(parent, error))?
@@ -1668,6 +1712,19 @@ impl WindowsProvider {
     }
 }
 
+/// The children a subtree request stored in `element`.
+fn cached_children(element: &IUIAutomationElement) -> Result<Vec<IUIAutomationElement>> {
+    match unsafe { element.GetCachedChildren() } {
+        Ok(array) => child_array_items(Some(array)),
+        // UIA returns S_OK with a null array for a cached leaf.
+        Err(e) if e.code().is_ok() => Ok(Vec::new()),
+        Err(e) => Err(Error::platform(
+            i64::from(e.code().0),
+            format!("reading cached UIA children failed: {e}"),
+        )),
+    }
+}
+
 fn child_array_items(
     array: Option<IUIAutomationElementArray>,
 ) -> Result<Vec<IUIAutomationElement>> {
@@ -1729,8 +1786,16 @@ impl SiblingReads {
         )?)?;
         // Start a pair only if the resolver asks for the first child's children.
         // At the depth limit neither sibling is read. No work survives this query.
+        let known = |handle| {
+            let reads = walk.reads.borrow();
+            reads
+                .whole
+                .as_ref()
+                .is_some_and(|w| w.contains_key(&handle))
+        };
         for pair in children.as_chunks::<2>().0 {
-            if pair[0].handle != pair[1].handle
+            if !known(pair[0].handle)
+                && pair[0].handle != pair[1].handle
                 && pair
                     .iter()
                     .all(|c| c.raw.get("uia_framework_id").and_then(|v| v.as_str()) == Some("Qt"))
@@ -1745,9 +1810,14 @@ impl SiblingReads {
 /// Read-only facts from one traversal. Each retry, poll or subsequent call
 /// starts another observation, including after a scroll or reparenting.
 #[derive(Default)]
-struct ScrollObservation {
+struct TraversalReads {
     viewports: HashMap<usize, (IUIAutomationElement, Option<RECT>)>,
     ancestors: Option<HashMap<Vec<i32>, Clip>>,
+    /// Elements this traversal has already read in full.
+    built: HashSet<u64>,
+    /// The nodes of windows read whole, by handle. `None` when this traversal
+    /// reads level by level.
+    whole: Option<HashMap<u64, IUIAutomationElement>>,
 }
 
 /// Identity-stable `get_children` for one query's tree walk (issue #571).
@@ -1768,7 +1838,7 @@ struct CanonicalWalk<'a> {
     // Cached subtree packets can refer to their entire window tree. Keep them
     // out of the provider handle table and release them when this walk ends.
     subtree: std::cell::RefCell<HashMap<u64, IUIAutomationElement>>,
-    reads: std::cell::RefCell<ScrollObservation>,
+    reads: std::cell::RefCell<TraversalReads>,
     visited: std::cell::Cell<u64>,
 }
 
@@ -3340,6 +3410,27 @@ fn uia_cached_i32(element: &IUIAutomationElement, prop: UIA_PROPERTY_ID) -> Opti
         .and_then(|v| variant_i32(&v))
 }
 
+/// A pattern property from the element's pre-fetched snapshot, if the provider
+/// supplied one of type `vt`.
+///
+/// UIA's defaults are not asked for: a toggle whose state could not be read is
+/// not `Off` (issue #597). `None` leaves the caller to read the pattern live,
+/// which gives either the value or the reason there is none.
+fn snapshot_value<T>(
+    element: &IUIAutomationElement,
+    property: UIA_PROPERTY_ID,
+    vt: VARENUM,
+) -> Option<T>
+where
+    T: for<'v> TryFrom<&'v VARIANT>,
+{
+    let value = unsafe { element.GetCachedPropertyValueEx(property, true) }.ok()?;
+    if unsafe { value.Anonymous.Anonymous.vt } != vt {
+        return None;
+    }
+    T::try_from(&value).ok()
+}
+
 /// Document semantics from an element's cached properties (#476).
 struct UiaSemantics {
     heading_level: Option<u32>,
@@ -3592,7 +3683,7 @@ fn build_snapshot_data(
         role,
         name: name.as_deref(),
     };
-    let (value, observed_range_value) = get_value(site, &patterns, password)?;
+    let (value, observed_range_value) = get_value(element, site, &patterns, password)?;
     let semantics = uia_semantics(element, role, landmark_type_id, value.as_deref());
 
     // Try FullDescription first (AccessKit's description), then HelpText
@@ -3717,16 +3808,26 @@ fn build_snapshot_data(
                 // Reuse the value already read for `value` so the string and
                 // numeric fields describe the same observation.
                 observed_range_value,
-                Some(pattern_read(
-                    site,
-                    "RangeValuePattern.CurrentMinimum",
-                    || unsafe { pattern.CurrentMinimum() },
-                )?),
-                Some(pattern_read(
-                    site,
-                    "RangeValuePattern.CurrentMaximum",
-                    || unsafe { pattern.CurrentMaximum() },
-                )?),
+                Some(
+                    match snapshot_value(element, UIA_RangeValueMinimumPropertyId, VT_R8) {
+                        Some(v) => v,
+                        None => {
+                            pattern_read(site, "RangeValuePattern.CurrentMinimum", || unsafe {
+                                pattern.CurrentMinimum()
+                            })?
+                        }
+                    },
+                ),
+                Some(
+                    match snapshot_value(element, UIA_RangeValueMaximumPropertyId, VT_R8) {
+                        Some(v) => v,
+                        None => {
+                            pattern_read(site, "RangeValuePattern.CurrentMaximum", || unsafe {
+                                pattern.CurrentMaximum()
+                            })?
+                        }
+                    },
+                ),
             )
         } else {
             (None, None, None)
@@ -3905,9 +4006,10 @@ impl WindowQueryReads {
         };
         if is_synthetic_handle(parent.handle) {
             let windows = walk.provider.get_children(Some(parent))?;
-            // Qt benefits from switching after a short probe. WPF text-field
-            // reads are faster when they finish the original child walk.
-            if matches!(self, Self::Probe { .. }) && !windows.iter().all(qt_window) {
+            // Qt and Chromium benefit from switching after a short probe. WPF
+            // text-field reads are faster when they finish the original walk.
+            let probed = |w| framework_in(w, &["Qt", "Chrome"]);
+            if matches!(self, Self::Probe { .. }) && !windows.iter().all(probed) {
                 *self = Self::Children;
             }
             return Ok(windows);
@@ -3947,22 +4049,38 @@ fn probe_allowance(last_packet: Duration) -> Option<Duration> {
     (last_packet >= Duration::from_millis(50)).then(|| last_packet / 4)
 }
 
-fn qt_window(window: &ElementData) -> bool {
-    window
-        .raw
-        .get("uia_framework_id")
-        .and_then(|value| value.as_str())
-        == Some("Qt")
+fn framework_in(window: &ElementData, frameworks: &[&str]) -> bool {
+    let raw = |key| window.raw.get(key).and_then(|value| value.as_str());
+    // Chromium leaves its top window to Windows' own provider, which reports
+    // `Win32`. The window class is what names it.
+    let framework = match raw("class_name") {
+        Some(class) if class.starts_with("Chrome_WidgetWin_") => Some("Chrome"),
+        _ => raw("uia_framework_id"),
+    };
+    framework.is_some_and(|id| frameworks.contains(&id))
 }
 
+fn qt_window(window: &ElementData) -> bool {
+    framework_in(window, &["Qt"])
+}
+
+/// Toolkits whose window answers a whole-subtree request in full.
 fn packet_framework(window: &ElementData) -> bool {
-    matches!(
-        window
-            .raw
-            .get("uia_framework_id")
-            .and_then(|value| value.as_str()),
-        Some("Qt" | "WPF")
-    )
+    framework_in(window, &["Qt", "WPF", "Chrome"])
+}
+
+/// The node budget from which a traversal reads windows whole. Below it, most
+/// of a large window would be read for nothing.
+const WHOLE_WINDOW_BUDGET: usize = 1000;
+
+/// The depth limit from which it does, for the same reason.
+const WHOLE_WINDOW_LEVELS: usize = 32;
+
+/// Whether `element` is a native window that can be read whole.
+fn is_packet_root(data: &ElementData, element: &IUIAutomationElement) -> Result<bool> {
+    Ok(matches!(data.role, Role::Window | Role::Dialog)
+        && packet_framework(data)
+        && cached_own_hwnd(element)?.is_some())
 }
 
 /// The hash only ranks legal plans; it never selects any elements.
@@ -4183,6 +4301,16 @@ const BATCH_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     // descendants to its bounds (see `cached_viewport`, issue #502).
     UIA_ScrollHorizontallyScrollablePropertyId,
     UIA_ScrollVerticallyScrollablePropertyId,
+    // The state of `BATCH_PATTERNS`, so that it does not take one more call
+    // per pattern and node (see `snapshot_value`).
+    UIA_ValueValuePropertyId,
+    UIA_ValueIsReadOnlyPropertyId,
+    UIA_RangeValueValuePropertyId,
+    UIA_RangeValueMinimumPropertyId,
+    UIA_RangeValueMaximumPropertyId,
+    UIA_ToggleToggleStatePropertyId,
+    UIA_ExpandCollapseExpandCollapseStatePropertyId,
+    UIA_SelectionItemIsSelectedPropertyId,
 ];
 
 /// Properties [`create_scroll_request`] fetches: what
@@ -4271,6 +4399,7 @@ fn pattern_read<T>(
     what: &str,
     f: impl Fn() -> windows::core::Result<T>,
 ) -> Result<T> {
+    let _call = xa11y_core::read_metrics::call("PatternRead", || 0);
     retry_transient(f).map_err(|e| pattern_read_error(site, what, &e))
 }
 
@@ -5204,7 +5333,11 @@ impl Provider for WindowsProvider {
     }
 
     fn get_children(&self, element: Option<&ElementData>) -> Result<Vec<ElementData>> {
-        self.observed_children(element, &mut ScrollObservation::default(), None)
+        self.observed_children(element, &mut TraversalReads::default(), None)
+    }
+
+    fn traversal_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
+        Some(self.traversal())
     }
 
     fn get_parent(&self, element: &ElementData) -> Result<Option<ElementData>> {
@@ -6103,6 +6236,7 @@ impl Provider for WindowsProvider {
                 && max_depth.is_none()
                 && group.clauses.iter().all(|clause| matches!(clause.segments.as_slice(), [segment] if segment.simple.nth.is_none()));
             let siblings = exhaustive.then(|| std::cell::RefCell::new(SiblingReads::default()));
+            walk.reads.borrow_mut().whole = exhaustive.then(HashMap::new);
             let matches = xa11y_core::selector::find_elements_in_tree_group(
                 |el| {
                     if let Some(roots) = take_windows(el) {
@@ -7581,6 +7715,7 @@ impl Provider for WindowsProvider {
 /// propagates rather than falling through to ValuePattern, which would
 /// report a different property as the value (tenet 1, issue #597).
 fn get_value(
+    element: &IUIAutomationElement,
     site: ReadSite<'_>,
     patterns: &ElementPatterns,
     password: bool,
@@ -7592,19 +7727,25 @@ fn get_value(
 
     // RangeValuePattern first (sliders, progress bars, spinners)
     if let Some(ref pattern) = patterns.range_value {
-        let v = pattern_read(site, "RangeValuePattern.CurrentValue", || unsafe {
-            pattern.CurrentValue()
-        })?;
-        return Ok((Some(v.to_string()), Some(v)));
+        let v = match snapshot_value(element, UIA_RangeValueValuePropertyId, VT_R8) {
+            Some(v) => v,
+            None => pattern_read(site, "RangeValuePattern.CurrentValue", || unsafe {
+                pattern.CurrentValue()
+            })?,
+        };
+        return Ok((Some(f64::to_string(&v)), Some(v)));
     }
 
     // ValuePattern (text fields, combo boxes)
     if let Some(ref pattern) = patterns.value {
-        let text = value_pattern_text(
-            site,
-            password,
-            retry_transient(|| unsafe { pattern.CurrentValue() }),
-        )?;
+        let read = match snapshot_value(element, UIA_ValueValuePropertyId, VT_BSTR) {
+            Some(v) => Ok(v),
+            None => {
+                let _call = metered("PatternRead", element);
+                retry_transient(|| unsafe { pattern.CurrentValue() })
+            }
+        };
+        let text = value_pattern_text(site, password, read)?;
         return Ok((text, None));
     }
 
@@ -7869,10 +8010,13 @@ fn parse_states(
     // derivation xa11y-macos does for Qt's AX bridge).
     let selected = match patterns.selection_item {
         Some(ref pattern) => {
-            pattern_read(site, "SelectionItemPattern.CurrentIsSelected", || unsafe {
-                pattern.CurrentIsSelected()
-            })?
-            .as_bool()
+            match snapshot_value(element, UIA_SelectionItemIsSelectedPropertyId, VT_BOOL) {
+                Some(selected) => selected,
+                None => pattern_read(site, "SelectionItemPattern.CurrentIsSelected", || unsafe {
+                    pattern.CurrentIsSelected()
+                })?
+                .as_bool(),
+            }
         }
         None => legacy_state_selected(uia_cached_i32(
             element,
@@ -7887,11 +8031,13 @@ fn parse_states(
     let checked = match role {
         Role::CheckBox | Role::RadioButton => {
             if let Some(ref pattern) = patterns.toggle {
-                toggled_from_state(pattern_read(
-                    site,
-                    "TogglePattern.CurrentToggleState",
-                    || unsafe { pattern.CurrentToggleState() },
-                )?)
+                let state = snapshot_value(element, UIA_ToggleToggleStatePropertyId, VT_I4);
+                toggled_from_state(match state {
+                    Some(state) => ToggleState(state),
+                    None => pattern_read(site, "TogglePattern.CurrentToggleState", || unsafe {
+                        pattern.CurrentToggleState()
+                    })?,
+                })
             } else if patterns.selection_item.is_some() {
                 // Reuse the same observation for checked and selected.
                 if selected {
@@ -7908,11 +8054,15 @@ fn parse_states(
 
     // Expanded: from ExpandCollapsePattern
     let expanded = if let Some(ref pattern) = patterns.expand_collapse {
-        expanded_from_state(pattern_read(
-            site,
-            "ExpandCollapsePattern.CurrentExpandCollapseState",
-            || unsafe { pattern.CurrentExpandCollapseState() },
-        )?)
+        let property = UIA_ExpandCollapseExpandCollapseStatePropertyId;
+        expanded_from_state(match snapshot_value(element, property, VT_I4) {
+            Some(state) => ExpandCollapseState(state),
+            None => pattern_read(
+                site,
+                "ExpandCollapsePattern.CurrentExpandCollapseState",
+                || unsafe { pattern.CurrentExpandCollapseState() },
+            )?,
+        })
     } else {
         None
     };
@@ -7923,10 +8073,13 @@ fn parse_states(
             // ValuePattern (set_value, type_text): without one there is no
             // write to promise.
             if let Some(ref pattern) = patterns.value {
-                !pattern_read(site, "ValuePattern.CurrentIsReadOnly", || unsafe {
-                    pattern.CurrentIsReadOnly()
-                })?
-                .as_bool()
+                !match snapshot_value(element, UIA_ValueIsReadOnlyPropertyId, VT_BOOL) {
+                    Some(read_only) => read_only,
+                    None => pattern_read(site, "ValuePattern.CurrentIsReadOnly", || unsafe {
+                        pattern.CurrentIsReadOnly()
+                    })?
+                    .as_bool(),
+                }
             } else {
                 false
             }

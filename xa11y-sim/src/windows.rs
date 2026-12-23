@@ -9,7 +9,7 @@ use crate::tree::SimTree;
 use serde::Deserialize;
 use std::cell::Cell;
 use xa11y_core::query_plan::{plan_query, Descendant, Query, QueryOutput, ReadStrategy};
-use xa11y_core::selector::find_elements_in_tree_group;
+use xa11y_core::selector::{find_elements_in_tree_group, Selector};
 use xa11y_core::MAX_TREE_DEPTH;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -26,17 +26,26 @@ pub struct Costs {
     /// Evaluating a property condition inside the application. Assumed: no
     /// measurement of `FindAll` with a selective condition exists yet.
     pub condition: f64,
+    /// Listing a parent's children costs this much more per child, on top of
+    /// `full` or `projected`.
+    #[serde(default)]
+    pub full_child: f64,
+    #[serde(default)]
+    pub projected_child: f64,
     /// Whether production probes four child lists before asking for a
-    /// packet. True for Qt only; WPF finishes the child walk.
+    /// packet. WPF finishes the child walk instead.
     pub probes: bool,
+    /// Visiting a node with a whole-window request for every property.
+    pub packet_full: f64,
+    /// Whether 0.17 could read this toolkit's windows whole.
+    pub packets_in_017: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Plan {
     /// What xa11y 0.17 picks, with no history for this query.
     Before,
-    /// Whatever production picks: the same, but a packet for a path of two
-    /// selectors. Its longer probe needs an earlier packet to pace it.
+    /// Whatever production picks, with its probe paced by an earlier packet.
     Production,
     /// The same with the cardinality of an earlier run of the query.
     Warm,
@@ -63,6 +72,9 @@ pub fn metadata_only(op: &Op) -> bool {
         segments.all(|s| s.simple.filters.iter().all(|f| projects(&f.attr)))
     })
 }
+
+/// The capture budget from which production reads windows whole.
+const WHOLE_WINDOW_BUDGET: usize = 1000;
 
 struct Provider<'a> {
     sim: &'a Sim,
@@ -102,11 +114,47 @@ impl Provider<'_> {
         Ok((hits, reads.get() - 1))
     }
 
+    async fn list(&self, op: &'static str, cost: f64, parent: usize) {
+        let each = if op == "FullChildren" {
+            self.costs.full_child
+        } else {
+            self.costs.projected_child
+        };
+        let children = self.tree.nodes.get(parent).map_or(0, |n| n.children.len());
+        self.call(op, cost + each * children as f64, parent).await;
+    }
+
     async fn walk(&self, op: &'static str, cost: f64, lists: usize) {
         self.call("Windows", self.costs.windows, 0).await;
         for parent in 1..=lists {
-            self.call(op, cost, parent).await;
+            self.list(op, cost, parent).await;
         }
+    }
+
+    /// Read child lists until the walk is done or its allowance is spent. True
+    /// if the rest of the window is still unread.
+    async fn probe(&self, before: bool, lists: usize) -> bool {
+        // `probe_allowance` in `uia.rs`: a quarter of a slow earlier packet.
+        let packet = self.costs.packet * (self.tree.len() - 1) as f64;
+        let paced = !before && packet >= 50_000.0;
+        let allowance = if paced { packet / 4.0 } else { 0.0 };
+        self.call("Windows", self.costs.windows, 0).await;
+        let started = self.sim.now_us();
+        for parent in 1..=lists {
+            if parent > 4 && self.sim.now_us() - started >= allowance {
+                return true;
+            }
+            self.list("ProjectedChildren", self.costs.projected, parent)
+                .await;
+        }
+        false
+    }
+
+    /// Every property of a whole window in one call.
+    async fn whole_window(&self) {
+        self.call("Windows", self.costs.windows, 0).await;
+        let service = self.costs.packet_full * (self.tree.len() - 1) as f64;
+        self.call("SubtreePacket", service, 1).await;
     }
 
     async fn packet(&self) {
@@ -129,7 +177,10 @@ impl Provider<'_> {
         let costs = self.costs;
         let nodes = self.tree.len();
         let group = match op {
-            // Every node is read in full on both paths.
+            Op::Tree | Op::Capture(WHOLE_WINDOW_BUDGET..) if plan != Plan::Before => {
+                self.whole_window().await;
+                return op.oracle(self.tree);
+            }
             Op::Tree => {
                 self.walk("FullChildren", costs.full, nodes - 1).await;
                 return op.oracle(self.tree);
@@ -137,11 +188,13 @@ impl Provider<'_> {
             Op::Capture(budget) => {
                 self.call("Windows", costs.windows, 0).await;
                 let answer = op.oracle(self.tree)?;
-                let (mut listed, mut at) = (1, 0);
-                while listed < *budget && at < nodes {
-                    listed += self.tree.nodes[at].children.len();
+                // Breadth first. The window enumeration listed the root's.
+                let mut order = self.tree.nodes[0].children.clone();
+                let mut at = 0;
+                while order.len() + 1 < *budget && at < order.len() {
+                    self.list("FullChildren", costs.full, order[at]).await;
+                    order.extend(&self.tree.nodes[order[at]].children);
                     at += 1;
-                    self.call("FullChildren", costs.full, at).await;
                 }
                 return Ok(answer);
             }
@@ -167,30 +220,39 @@ impl Provider<'_> {
         let chosen = plan_query(query, eligible.then_some(ReadStrategy::Projected)).strategy;
         let bounded = op.limit().is_some();
         let path = Descendant::compile(group, MAX_TREE_DEPTH).is_some();
+        let before = plan == Plan::Before;
+        // A list of every match of selectors without a path or `:nth`.
+        let single = |c: &Selector| c.segments.len() == 1 && c.segments[0].simple.nth.is_none();
+        let exhaustive = !bounded && group.clauses.iter().all(single);
         let plan = match plan {
             Plan::Production | Plan::Warm if path => Plan::Packet,
+            Plan::Before if !costs.packets_in_017 && chosen == ReadStrategy::Projected => {
+                Plan::Projected
+            }
+            Plan::Before if !costs.packets_in_017 => Plan::Full,
             Plan::Before => Plan::Production,
             other => other,
         };
         match plan {
             Plan::Production | Plan::Warm if chosen == ReadStrategy::Projected => {
-                if !bounded {
-                    self.packet().await;
-                } else if costs.probes && lists > 4 {
-                    self.walk("ProjectedChildren", costs.projected, 4).await;
-                    self.packet().await;
-                } else {
+                if bounded && !costs.probes {
                     self.walk("ProjectedChildren", costs.projected, lists).await;
+                } else if !bounded || self.probe(before, lists).await {
+                    self.packet().await;
                 }
                 Ok(self.finish(op, hits).await)
             }
             // A cold role list on Qt counts its hits before choosing.
-            Plan::Production if costs.probes && eligible && !bounded => {
+            Plan::Production if costs.probes && costs.packets_in_017 && eligible && !bounded => {
                 self.packet().await;
                 if 4 * hits.len() <= nodes {
                     return Ok(self.finish(op, hits).await);
                 }
                 self.walk("FullChildren", costs.full, lists).await;
+                Ok(op.answer(hits))
+            }
+            Plan::Production | Plan::Warm if exhaustive && !before => {
+                self.whole_window().await;
                 Ok(op.answer(hits))
             }
             Plan::Before | Plan::Production | Plan::Warm | Plan::Full => {

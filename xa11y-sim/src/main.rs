@@ -118,13 +118,13 @@ const SUITE: [(&str, Option<&str>); 9] = [
 ];
 
 fn validate(profiles: &Profiles) -> Result<(), String> {
-    for (label, recording) in [
-        ("fitted", Recording::fit()?),
-        ("held out", Recording::holdout()?),
-    ] {
-        println!("{label}: {}", recording.source);
-        for platform in [Platform::Linux, Platform::MacOS] {
+    for (label, recording) in Recording::all()? {
+        println!("{label}: {}, {}", recording.strategy, recording.source);
+        for platform in Platform::ALL {
             let rows = recording.compare(platform, profiles)?;
+            if rows.is_empty() {
+                continue;
+            }
             let speed = machine_speed(&rows);
             println!("  {} (machine {speed:.2}x the profile)", platform.name());
             println!(
@@ -139,13 +139,12 @@ fn validate(profiles: &Profiles) -> Result<(), String> {
                     row.recorded.ms,
                     ms,
                     100.0 * (ms / row.recorded.ms - 1.0),
-                    row.recorded.calls.values().sum::<u64>(),
+                    row.recorded.total_calls(),
                     row.calls,
                 );
             }
         }
     }
-    println!("Windows has no large-tree recording; see README.md.");
     Ok(())
 }
 

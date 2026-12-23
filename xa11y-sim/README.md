@@ -17,8 +17,9 @@ cargo run --release -p xa11y-sim -- help
 1 if a strategy returns a different answer from core's reference resolver.
 
 `current` is what the providers do now, on Linux for Chromium. `v0.17` is what
-they did when `recorded/` was made, and the other strategies each change one
-thing about it.
+they did before the first simulated changes, and the other strategies each
+change one thing about it. Each file in `recorded/` names the strategy that
+models it.
 
 ## What is real and what is modelled
 
@@ -41,7 +42,7 @@ the check on that, and they need re-recording when a provider's reads change.
 
 Costs are in `profiles.json`. Each strategy prints its basis:
 
-- `calibrated`: the path of 0.17, compared with recorded times and calls.
+- `calibrated`: compared with recorded times and calls.
 - `derived`: new control flow over calls with calibrated costs.
 - `measured`: relies on a native call timed locally, on Chromium only.
 - `extrapolated`: fitted to published timings of 79- to 139-node trees.
@@ -54,9 +55,20 @@ one machine-speed factor:
 |---|---|---|---|
 | Linux | within 3% above 100 calls | within 20% | within 20% |
 | macOS | within 0.2% above 100 calls | within 21%, full capture +49% | within 38%, full capture +46% |
-| Windows | not recorded | none | none |
 
-The early hit, which takes 5 ms, is off by up to 57% on macOS.
+Fidelity of `current` and of Windows, scaled the same way. The Windows costs
+were set by hand from these runs, so its row shows a fit and not a prediction.
+Linux and macOS costs were not refitted.
+
+| | Call counts | Times |
+|---|---|---|
+| Linux | within 3% above 100 calls | within 20% |
+| macOS | within 11% above 100 calls | within 35%, 32-node capture +54% |
+| Windows Chromium | within 5 calls | within 25% |
+| Windows Chromium, before | within 2 calls | within 27% |
+
+A lookup that takes under 10 ms can be off by 66%: costs that do not grow with
+the tree are not modelled.
 
 It was also used to predict changes. Both comparisons below are on Linux, on a
 third machine with Chromium 1243. In the first, 0.17 was built as is and with
@@ -93,8 +105,9 @@ a promising estimate with a real benchmark before relying on its size.**
 
 Known gaps:
 
-- Windows has no large-tree measurements and no call counts. Its large-tree
-  numbers extend small-tree costs in a straight line. Use them to rank, at most.
+- Qt and WPF on Windows have no large-tree measurements and no call counts.
+  Their large-tree numbers extend small-tree costs in a straight line. Use them
+  to rank, at most.
 - macOS serial paths are priced too high. Worker count, latency and service
   time are not separated there.
 - `Collection` costs come from Chromium. GTK 4 and AccessKit do not have the
