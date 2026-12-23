@@ -70,7 +70,7 @@ def test_every_way_of_reading_finds_the_same_nodes(app):
     else:
         pytest.fail("the app never held still for two equal walks")
     assert [n for window in tree for n in flatten(window)] == nodes
-    assert [(n.role, n.name, n.value) for n in captured] == nodes
+    assert [(n.role, n.name, n.element.value) for n in captured] == nodes
     assert counted == roles
     assert found == roles
 
