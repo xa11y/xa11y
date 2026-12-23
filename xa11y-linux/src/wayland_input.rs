@@ -1042,7 +1042,7 @@ mod tests {
 #[cfg(test)]
 mod compositor_mock_tests {
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
@@ -1144,10 +1144,12 @@ mod compositor_mock_tests {
         layout: Vec<MockOutput>,
         xdg_output: bool,
     ) -> xa11y_core::Result<super::PointerExtent> {
+        // Tests run in parallel, and some ask for the same layout.
+        static NEXT_SOCKET: AtomicUsize = AtomicUsize::new(0);
         let sock_path = std::env::temp_dir().join(format!(
             "xa11y-mock-wl-extent-{}-{}.sock",
             std::process::id(),
-            layout.len() * 2 + usize::from(xdg_output)
+            NEXT_SOCKET.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
