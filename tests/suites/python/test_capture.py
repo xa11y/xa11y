@@ -54,7 +54,7 @@ def test_every_way_of_reading_finds_the_same_nodes(app):
         return [node[:2]] + [n for child in node[2] for n in flatten(child)]
 
     def listed():
-        return [walk(window) for window in app.windows()]
+        return [walk(window) for window in app.children()]
 
     # Retried only while the app itself is changing between two walks.
     for _ in range(3):
