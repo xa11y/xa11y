@@ -1398,6 +1398,60 @@ impl WindowsProvider {
         })
     }
 
+    /// One `tree()`, which keeps only each node's role, name and value.
+    fn tree_traversal(&self) -> xa11y_core::provider::TraversalReader<'_> {
+        let request = std::cell::OnceCell::new();
+        // Nodes of windows read whole, by handle.
+        let nodes = std::cell::RefCell::<HashMap<u64, IUIAutomationElement>>::default();
+        Box::new(move |parent, levels, _| {
+            if is_synthetic_handle(parent.handle) {
+                let windows = self.get_children(Some(parent))?;
+                return Ok((windows.len(), Box::new(windows.into_iter())));
+            }
+            uia_gate("tree")?;
+            let _dpi = crate::dpi::DpiScope::enter()?;
+            let request: &IUIAutomationCacheRequest = match request.get() {
+                Some(request) => request,
+                None => {
+                    let properties = [QUERY_PROPERTIES, TREE_VALUE_PROPERTIES].concat();
+                    let created = create_property_request(&self.automation, &properties)?;
+                    request.get_or_init(|| created)
+                }
+            };
+            let known = nodes.borrow_mut().remove(&parent.handle);
+            let whole = match known {
+                Some(node) => Some(node),
+                None => {
+                    let element = self.get_cached(parent.handle)?;
+                    // One call cannot stop early for a depth limit or deadline.
+                    let bounded = levels < WHOLE_WINDOW_LEVELS
+                        || xa11y_core::deadline::Deadline::current().is_some();
+                    (!bounded && is_packet_root(parent, &element)?)
+                        .then(|| self.subtree_packet(parent, &element, request))
+                        .transpose()?
+                }
+            };
+            let children = match &whole {
+                Some(node) => cached_children(node),
+                None => self.uia_children_requested(&self.get_cached(parent.handle)?, request),
+            }
+            .map_err(|e| stale_if_gone(parent, e))?;
+            let mut out = Vec::with_capacity(children.len());
+            for child in children {
+                let Some(mut data) = live_snapshot(tree_record(&child, &self.raw_walker))? else {
+                    continue;
+                };
+                data.pid = parent.pid;
+                data.handle = self.cache_element(child.clone());
+                if whole.is_some() {
+                    nodes.borrow_mut().insert(data.handle, child);
+                }
+                out.push(data);
+            }
+            Ok((out.len(), Box::new(out.into_iter())))
+        })
+    }
+
     /// `parent` with everything below it in its cache, when this traversal
     /// reads windows whole and `parent` is such a window or inside one.
     fn whole_window(
@@ -3666,10 +3720,7 @@ fn build_snapshot_data(
         landmark_type_id,
     } = read_snapshot_role(element, walker)?;
 
-    let name = unsafe { element.CachedName() }
-        .ok()
-        .map(|s| s.display().to_string())
-        .filter(|s| !s.is_empty());
+    let name = cached_name(element);
 
     let patterns = WindowsProvider::query_patterns(role, element)?;
     // `IsPassword` is UIA's own secure-text flag (`ES_PASSWORD` edits,
@@ -3683,7 +3734,9 @@ fn build_snapshot_data(
         role,
         name: name.as_deref(),
     };
-    let (value, observed_range_value) = get_value(element, site, &patterns, password)?;
+    let range = patterns.range_value.as_ref().map(|p| || Ok(p.clone()));
+    let text = patterns.value.as_ref().map(|p| || Ok(p.clone()));
+    let (value, observed_range_value) = get_value(element, site, range, text, password)?;
     let semantics = uia_semantics(element, role, landmark_type_id, value.as_deref());
 
     // Try FullDescription first (AccessKit's description), then HelpText
@@ -3944,6 +3997,48 @@ const QUERY_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_LandmarkTypePropertyId,
     UIA_NamePropertyId,
 ];
+
+/// What [`tree_record`] reads besides [`QUERY_PROPERTIES`].
+const TREE_VALUE_PROPERTIES: &[UIA_PROPERTY_ID] = &[
+    UIA_IsPasswordPropertyId,
+    UIA_IsRangeValuePatternAvailablePropertyId,
+    UIA_IsValuePatternAvailablePropertyId,
+    UIA_RangeValueValuePropertyId,
+    UIA_ValueValuePropertyId,
+];
+
+/// The role, name and value [`build_snapshot_data`] would report, from a
+/// request for [`QUERY_PROPERTIES`] and [`TREE_VALUE_PROPERTIES`].
+fn tree_record(
+    element: &IUIAutomationElement,
+    walker: &IUIAutomationTreeWalker,
+) -> Result<ElementData> {
+    let role = read_snapshot_role(element, Some(walker))?.role;
+    let name = cached_name(element);
+    let site = ReadSite {
+        role,
+        name: name.as_deref(),
+    };
+    let has = |pattern| uia_cached_bool(element, pattern) == Some(true);
+    // Fetched only if the snapshot lacks the value.
+    let range = has(UIA_IsRangeValuePatternAvailablePropertyId)
+        .then_some(|| unsafe { element.GetCurrentPatternAs(UIA_RangeValuePatternId) });
+    let text = has(UIA_IsValuePatternAvailablePropertyId)
+        .then_some(|| unsafe { element.GetCurrentPatternAs(UIA_ValuePatternId) });
+    let password = has(UIA_IsPasswordPropertyId);
+    let (value, _) = get_value(element, site, range, text, password)?;
+    let mut data = ElementData::for_role(role);
+    data.value = xa11y_core::text::strip_bidi_opt(value);
+    data.name = xa11y_core::text::strip_bidi_opt(name);
+    Ok(data)
+}
+
+fn cached_name(element: &IUIAutomationElement) -> Option<String> {
+    unsafe { element.CachedName() }
+        .ok()
+        .map(|s| s.display().to_string())
+        .filter(|s| !s.is_empty())
+}
 
 struct QueryProperties {
     request: IUIAutomationCacheRequest,
@@ -5338,6 +5433,10 @@ impl Provider for WindowsProvider {
 
     fn traversal_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
         Some(self.traversal())
+    }
+
+    fn tree_reader(&self) -> Option<xa11y_core::provider::TraversalReader<'_>> {
+        Some(self.tree_traversal())
     }
 
     fn get_parent(&self, element: &ElementData) -> Result<Option<ElementData>> {
@@ -7708,7 +7807,8 @@ impl Provider for WindowsProvider {
 
 // ── Helper Functions ─────────────────────────────────────────────────────────
 
-/// Read the value through a pre-fetched pattern interface. The range read is
+/// Read the value from the snapshot or, failing that, through the element's
+/// pattern: `range` and `text` get the ones it has. The range read is
 /// returned for the numeric field of the same element snapshot.
 ///
 /// RangeValuePattern, when present, is the element's value: a failed read
@@ -7717,7 +7817,8 @@ impl Provider for WindowsProvider {
 fn get_value(
     element: &IUIAutomationElement,
     site: ReadSite<'_>,
-    patterns: &ElementPatterns,
+    range: Option<impl Fn() -> windows::core::Result<IUIAutomationRangeValuePattern>>,
+    text: Option<impl Fn() -> windows::core::Result<IUIAutomationValuePattern>>,
     password: bool,
 ) -> Result<(Option<String>, Option<f64>)> {
     // For checkboxes/radios, value is handled by state — skip
@@ -7726,23 +7827,23 @@ fn get_value(
     }
 
     // RangeValuePattern first (sliders, progress bars, spinners)
-    if let Some(ref pattern) = patterns.range_value {
+    if let Some(pattern) = range {
         let v = match snapshot_value(element, UIA_RangeValueValuePropertyId, VT_R8) {
             Some(v) => v,
             None => pattern_read(site, "RangeValuePattern.CurrentValue", || unsafe {
-                pattern.CurrentValue()
+                pattern()?.CurrentValue()
             })?,
         };
         return Ok((Some(f64::to_string(&v)), Some(v)));
     }
 
     // ValuePattern (text fields, combo boxes)
-    if let Some(ref pattern) = patterns.value {
+    if let Some(pattern) = text {
         let read = match snapshot_value(element, UIA_ValueValuePropertyId, VT_BSTR) {
             Some(v) => Ok(v),
             None => {
                 let _call = metered("PatternRead", element);
-                retry_transient(|| unsafe { pattern.CurrentValue() })
+                retry_transient(|| unsafe { pattern()?.CurrentValue() })
             }
         };
         let text = value_pattern_text(site, password, read)?;
