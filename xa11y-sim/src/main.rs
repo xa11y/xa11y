@@ -139,7 +139,7 @@ fn validate(profiles: &Profiles) -> Result<(), String> {
                     row.recorded.ms,
                     ms,
                     100.0 * (ms / row.recorded.ms - 1.0),
-                    row.recorded.calls.values().sum::<u64>(),
+                    row.recorded.total_calls(),
                     row.calls,
                 );
             }

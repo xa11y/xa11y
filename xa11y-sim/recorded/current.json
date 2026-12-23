@@ -1,12 +1,12 @@
 {
- "source": "desktop performance job, GitHub Actions run 51214972603",
+ "source": "desktop performance job, GitHub Actions run 51221990108, macOS 51214972603",
  "strategy": "current",
  "linux": [
   {
    "name": "exact first early",
    "op": "first",
    "query": "button[name=\"OK\"]",
-   "ms": 4.18,
+   "ms": 4.79,
    "calls": {
     "Description": 3,
     "GetChildren": 17,
@@ -26,7 +26,7 @@
    "name": "exact first late",
    "op": "first",
    "query": "button[name=\"End of library\"]",
-   "ms": 44.04,
+   "ms": 45.02,
    "calls": {
     "Description": 3,
     "Get": 10,
@@ -48,7 +48,7 @@
    "name": "exact miss",
    "op": "exists",
    "query": "button[name=\"Missing track\"]",
-   "ms": 243.14,
+   "ms": 232.03,
    "calls": {
     "Description": 2,
     "GetChildren": 4348,
@@ -65,7 +65,7 @@
    "name": "substring count",
    "op": "count",
    "query": "button[name*=\"Play track\"]",
-   "ms": 143.9,
+   "ms": 178.46,
    "calls": {
     "Description": 2,
     "GetChildren": 4348,
@@ -82,7 +82,7 @@
    "name": "descendant first",
    "op": "first",
    "query": "[name=\"Album 594\"] button",
-   "ms": 213.03,
+   "ms": 241.99,
    "calls": {
     "Description": 3,
     "Get": 4,
@@ -104,7 +104,7 @@
    "name": "union all",
    "op": "elements",
    "query": "button[name*=\"Play track\"], link",
-   "ms": 363.14,
+   "ms": 461.44,
    "calls": {
     "Description": 975,
     "Get": 580,
@@ -128,7 +128,7 @@
    "name": "legacy tree",
    "op": "tree",
    "query": null,
-   "ms": 361.15,
+   "ms": 442.26,
    "calls": {
     "Description": 3,
     "Get": 1,
@@ -147,7 +147,7 @@
    "name": "bounded capture",
    "op": "capture:32",
    "query": null,
-   "ms": 29.28,
+   "ms": 35.75,
    "calls": {
     "Description": 33,
     "Get": 3,
@@ -171,7 +171,7 @@
    "name": "full capture",
    "op": "capture",
    "query": null,
-   "ms": 1005.68,
+   "ms": 1223.19,
    "calls": {
     "Description": 4348,
     "Get": 2081,
@@ -298,93 +298,108 @@
    "name": "exact first early",
    "op": "first",
    "query": "button[name=\"OK\"]",
-   "ms": 34.04,
+   "ms": 16.57,
    "calls": {
     "BuildUpdatedCache": 1,
     "FindAllBuildCache": 18,
-    "GetRuntimeId": 23
+    "GetRuntimeId": 23,
+    "PatternRead": 2
    }
   },
   {
    "name": "exact first late",
    "op": "first",
    "query": "button[name=\"End of library\"]",
-   "ms": 2839.78,
+   "ms": 328.04,
    "calls": {
     "BuildUpdatedCache": 1,
-    "FindAllBuildCache": 4347,
-    "GetRuntimeId": 4349
+    "BuildUpdatedCache(Subtree)": 1,
+    "FindAllBuildCache": 20,
+    "GetRuntimeId": 4967,
+    "PatternRead": 4
    }
   },
   {
    "name": "exact miss",
    "op": "exists",
    "query": "button[name=\"Missing track\"]",
-   "ms": 2836.42,
+   "ms": 313.18,
    "calls": {
-    "FindAllBuildCache": 4349,
-    "GetRuntimeId": 4349
+    "BuildUpdatedCache(Subtree)": 1,
+    "FindAllBuildCache": 20,
+    "GetRuntimeId": 4967,
+    "PatternRead": 4
    }
   },
   {
    "name": "substring count",
    "op": "count",
    "query": "button[name*=\"Play track\"]",
-   "ms": 2884.63,
+   "ms": 223.02,
    "calls": {
-    "FindAllBuildCache": 4349,
-    "GetRuntimeId": 4349
+    "BuildUpdatedCache(Subtree)": 1,
+    "GetRuntimeId": 4349,
+    "PatternRead": 2
    }
   },
   {
    "name": "descendant first",
    "op": "first",
    "query": "[name=\"Album 594\"] button",
-   "ms": 2910.46,
+   "ms": 230.34,
    "calls": {
     "BuildUpdatedCache": 1,
-    "FindAllBuildCache": 4349,
-    "GetRuntimeId": 4349
+    "BuildUpdatedCache(Subtree)": 1,
+    "GetRuntimeId": 4349,
+    "PatternRead": 2
    }
   },
   {
    "name": "union all",
    "op": "elements",
    "query": "button[name*=\"Play track\"], link",
-   "ms": 4966.17,
+   "ms": 662.1,
    "calls": {
-    "FindAllBuildCache": 4349,
-    "GetRuntimeId": 4349
+    "BuildUpdatedCache(Scroll)": 1,
+    "BuildUpdatedCache(Subtree)": 1,
+    "GetRuntimeId": 4349,
+    "PatternRead": 2
    }
   },
   {
    "name": "legacy tree",
    "op": "tree",
    "query": null,
-   "ms": 6001.62,
+   "ms": 677.9,
    "calls": {
-    "FindAllBuildCache": 4349,
-    "GetRuntimeId": 4349
+    "BuildUpdatedCache(Scroll)": 1,
+    "BuildUpdatedCache(Subtree)": 1,
+    "GetRuntimeId": 4349,
+    "PatternRead": 2
    }
   },
   {
    "name": "bounded capture",
    "op": "capture:32",
    "query": null,
-   "ms": 424.38,
+   "ms": 223.58,
    "calls": {
+    "BuildUpdatedCache(Scroll)": 1,
     "FindAllBuildCache": 21,
-    "GetRuntimeId": 31
+    "GetRuntimeId": 31,
+    "PatternRead": 2
    }
   },
   {
    "name": "full capture",
    "op": "capture",
    "query": null,
-   "ms": 6742.7,
+   "ms": 735.64,
    "calls": {
-    "FindAllBuildCache": 4349,
-    "GetRuntimeId": 4349
+    "BuildUpdatedCache(Scroll)": 1,
+    "BuildUpdatedCache(Subtree)": 1,
+    "GetRuntimeId": 4349,
+    "PatternRead": 2
    }
   }
  ]

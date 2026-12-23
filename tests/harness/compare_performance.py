@@ -19,6 +19,34 @@ from pathlib import Path
 from tests.harness import launch
 
 
+def _test_id(case: ET.Element) -> str:
+    return f"{case.get('classname')}::{case.get('name')}"
+
+
+def fixed_by_head(base: dict, head: dict) -> list[str] | None:
+    """The baseline's failed tests, if every one of them passes on the head.
+
+    Both variants run the head's tests, so a test for a bug the head fixes has
+    to fail on the baseline. ``None`` when the baseline failed in any other
+    way: a performance suite, an error, a crash, a suite that ran nothing, or
+    a test the head did not pass.
+    """
+    passed = {test for suite in head["suites"] for test in suite["passed_tests"]}
+    fixed = []
+    for suite in base["suites"]:
+        if suite["exit_code"] == 0 and suite["ran_tests"]:
+            continue
+        # pytest exits 1 when tests failed and the run itself was sound.
+        sound = suite["exit_code"] == 1 and suite["ran_tests"] and not suite["errors"]
+        failed = suite["failed_tests"]
+        if suite["suite"] == "performance" or not sound or not failed:
+            return None
+        if not passed.issuperset(failed):
+            return None
+        fixed.extend(failed)
+    return fixed
+
+
 def run_variant(label: str, python: str, output: Path, app: str = "qt") -> dict:
     if app == "electron":
         proc, name, pid = launch._launch_app(app, large_tree=True)
@@ -94,6 +122,18 @@ def run_variant(label: str, python: str, output: Path, app: str = "qt") -> dict:
                 "failures": sum(case.find("failure") is not None for case in cases),
                 "errors": sum(case.find("error") is not None for case in cases),
                 "exit_code": result.returncode,
+                "ran_tests": not executed,
+                "failed_tests": [
+                    _test_id(case) for case in cases if case.find("failure") is not None
+                ],
+                "passed_tests": [
+                    _test_id(case)
+                    for case in cases
+                    if all(
+                        case.find(tag) is None
+                        for tag in ("failure", "error", "skipped")
+                    )
+                ],
             }
             typing_reports = []
             for line in log_text.splitlines():
@@ -137,10 +177,6 @@ def main() -> int:
         try:
             result = run_variant(label, python, output, args.app)
             results.append(result)
-            if result["failed"]:
-                failures.append(
-                    f"{label} has failing suites; see logs and JUnit reports"
-                )
         except (
             RuntimeError,
             subprocess.TimeoutExpired,
@@ -150,6 +186,19 @@ def main() -> int:
         ) as error:
             print(f"{label}: {error}", file=sys.stderr, flush=True)
             failures.append(str(error))
+    variants = {result["variant"]: result for result in results}
+    fixed = []
+    for label, result in variants.items():
+        if not result["failed"]:
+            continue
+        excused = None
+        if label == "base" and "head" in variants:
+            excused = fixed_by_head(result, variants["head"])
+        if excused:
+            fixed = excused
+            print(f"base fails tests that head fixes: {', '.join(fixed)}", flush=True)
+        else:
+            failures.append(f"{label} has failing suites; see logs and JUnit reports")
     report = {
         "platform": platform.platform(),
         "app": args.app,
@@ -157,6 +206,7 @@ def main() -> int:
         "head": args.head_ref,
         "results": results,
         "failures": failures,
+        "fixed_by_head": fixed,
     }
     (output / "comparison.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
@@ -182,6 +232,11 @@ def main() -> int:
                         f"| {result['variant']} | {suite['suite']} | {suite['elapsed_seconds']} | {suite['tests']} | {suite['skipped']} | {suite['failures']} | {suite['errors']} |",
                         file=stream,
                     )
+            if fixed:
+                print(
+                    f"\nFail on the base and pass on the head: {', '.join(fixed)}",
+                    file=stream,
+                )
     return int(bool(failures))
 
 

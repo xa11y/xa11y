@@ -7,8 +7,9 @@
     "workers": 3, "latency": 96.0, "attribute": 19.8, "batch": 66.0, "batched": 3.6, "actions": 55.0
   },
   "windows_chromium": {
-    "latency": 100.0, "windows": 2000.0, "full": 1540.0, "projected": 660.0,
-    "packet": 66.0, "packet_full": 300.0, "hydrate": 1700.0, "condition": 30.0,
+    "latency": 100.0, "windows": 2000.0, "full": 440.0, "full_child": 230.0,
+    "projected": 183.0, "projected_child": 110.0, "packet": 51.0, "packet_full": 155.0,
+    "hydrate": 5000.0, "condition": 30.0,
     "probes": true, "packets_in_017": false
   },
   "windows_qt": {

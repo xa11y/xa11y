@@ -336,11 +336,16 @@ impl Provider<'_> {
             join_all(now.iter().map(|node| async move {
                 // GetRole again: a native role can map to several of ours.
                 let name = async {
-                    if needs_name {
+                    if needs_name && self.claim(*node, Field::Name) {
                         self.ahead("Name", *node).await;
                     }
                 };
-                join(self.ahead("GetRole", *node), name).await;
+                let role = async {
+                    if self.claim(*node, Field::Role) {
+                        self.ahead("GetRole", *node).await;
+                    }
+                };
+                join(role, name).await;
             }))
             .await;
             for node in now {

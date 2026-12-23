@@ -158,3 +158,58 @@ def test_electron_only_times_large_tree(monkeypatch, tmp_path):
     assert not result["failed"]
     assert [suite["suite"] for suite in result["suites"]] == ["performance"]
     assert cleaned == [fixture]
+
+
+def _suite(name="python", *, failed=(), passed=(), **changes):
+    return {
+        "suite": name,
+        "exit_code": int(bool(failed)),
+        "errors": 0,
+        "ran_tests": True,
+        "failed_tests": list(failed),
+        "passed_tests": list(passed),
+        **changes,
+    }
+
+
+def test_only_a_test_the_head_passes_excuses_the_baseline():
+    def verdict(base, *head):
+        return compare.fixed_by_head({"suites": [base]}, {"suites": list(head)})
+
+    bug = _suite(failed=["t::bug"])
+    assert verdict(bug, _suite(passed=["t::bug"])) == ["t::bug"]
+    assert verdict(bug, _suite(failed=["t::bug"])) is None
+    assert verdict(bug, _suite()) is None, "skipped or missing on the head"
+    fixed = _suite(passed=["t::bug"])
+    two = _suite(failed=["t::bug", "t::other"])
+    assert verdict(two, fixed) is None
+    assert verdict(_suite("performance", failed=["t::bug"]), fixed) is None
+    assert verdict(_suite(failed=["t::bug"], errors=1), fixed) is None
+    assert verdict(_suite(failed=["t::bug"], exit_code=2), fixed) is None
+    assert verdict(_suite(ran_tests=False), fixed) is None
+
+
+def test_the_job_fails_unless_the_head_fixes_the_baseline(monkeypatch, tmp_path):
+    def run(base, head):
+        suites = {"base": base, "head": head}
+
+        def variant(label, python, output, app):
+            suite = suites[label]
+            failed = bool(suite["exit_code"])
+            return {"variant": label, "suites": [suite], "failed": failed}
+
+        monkeypatch.setattr(compare, "run_variant", variant)
+        code = compare.main()
+        return code, json.loads((tmp_path / "comparison.json").read_text())
+
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    argv = ["compare", "--baseline-python", "b", "--head-python", "h"]
+    argv += ["--baseline-ref", "b", "--head-ref", "h", "--output", str(tmp_path)]
+    monkeypatch.setattr(compare.sys, "argv", argv)
+    good, bad = _suite(passed=["t::bug"]), _suite(failed=["t::bug"])
+    code, report = run(bad, good)
+    assert code == 0 and report["fixed_by_head"] == ["t::bug"]
+    assert run(good, good)[0] == 0
+    assert run(good, bad)[0] == 1
+    code, report = run(bad, bad)
+    assert code == 1 and len(report["failures"]) == 2

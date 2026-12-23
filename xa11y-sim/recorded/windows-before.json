@@ -1,0 +1,88 @@
+{
+ "source": "desktop performance job, GitHub Actions run 51221990108, baseline",
+ "strategy": "v0.17",
+ "windows": [
+  {
+   "name": "exact first early",
+   "op": "first",
+   "query": "button[name=\"OK\"]",
+   "ms": 15.64,
+   "calls": {
+    "BuildUpdatedCache": 1,
+    "FindAllBuildCache": 18,
+    "GetRuntimeId": 23
+   }
+  },
+  {
+   "name": "exact first late",
+   "op": "first",
+   "query": "button[name=\"End of library\"]",
+   "ms": 1287.87,
+   "calls": {
+    "BuildUpdatedCache": 1,
+    "FindAllBuildCache": 4347,
+    "GetRuntimeId": 4349
+   }
+  },
+  {
+   "name": "exact miss",
+   "op": "exists",
+   "query": "button[name=\"Missing track\"]",
+   "ms": 1277.02,
+   "calls": {
+    "FindAllBuildCache": 4349,
+    "GetRuntimeId": 4349
+   }
+  },
+  {
+   "name": "substring count",
+   "op": "count",
+   "query": "button[name*=\"Play track\"]",
+   "ms": 1382.6,
+   "calls": {
+    "FindAllBuildCache": 4349,
+    "GetRuntimeId": 4349
+   }
+  },
+  {
+   "name": "union all",
+   "op": "elements",
+   "query": "button[name*=\"Play track\"], link",
+   "ms": 2482.8,
+   "calls": {
+    "FindAllBuildCache": 4349,
+    "GetRuntimeId": 4349
+   }
+  },
+  {
+   "name": "legacy tree",
+   "op": "tree",
+   "query": null,
+   "ms": 2940.64,
+   "calls": {
+    "FindAllBuildCache": 4349,
+    "GetRuntimeId": 4349
+   }
+  },
+  {
+   "name": "bounded capture",
+   "op": "capture:32",
+   "query": null,
+   "ms": 210.85,
+   "calls": {
+    "FindAllBuildCache": 21,
+    "GetRuntimeId": 31
+   }
+  },
+  {
+   "name": "full capture",
+   "op": "capture",
+   "query": null,
+   "ms": 3124.89,
+   "calls": {
+    "FindAllBuildCache": 4349,
+    "GetRuntimeId": 4349
+   }
+  }
+ ]
+}
