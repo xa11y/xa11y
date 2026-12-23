@@ -1,7 +1,7 @@
 [package]
 name = "xa11y-sim"
 description = "Virtual-time cost simulator for xa11y's native query strategies"
-version = "0.17.0"
+version = "0.17.1"
 edition = "2021"
 license = "MIT"
 publish = false
