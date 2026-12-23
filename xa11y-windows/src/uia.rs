@@ -3905,9 +3905,10 @@ impl WindowQueryReads {
         };
         if is_synthetic_handle(parent.handle) {
             let windows = walk.provider.get_children(Some(parent))?;
-            // Qt benefits from switching after a short probe. WPF text-field
-            // reads are faster when they finish the original child walk.
-            if matches!(self, Self::Probe { .. }) && !windows.iter().all(qt_window) {
+            // Qt and Chromium benefit from switching after a short probe. WPF
+            // text-field reads are faster when they finish the original walk.
+            let probed = |w| framework_in(w, &["Qt", "Chrome"]);
+            if matches!(self, Self::Probe { .. }) && !windows.iter().all(probed) {
                 *self = Self::Children;
             }
             return Ok(windows);
@@ -3947,22 +3948,20 @@ fn probe_allowance(last_packet: Duration) -> Option<Duration> {
     (last_packet >= Duration::from_millis(50)).then(|| last_packet / 4)
 }
 
-fn qt_window(window: &ElementData) -> bool {
-    window
-        .raw
-        .get("uia_framework_id")
+fn framework_in(window: &ElementData, frameworks: &[&str]) -> bool {
+    let framework = window.raw.get("uia_framework_id");
+    framework
         .and_then(|value| value.as_str())
-        == Some("Qt")
+        .is_some_and(|id| frameworks.contains(&id))
 }
 
+fn qt_window(window: &ElementData) -> bool {
+    framework_in(window, &["Qt"])
+}
+
+/// Toolkits whose window answers a whole-subtree request in full.
 fn packet_framework(window: &ElementData) -> bool {
-    matches!(
-        window
-            .raw
-            .get("uia_framework_id")
-            .and_then(|value| value.as_str()),
-        Some("Qt" | "WPF")
-    )
+    framework_in(window, &["Qt", "WPF", "Chrome"])
 }
 
 /// The hash only ranks legal plans; it never selects any elements.

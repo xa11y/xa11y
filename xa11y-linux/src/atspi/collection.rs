@@ -25,8 +25,9 @@ const PATIENCE: Duration = Duration::from_millis(60);
 /// A window at least this wide overlaps enough calls to beat the walk itself.
 const PRODUCTIVE_NODES: usize = 8;
 /// Visits a first-match walk makes before asking the application for the
-/// nodes with the selector's roles. An early hit is found sooner by walking.
-const PROBE_VISITS: isize = 512;
+/// nodes with the selector's roles. On a page of 4,350 nodes, 8 to 32 found both
+/// early and late hits soonest.
+const PROBE_VISITS: isize = 16;
 
 // Per discovery pass. Sample a full window before increasing pressure.
 struct Window {
