@@ -47,7 +47,7 @@ def _timer(app_name, capsys):
                 samples.append(round(elapsed, 3))
         # A separate untimed pass keeps diagnostics out of the comparison.
         # Older baseline wheels do not have the optional probe.
-        if app_name == "electron" and platform.system() in {"Linux", "Darwin"}:
+        if app_name == "electron":
             from xa11y import _native
 
             if hasattr(_native, "_begin_read_metrics"):

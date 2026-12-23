@@ -8,6 +8,7 @@ use crate::SelectorGroup;
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct Descendant<'a> {
+    head: &'a crate::selector::SimpleSelector,
     tail: &'a crate::selector::SimpleSelector,
     anchors: u64,
     max: u32,
@@ -36,10 +37,59 @@ impl<'a> Descendant<'a> {
             return None;
         }
         Some(Self {
+            head: &head.simple,
             tail: &tail.simple,
             anchors: 0,
             max,
         })
+    }
+
+    /// What the query returns.
+    pub fn tail(self) -> &'a crate::selector::SimpleSelector {
+        self.tail
+    }
+
+    /// Answer the query below `root` in one walk of `children`, in the order
+    /// the general engine returns: by matching ancestor, then document order.
+    /// An element listed twice under one handle is returned once.
+    pub fn resolve(
+        self,
+        root: &crate::ElementData,
+        mut children: impl FnMut(Option<&crate::ElementData>) -> crate::Result<Vec<crate::ElementData>>,
+    ) -> crate::Result<Vec<crate::ElementData>> {
+        let hits = self.walk(root, 0, &mut children)?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(hits
+            .into_iter()
+            .map(|(_, hit)| hit)
+            .filter(|hit| seen.insert(hit.handle))
+            .collect())
+    }
+
+    fn walk(
+        self,
+        parent: &crate::ElementData,
+        depth: u32,
+        children: &mut impl FnMut(Option<&crate::ElementData>) -> crate::Result<Vec<crate::ElementData>>,
+    ) -> crate::Result<Vec<(usize, crate::ElementData)>> {
+        let mut hits = Vec::new();
+        if depth > self.max && self.anchor(depth).is_none() {
+            return Ok(hits);
+        }
+        for child in children(Some(parent))? {
+            let mut below = self;
+            if depth <= self.max && crate::selector::matches_simple(&child, self.head) {
+                below = self.anchored(depth);
+            }
+            let anchor = self
+                .anchor(depth)
+                .filter(|_| crate::selector::matches_simple(&child, self.tail));
+            let nested = below.walk(&child, depth + 1, children)?;
+            hits.extend(anchor.map(|anchor| (anchor, child)));
+            hits.extend(nested);
+        }
+        Self::merge(depth, &mut hits);
+        Ok(hits)
     }
 
     pub fn target(self, depth: u32) -> Option<&'a crate::selector::SimpleSelector> {
@@ -96,6 +146,60 @@ fn descendant_budgets_are_local_to_each_branch() {
     ] {
         assert!(Descendant::compile(&SelectorGroup::parse(selector).unwrap(), 1).is_none());
     }
+}
+
+/// One walk returns what the general engine does, whatever the nesting.
+#[test]
+fn descendant_walk_matches_the_general_engine() {
+    use crate::selector::find_elements_in_tree_group;
+    use crate::{ElementData, Role};
+    // A repeatable shape with matches nested in matches: each node's parent
+    // is an earlier one.
+    let mut seed = 7usize;
+    let mut next = |n: usize| {
+        seed = (seed * 1_103_515_245 + 12_345) % (1 << 31);
+        (seed >> 8) % n
+    };
+    let nodes: Vec<(usize, ElementData)> = (0..160)
+        .map(|i| {
+            let role = [Role::Group, Role::Button, Role::Link][next(3)];
+            let mut data = ElementData::for_role(role);
+            data.name = Some(format!("n{}", next(3)));
+            data.handle = i as u64;
+            (next(i.max(1)), data)
+        })
+        .collect();
+    let children = |parent: Option<&ElementData>| {
+        let parent = parent.map_or(0, |p| p.handle as usize);
+        let below = nodes.iter().enumerate().skip(1);
+        Ok(below
+            .filter(|(_, (p, _))| *p == parent)
+            .map(|(_, (_, data))| data.clone())
+            .collect::<Vec<_>>())
+    };
+    let root = &nodes[0].1;
+    let mut found = 0;
+    for selector in [
+        "group button",
+        "group group",
+        r#"[name="n1"] link"#,
+        r#"group[name="n2"] [name="n2"]"#,
+        "* button",
+        "slider button",
+    ] {
+        let group = SelectorGroup::parse(selector).unwrap();
+        for max in [0, 1, 2, 5, crate::MAX_TREE_DEPTH] {
+            let handles =
+                |hits: Vec<ElementData>| hits.iter().map(|h| h.handle).collect::<Vec<_>>();
+            let path = Descendant::compile(&group, max).expect(selector);
+            let one_walk = handles(path.resolve(root, children).unwrap());
+            let general =
+                find_elements_in_tree_group(children, Some(root), &group, None, Some(max)).unwrap();
+            assert_eq!(one_walk, handles(general), "{selector}, depth {max}");
+            found += one_walk.len();
+        }
+    }
+    assert!(found > 100);
 }
 
 /// The result the executor owes its caller. Existence uses a bounded count.

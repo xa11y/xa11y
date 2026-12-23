@@ -626,9 +626,12 @@ fn walk<'a>(
         stats.children_reads += 1;
         let provider = Arc::clone(raw[i].element.provider());
         let budget = options.max_nodes - raw.len();
+        let levels = options
+            .max_depth
+            .map_or(usize::MAX, |max| max - raw[i].depth);
         let read = match (root_children.take(), &reader) {
             (Some(read_root), _) => read_root(budget),
-            (None, Some(read)) => read(&raw[i].element, budget).map(|(total, children)| {
+            (None, Some(read)) => read(&raw[i].element, levels, budget).map(|(total, children)| {
                 let elements = children.map(|data| Element::new(data, Arc::clone(&provider)));
                 (
                     total,

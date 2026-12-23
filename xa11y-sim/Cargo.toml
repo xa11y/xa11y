@@ -1,0 +1,13 @@
+[package]
+name = "xa11y-sim"
+description = "Virtual-time cost simulator for xa11y's native query strategies"
+version = "0.17.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+xa11y-core = { path = "../xa11y-core" }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+serde = { workspace = true }
+serde_json = { workspace = true }

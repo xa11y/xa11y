@@ -660,6 +660,7 @@ cargo test -p xa11y-linux   --test wayland_input_e2e -- --ignored --test-threads
 cargo test -p xa11y-windows --test send_input_wire   -- --ignored --test-threads=1
 
 cargo xtask fuzz --seed 42 -n 5000            # reproducible fuzz run
+cargo run --release -p xa11y-sim -- suite     # estimate query cost per platform, no desktop
 cargo xtask coverage                          # code coverage report
 cargo xtask docs                              # build documentation
 cargo xtask lint-docs                         # Vale prose lint for README + docs site
@@ -667,6 +668,14 @@ cargo xtask lint-docs                         # Vale prose lint for README + doc
 # Core fuzz tests (requires nightly)
 cd xa11y/fuzz && cargo +nightly fuzz run tree_ops -- -max_total_time=60
 ```
+
+### Query cost simulator
+
+`xa11y-sim/` estimates what a query costs on each platform without a desktop.
+It links core's real planner, matcher and `Descendant`, but each provider's
+traversal is a port. A change to what a provider reads (`atspi.rs`, `ax.rs`,
+`uia.rs`) does not reach it: update the port and `recorded/` together, or its
+estimates describe the old code. See `xa11y-sim/README.md`.
 
 ## Docs Structure (Diátaxis)
 

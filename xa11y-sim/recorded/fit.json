@@ -1,0 +1,300 @@
+{
+ "source": "desktop performance job, GitHub Actions run 50834575590",
+ "linux": [
+  {
+   "name": "exact first early",
+   "op": "first",
+   "query": "button[name=\"OK\"]",
+   "ms": 6.57,
+   "calls": {
+    "CharacterCount": 1,
+    "Description": 3,
+    "GetChildren": 17,
+    "GetConnectionUnixProcessID": 2,
+    "GetExtents": 1,
+    "GetInterfaces": 3,
+    "GetName": 2,
+    "GetRole": 18,
+    "GetRoleName": 3,
+    "GetState": 3,
+    "GetText": 1,
+    "NActions": 1,
+    "Name": 9
+   }
+  },
+  {
+   "name": "exact first late",
+   "op": "first",
+   "query": "button[name=\"End of library\"]",
+   "ms": 488.22,
+   "calls": {
+    "CharacterCount": 1,
+    "Description": 3,
+    "Get": 1,
+    "GetChildren": 4346,
+    "GetConnectionUnixProcessID": 2,
+    "GetExtents": 2,
+    "GetInterfaces": 4,
+    "GetName": 2,
+    "GetRole": 4348,
+    "GetRoleName": 3,
+    "GetState": 4,
+    "GetText": 1,
+    "NActions": 1,
+    "Name": 605
+   }
+  },
+  {
+   "name": "exact miss",
+   "op": "exists",
+   "query": "button[name=\"Missing track\"]",
+   "ms": 479.5,
+   "calls": {
+    "Description": 2,
+    "GetChildren": 4348,
+    "GetConnectionUnixProcessID": 2,
+    "GetInterfaces": 2,
+    "GetRole": 4348,
+    "GetRoleName": 2,
+    "GetState": 2,
+    "Name": 605
+   }
+  },
+  {
+   "name": "substring count",
+   "op": "count",
+   "query": "button[name*=\"Play track\"]",
+   "ms": 433.52,
+   "calls": {
+    "Description": 2,
+    "GetChildren": 4348,
+    "GetConnectionUnixProcessID": 2,
+    "GetInterfaces": 3,
+    "GetMatches": 1,
+    "GetRole": 4348,
+    "GetRoleName": 2,
+    "GetState": 2,
+    "Name": 605
+   }
+  },
+  {
+   "name": "descendant first",
+   "op": "first",
+   "query": "[name=\"Album 594\"] button",
+   "ms": 621.88,
+   "calls": {
+    "CharacterCount": 1,
+    "Description": 3,
+    "Get": 4,
+    "GetChildren": 4348,
+    "GetConnectionUnixProcessID": 2,
+    "GetExtents": 2,
+    "GetInterfaces": 5,
+    "GetMatches": 1,
+    "GetName": 2,
+    "GetRole": 4352,
+    "GetRoleName": 3,
+    "GetState": 7,
+    "GetText": 1,
+    "NActions": 1,
+    "Name": 4350
+   }
+  },
+  {
+   "name": "union all",
+   "op": "elements",
+   "query": "button[name*=\"Play track\"], link",
+   "ms": 1079.14,
+   "calls": {
+    "CharacterCount": 973,
+    "Description": 975,
+    "Get": 580,
+    "GetAttributes": 378,
+    "GetChildren": 4348,
+    "GetConnectionUnixProcessID": 2,
+    "GetExtents": 974,
+    "GetInterfaces": 977,
+    "GetMatches": 1,
+    "GetName": 1946,
+    "GetRole": 4784,
+    "GetRoleName": 975,
+    "GetState": 1411,
+    "GetText": 973,
+    "GetURI": 378,
+    "NActions": 973,
+    "Name": 983
+   }
+  },
+  {
+   "name": "legacy tree",
+   "op": "tree",
+   "query": null,
+   "ms": 2191.65,
+   "calls": {
+    "CharacterCount": 2400,
+    "Description": 3,
+    "Get": 1,
+    "GetChildren": 4348,
+    "GetConnectionUnixProcessID": 2,
+    "GetExtents": 1,
+    "GetInterfaces": 2403,
+    "GetRole": 4348,
+    "GetRoleName": 3,
+    "GetState": 3,
+    "GetText": 2334,
+    "Name": 4350
+   }
+  },
+  {
+   "name": "bounded capture",
+   "op": "capture:32",
+   "query": null,
+   "ms": 55.74,
+   "calls": {
+    "CharacterCount": 8,
+    "Description": 33,
+    "Get": 3,
+    "GetAttributes": 23,
+    "GetChildren": 20,
+    "GetConnectionUnixProcessID": 2,
+    "GetExtents": 32,
+    "GetInterfaces": 34,
+    "GetName": 12,
+    "GetRole": 618,
+    "GetRoleName": 33,
+    "GetState": 34,
+    "GetText": 8,
+    "NActions": 6,
+    "NColumns": 1,
+    "NRows": 1,
+    "Name": 35
+   }
+  },
+  {
+   "name": "full capture",
+   "op": "capture",
+   "query": null,
+   "ms": 4249.48,
+   "calls": {
+    "CharacterCount": 2400,
+    "Description": 4348,
+    "Get": 2081,
+    "GetAttributes": 2324,
+    "GetChildren": 4348,
+    "GetConnectionUnixProcessID": 2,
+    "GetExtents": 4373,
+    "GetInterfaces": 4375,
+    "GetName": 1958,
+    "GetRole": 5129,
+    "GetRoleName": 4348,
+    "GetRowColumnSpan": 256,
+    "GetState": 5129,
+    "GetText": 2334,
+    "GetURI": 378,
+    "NActions": 979,
+    "NColumns": 1,
+    "NRows": 1,
+    "Name": 4350
+   }
+  }
+ ],
+ "macos": [
+  {
+   "name": "exact first early",
+   "op": "first",
+   "query": "button[name=\"OK\"]",
+   "ms": 5.4,
+   "calls": {
+    "CopyActions": 1,
+    "CopyAttribute": 6,
+    "CopyMultiple": 18
+   }
+  },
+  {
+   "name": "exact first late",
+   "op": "first",
+   "query": "button[name=\"End of library\"]",
+   "ms": 404.81,
+   "calls": {
+    "CopyActions": 1,
+    "CopyAttribute": 1372,
+    "CopyMultiple": 4603
+   }
+  },
+  {
+   "name": "exact miss",
+   "op": "exists",
+   "query": "button[name=\"Missing track\"]",
+   "ms": 359.26,
+   "calls": {
+    "CopyAttribute": 1372,
+    "CopyMultiple": 4602
+   }
+  },
+  {
+   "name": "substring count",
+   "op": "count",
+   "query": "button[name*=\"Play track\"]",
+   "ms": 424.77,
+   "calls": {
+    "CopyAttribute": 1372,
+    "CopyMultiple": 5197
+   }
+  },
+  {
+   "name": "descendant first",
+   "op": "first",
+   "query": "[name=\"Album 594\"] button",
+   "ms": 699.32,
+   "calls": {
+    "CopyActions": 1,
+    "CopyAttribute": 7820,
+    "CopyMultiple": 4604
+   }
+  },
+  {
+   "name": "union all",
+   "op": "elements",
+   "query": "button[name*=\"Play track\"], link",
+   "ms": 823.51,
+   "calls": {
+    "CopyActions": 973,
+    "CopyAttribute": 1372,
+    "CopyMultiple": 5575
+   }
+  },
+  {
+   "name": "legacy tree",
+   "op": "tree",
+   "query": null,
+   "ms": 960.26,
+   "calls": {
+    "CopyActions": 2,
+    "CopyAttribute": 5122,
+    "CopyMultiple": 4604
+   }
+  },
+  {
+   "name": "bounded capture",
+   "op": "capture:32",
+   "query": null,
+   "ms": 216.46,
+   "calls": {
+    "CopyActions": 609,
+    "CopyAttribute": 21,
+    "CopyMultiple": 1221
+   }
+  },
+  {
+   "name": "full capture",
+   "op": "capture",
+   "query": null,
+   "ms": 1704.76,
+   "calls": {
+    "CopyActions": 4343,
+    "CopyAttribute": 5122,
+    "CopyMultiple": 8945
+   }
+  }
+ ]
+}

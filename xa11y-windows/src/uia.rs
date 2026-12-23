@@ -7,6 +7,7 @@ pub(crate) use rich::is_collection_role;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use xa11y_core::handle_cache::{BoundedHandleCache, MAX_CACHED_ELEMENTS};
 use xa11y_core::query_plan::{plan_query, ExecutionPlan, Query, QueryOutput, ReadStrategy};
 
@@ -236,6 +237,8 @@ pub struct WindowsProvider {
     synthetic_apps: Mutex<BoundedHandleCache<SyntheticAppIdentity>>,
     // Completed query cardinalities only. Contains no native references or element data.
     query_history: Mutex<BoundedHandleCache<Option<QueryCosts>>>,
+    /// What the last whole-window packet took. Only paces the next probe.
+    packet_micros: AtomicU64,
 }
 
 // UIA's client objects (IUIAutomation, elements, cache requests, walkers)
@@ -316,6 +319,7 @@ impl WindowsProvider {
             clips: Mutex::new(BoundedHandleCache::new(MAX_CACHED_ELEMENTS)),
             synthetic_apps: Mutex::new(BoundedHandleCache::new(MAX_SYNTHETIC_APPS)),
             query_history: Mutex::new(BoundedHandleCache::new(128)),
+            packet_micros: AtomicU64::new(0),
         })
     }
 
@@ -1228,6 +1232,7 @@ impl WindowsProvider {
         dpi: &crate::dpi::DpiScope,
         element: &IUIAutomationElement,
     ) -> windows::core::Result<IUIAutomationElement> {
+        let _call = metered("BuildUpdatedCache", element);
         retry_transient(|| unsafe { element.BuildUpdatedCache(self.batch_request.get(dpi)) })
     }
 
@@ -1261,6 +1266,7 @@ impl WindowsProvider {
         // every failure propagates (tenet 1) after `uia_call`'s transient
         // retries; only UIA's "S_OK, no array" (windows-rs surfaces it as an
         // error carrying an ok HRESULT) means there are none.
+        let _call = metered("FindAllBuildCache", element);
         let arr = match retry_transient(|| unsafe {
             element.FindAllBuildCache(TreeScope_Children, &true_cond, request)
         }) {
@@ -1362,6 +1368,10 @@ impl WindowsProvider {
         }
     }
 
+    fn last_packet(&self) -> Duration {
+        Duration::from_micros(self.packet_micros.load(Ordering::Relaxed))
+    }
+
     fn query_children(
         &self,
         parent: &ElementData,
@@ -1389,10 +1399,13 @@ impl WindowsProvider {
                 tree.SetTreeFilter(&view)?;
                 tree.SetTreeScope(TreeScope_Subtree)
             })?;
-            Some(
-                uia_call(|| unsafe { element.BuildUpdatedCache(&tree) })
-                    .map_err(|error| stale_if_gone(parent, error))?,
-            )
+            let started = Instant::now();
+            let _call = metered("BuildUpdatedCache(Subtree)", &element);
+            let packet = uia_call(|| unsafe { element.BuildUpdatedCache(&tree) })
+                .map_err(|error| stale_if_gone(parent, error))?;
+            let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            self.packet_micros.store(micros, Ordering::Relaxed);
+            Some(packet)
         } else {
             None
         };
@@ -1604,6 +1617,7 @@ impl WindowsProvider {
 
         let context =
             |message: String| format!("GetRuntimeId for element handle {handle}: {message}");
+        let _call = metered("GetRuntimeId", element);
         let sa: *mut SAFEARRAY =
             retry_transient(|| unsafe { element.GetRuntimeId() }).map_err(|err| {
                 runtime_id_error(err.code(), context(err.to_string()), || {
@@ -1943,6 +1957,13 @@ fn retry_transient<T>(f: impl Fn() -> windows::core::Result<T>) -> windows::core
 /// Any other error is returned immediately.
 fn uia_call<T>(f: impl Fn() -> windows::core::Result<T>) -> Result<T> {
     retry_transient(f).map_err(|e| Error::platform(e.code().0 as i64, e.to_string()))
+}
+
+/// Count one call into the target application while a benchmark is measuring.
+/// Hold the result for as long as the call runs.
+fn metered(method: &str, element: &IUIAutomationElement) -> Option<impl Drop> {
+    let node = element.as_raw() as u64;
+    xa11y_core::read_metrics::call(method, move || node)
 }
 
 /// GetRuntimeId can report a process token failure as generic E_FAIL (#758).
@@ -3851,14 +3872,21 @@ impl QueryProperties {
 enum WindowQueryReads {
     Children,
     Packet,
-    Probe { remaining: usize },
+    /// `until` lets a probe go past its reads on a window whose packet is dear.
+    Probe {
+        remaining: usize,
+        until: Option<Instant>,
+    },
     Deferred,
 }
 
 impl WindowQueryReads {
-    fn new(batch: bool, probe: bool) -> Self {
+    fn new(batch: bool, probe: bool, last_packet: Duration) -> Self {
         if probe {
-            Self::Probe { remaining: 4 }
+            Self::Probe {
+                remaining: 4,
+                until: probe_allowance(last_packet).map(|allowed| Instant::now() + allowed),
+            }
         } else if batch {
             Self::Packet
         } else {
@@ -3885,12 +3913,13 @@ impl WindowQueryReads {
             return Ok(windows);
         }
         let batch = match self {
-            Self::Probe { remaining: 0 } | Self::Deferred => {
-                *self = Self::Deferred;
-                return Ok(Vec::new());
-            }
-            Self::Probe { remaining } => {
-                *remaining -= 1;
+            Self::Deferred => return Ok(Vec::new()),
+            Self::Probe { remaining, until } => {
+                if *remaining == 0 && until.is_none_or(|until| Instant::now() >= until) {
+                    *self = Self::Deferred;
+                    return Ok(Vec::new());
+                }
+                *remaining = remaining.saturating_sub(1);
                 false
             }
             Self::Children => false,
@@ -3908,6 +3937,14 @@ impl WindowQueryReads {
             false
         }
     }
+}
+
+/// How long a first-match probe may keep reading child lists before it asks
+/// for the whole window, given what the last such packet took. On a large
+/// window an early match is worth waiting for. A miss then costs a quarter
+/// more. On a small one the packet is cheap, so the read count alone decides.
+fn probe_allowance(last_packet: Duration) -> Option<Duration> {
+    (last_packet >= Duration::from_millis(50)).then(|| last_packet / 4)
 }
 
 fn qt_window(window: &ElementData) -> bool {
@@ -3999,6 +4036,13 @@ impl QueryCosts {
         }
     }
 
+    /// Whether complete snapshots of `hits` matches cost less than starting
+    /// again with one of every node. The light walk is already paid for.
+    fn hydration_pays(nodes: u64, hits: usize) -> bool {
+        let costs = Self::wpf(nodes, hits as u64);
+        costs.projected - Self::wpf(nodes, 0).projected <= costs.full
+    }
+
     fn apply(self, query: Query<'_>) -> Query<'_> {
         query.with_estimated_costs(self.full, self.projected)
     }
@@ -4022,16 +4066,12 @@ fn uia_query_plan(query: Query<'_>, application_root: bool) -> ExecutionPlan {
 /// references, unlike provider handles, cannot expire through cache eviction.
 fn retain_projected_refs<T>(
     children: &[ElementData],
-    group: &xa11y_core::SelectorGroup,
+    wanted: &[&xa11y_core::selector::SimpleSelector],
     references: &std::cell::RefCell<HashMap<u64, T>>,
     native: impl Fn(u64) -> Result<T>,
 ) -> Result<()> {
     for child in children {
-        if group
-            .clauses
-            .iter()
-            .any(|clause| matches_simple(child, &clause.segments[0].simple))
-        {
+        if wanted.iter().any(|simple| matches_simple(child, simple)) {
             references
                 .borrow_mut()
                 .insert(child.handle, native(child.handle)?);
@@ -5770,9 +5810,24 @@ impl Provider for WindowsProvider {
         .strategy
             == ReadStrategy::ResolveElements
         {
-            return Ok(self
-                .find_elements_group(root, group, limit, max_depth)?
-                .len());
+            let max = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
+            let path = xa11y_core::query_plan::Descendant::compile(group, max)
+                .filter(|_| is_synthetic_handle(root.handle));
+            let Some(path) = path else {
+                return Ok(self
+                    .find_elements_group(root, group, limit, max_depth)?
+                    .len());
+            };
+            let _dpi = crate::dpi::DpiScope::enter()?;
+            let request = QueryProperties::new(&self.automation, group)?;
+            let mut reads = WindowQueryReads::new(max_depth.is_none(), false, self.last_packet());
+            let walk = CanonicalWalk::new(self);
+            let count = path
+                .resolve(root, |parent| {
+                    walk.canonicalize(reads.children(&walk, parent, &request)?)
+                })?
+                .len();
+            return Ok(limit.map_or(count, |limit| count.min(limit)));
         }
         let _dpi = crate::dpi::DpiScope::enter()?;
         let request = QueryProperties::new(&self.automation, group)?;
@@ -5785,6 +5840,7 @@ impl Provider for WindowsProvider {
         let mut reads = std::cell::RefCell::new(WindowQueryReads::new(
             limit.is_none() && max_depth.is_none(),
             probe,
+            self.last_packet(),
         ));
         loop {
             let walk = CanonicalWalk::new(self);
@@ -5859,7 +5915,8 @@ impl Provider for WindowsProvider {
         );
         if application_root {
             let cold_qt_roles = qt_windows && sample.is_none();
-            if plan.strategy == ReadStrategy::Projected || cold_qt_roles {
+            let path = xa11y_core::query_plan::Descendant::compile(group, max_depth_val);
+            if plan.strategy == ReadStrategy::Projected || cold_qt_roles || path.is_some() {
                 // Resolving a sparse role/name selector (in particular a
                 // unique window action) must walk the whole application,
                 // but need not read every control's text, patterns, geometry
@@ -5869,7 +5926,16 @@ impl Provider for WindowsProvider {
                 // ancestry explicitly so minimized hosts and scroll clipping
                 // retain the full walk's actionability semantics.
                 let request = QueryProperties::new(&self.automation, group)?;
-                let named_first = limit == Some(1)
+                let wanted: Vec<_> = match path {
+                    Some(path) => vec![path.tail()],
+                    None => group
+                        .clauses
+                        .iter()
+                        .map(|clause| &clause.segments[0].simple)
+                        .collect(),
+                };
+                let named_first = path.is_none()
+                    && limit == Some(1)
                     && max_depth.is_none()
                     && group.clauses.iter().all(|clause| {
                         clause.segments[0].simple.filters.iter().any(|f| {
@@ -5877,52 +5943,59 @@ impl Provider for WindowsProvider {
                         })
                     });
                 let mut reads = std::cell::RefCell::new(WindowQueryReads::new(
-                    limit.is_none() && max_depth.is_none(),
+                    (limit.is_none() || path.is_some()) && max_depth.is_none(),
                     named_first,
+                    self.last_packet(),
                 ));
-                let mut walk_limit = limit;
+                // An outer ancestor's later match comes before an inner one's,
+                // so a path is walked to the end.
+                let mut walk_limit = limit.filter(|_| path.is_none());
                 loop {
                     let walk = CanonicalWalk::new(self);
                     let complete = std::cell::RefCell::new(HashSet::new());
                     let references = std::cell::RefCell::new(HashMap::new());
-                    let matches = xa11y_core::selector::find_elements_in_tree_group(
-                        |parent| {
-                            let children = match take_windows(parent) {
-                                Some(roots) => roots,
-                                None => reads.borrow_mut().children(&walk, parent, &request)?,
-                            };
-                            let children = walk.canonicalize(children)?;
-                            // A sparse unique query can visit more than the
-                            // provider's 65K handle capacity after its first
-                            // hit. Own hit references now; the later hydration
-                            // must not depend on that handle still being cached.
-                            retain_projected_refs(&children, group, &references, |handle| {
-                                walk.native(handle)
-                            })?;
-                            // Synthetic roots already enumerate complete fresh
-                            // window snapshots. Preserve those rather than
-                            // paying for a second read of a first-match window.
-                            if parent.is_some_and(|parent| is_synthetic_handle(parent.handle)) {
-                                complete
-                                    .borrow_mut()
-                                    .extend(children.iter().map(|child| child.handle));
-                            } else {
-                                // UIA can reparent a window during this walk.
-                                // If a partial child aliases an earlier full
-                                // root, its canonical handle no longer proves
-                                // that the selected payload is complete.
-                                let mut complete = complete.borrow_mut();
-                                for child in &children {
-                                    complete.remove(&child.handle);
-                                }
+                    let children = |parent: Option<&ElementData>| {
+                        let children = match take_windows(parent) {
+                            Some(roots) => roots,
+                            None => reads.borrow_mut().children(&walk, parent, &request)?,
+                        };
+                        let children = walk.canonicalize(children)?;
+                        // A sparse unique query can visit more than the
+                        // provider's 65K handle capacity after its first
+                        // hit. Own hit references now; the later hydration
+                        // must not depend on that handle still being cached.
+                        retain_projected_refs(&children, &wanted, &references, |handle| {
+                            walk.native(handle)
+                        })?;
+                        // Synthetic roots already enumerate complete fresh
+                        // window snapshots. Preserve those rather than
+                        // paying for a second read of a first-match window.
+                        if parent.is_some_and(|parent| is_synthetic_handle(parent.handle)) {
+                            complete
+                                .borrow_mut()
+                                .extend(children.iter().map(|child| child.handle));
+                        } else {
+                            // UIA can reparent a window during this walk.
+                            // If a partial child aliases an earlier full
+                            // root, its canonical handle no longer proves
+                            // that the selected payload is complete.
+                            let mut complete = complete.borrow_mut();
+                            for child in &children {
+                                complete.remove(&child.handle);
                             }
-                            Ok(children)
-                        },
-                        Some(root),
-                        group,
-                        walk_limit,
-                        max_depth,
-                    )?;
+                        }
+                        Ok(children)
+                    };
+                    let matches = match path {
+                        Some(path) => path.resolve(root, children)?,
+                        None => xa11y_core::selector::find_elements_in_tree_group(
+                            children,
+                            Some(root),
+                            group,
+                            walk_limit,
+                            max_depth,
+                        )?,
+                    };
                     // A match following a deferred branch might not be first.
                     if reads.get_mut().resume_with_packets() {
                         continue;
@@ -5940,6 +6013,11 @@ impl Provider for WindowsProvider {
                     {
                         break;
                     }
+                    // The same choice for a path whose matches are dense.
+                    let hydrated = limit.map_or(matches.len(), |limit| limit.min(matches.len()));
+                    if path.is_some() && !QueryCosts::hydration_pays(walk.visited.get(), hydrated) {
+                        break;
+                    }
                     // A shared ancestor can only save a read across multiple
                     // hydrations. Single hits do not pay for identity lookups.
                     if matches.len() > 1 {
@@ -5948,6 +6026,9 @@ impl Provider for WindowsProvider {
                     let mut out = Vec::with_capacity(matches.len());
                     let mut dropped = false;
                     for matched in matches {
+                        if path.is_some() && limit.is_some_and(|limit| out.len() >= limit) {
+                            break;
+                        }
                         let element = references
                             .borrow()
                             .get(&matched.handle)
@@ -5973,6 +6054,7 @@ impl Provider for WindowsProvider {
                             continue;
                         }
                         let hydrate = (|| {
+                            let _call = metered("BuildUpdatedCache", &element);
                             let fresh = uia_call(|| unsafe {
                                 element.BuildUpdatedCache(self.batch_request.get(dpi))
                             })?;
@@ -5994,9 +6076,7 @@ impl Provider for WindowsProvider {
                         })();
                         match live_snapshot(hydrate)? {
                             Some(data)
-                                if group.clauses.iter().any(|clause| {
-                                    matches_simple(&data, &clause.segments[0].simple)
-                                }) =>
+                                if wanted.iter().any(|simple| matches_simple(&data, simple)) =>
                             {
                                 out.push(data)
                             }
@@ -11613,6 +11693,23 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_goes_further_only_when_a_packet_is_dear() {
+        assert_eq!(probe_allowance(Duration::ZERO), None);
+        assert_eq!(probe_allowance(Duration::from_millis(49)), None);
+        assert_eq!(
+            probe_allowance(Duration::from_millis(400)),
+            Some(Duration::from_millis(100))
+        );
+    }
+
+    #[test]
+    fn a_path_hydrates_its_matches_unless_they_are_dense() {
+        assert!(QueryCosts::hydration_pays(4000, 1));
+        assert!(QueryCosts::hydration_pays(4000, 1000));
+        assert!(!QueryCosts::hydration_pays(4000, 3000));
+    }
+
+    #[test]
     fn projected_hits_own_native_refs_after_the_provider_handle_is_evicted() {
         let provider = WindowsProvider::new().expect("UIA provider");
         *provider.handle_cache.lock().unwrap() = BoundedHandleCache::new(2);
@@ -11628,7 +11725,8 @@ mod tests {
         unrelated.handle = provider.cache_element(native.clone());
         let group = xa11y_core::SelectorGroup::parse(r#"button[name="Target"]"#).unwrap();
         let references = std::cell::RefCell::new(HashMap::new());
-        retain_projected_refs(&[hit.clone(), unrelated], &group, &references, |handle| {
+        let wanted = [&group.clauses[0].segments[0].simple];
+        retain_projected_refs(&[hit.clone(), unrelated], &wanted, &references, |handle| {
             provider.get_cached(handle)
         })
         .expect("retain only selector hits");

@@ -3289,6 +3289,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xa11y-sim"
+version = "0.17.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "xa11y-core",
+]
+
+[[package]]
 name = "xa11y-test-app"
 version = "0.17.0"
 dependencies = [
