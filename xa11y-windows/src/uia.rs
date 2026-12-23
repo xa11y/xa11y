@@ -239,6 +239,9 @@ pub struct WindowsProvider {
     query_history: Mutex<BoundedHandleCache<Option<QueryCosts>>>,
     /// What the last whole-window packet took. Only paces the next probe.
     packet_micros: AtomicU64,
+    /// Whether probing last paid, by [`probe_key`]. A wait asks the same
+    /// question until it is met, so a run after a fruitless probe skips it.
+    probe_pays: Mutex<BoundedHandleCache<bool>>,
 }
 
 // UIA's client objects (IUIAutomation, elements, cache requests, walkers)
@@ -320,6 +323,7 @@ impl WindowsProvider {
             synthetic_apps: Mutex::new(BoundedHandleCache::new(MAX_SYNTHETIC_APPS)),
             query_history: Mutex::new(BoundedHandleCache::new(128)),
             packet_micros: AtomicU64::new(0),
+            probe_pays: Mutex::new(BoundedHandleCache::new(128)),
         })
     }
 
@@ -1488,6 +1492,24 @@ impl WindowsProvider {
         let _call = metered("BuildUpdatedCache(Subtree)", element);
         uia_call(|| unsafe { element.BuildUpdatedCache(&tree) })
             .map_err(|error| stale_if_gone(data, error))
+    }
+
+    /// Whether this query should ask for whole windows without a probe.
+    fn skips_probe(&self, key: u64) -> bool {
+        self.probe_pays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            == Some(&false)
+    }
+
+    /// Record whether probing for this query pays: not if a probe just found
+    /// nothing, and again once a match turns up near the start.
+    fn note_probe(&self, key: u64, pays: bool) {
+        self.probe_pays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, pays);
     }
 
     fn last_packet(&self) -> Duration {
@@ -4136,6 +4158,18 @@ impl WindowQueryReads {
     }
 }
 
+/// A match among this many nodes is one a probe would have found.
+const NEAR_NODES: u64 = 64;
+
+/// Identifies a query on one application. A collision costs a probe or a
+/// whole-window read, never a match.
+fn probe_key(root: u64, group: &xa11y_core::SelectorGroup) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (root, format!("{:?}", group.clauses)).hash(&mut hash);
+    hash.finish()
+}
+
 /// How long a first-match probe may keep reading child lists before it asks
 /// for the whole window, given what the last such packet took. On a large
 /// window an early match is worth waiting for. A miss then costs a quarter
@@ -6069,9 +6103,11 @@ impl Provider for WindowsProvider {
                 .clauses
                 .iter()
                 .all(|clause| clause.segments[0].simple.nth.is_none());
+        let key = probe_key(root.handle, group);
+        let skip = probe && self.skips_probe(key);
         let mut reads = std::cell::RefCell::new(WindowQueryReads::new(
-            limit.is_none() && max_depth.is_none(),
-            probe,
+            skip || limit.is_none() && max_depth.is_none(),
+            probe && !skip,
             self.last_packet(),
         ));
         loop {
@@ -6086,8 +6122,12 @@ impl Provider for WindowsProvider {
             // An existential hit is sufficient even if an earlier subtree
             // was deferred. A miss needs the rest of the window.
             if count != 0 || !reads.get_mut().resume_with_packets() {
+                if skip && count != 0 && walk.visited.get() <= NEAR_NODES {
+                    self.note_probe(key, true);
+                }
                 return Ok(count);
             }
+            self.note_probe(key, false);
         }
     }
 
@@ -6174,9 +6214,11 @@ impl Provider for WindowsProvider {
                             f.attr == "name" && matches!(f.op, xa11y_core::selector::MatchOp::Exact)
                         })
                     });
+                let key = probe_key(root.handle, group);
+                let skip = named_first && self.skips_probe(key);
                 let mut reads = std::cell::RefCell::new(WindowQueryReads::new(
-                    (limit.is_none() || path.is_some()) && max_depth.is_none(),
-                    named_first,
+                    skip || (limit.is_none() || path.is_some()) && max_depth.is_none(),
+                    named_first && !skip,
                     self.last_packet(),
                 ));
                 // An outer ancestor's later match comes before an inner one's,
@@ -6230,7 +6272,11 @@ impl Provider for WindowsProvider {
                     };
                     // A match following a deferred branch might not be first.
                     if reads.get_mut().resume_with_packets() {
+                        self.note_probe(key, false);
                         continue;
+                    }
+                    if skip && !matches.is_empty() && walk.visited.get() <= NEAR_NODES {
+                        self.note_probe(key, true);
                     }
                     // On a cold role list the packet supplies the actual density.
                     // For a dense window the full walk costs less than fetching
@@ -11954,6 +12000,20 @@ mod tests {
             probe_allowance(Duration::from_millis(400)),
             Some(Duration::from_millis(100))
         );
+    }
+
+    #[test]
+    fn a_fruitless_probe_is_skipped_until_a_match_is_near() {
+        let provider = WindowsProvider::new().expect("UIA provider");
+        let group = |s| xa11y_core::SelectorGroup::parse(s).unwrap();
+        let key = probe_key(1, &group(r#"button[name="Save"]"#));
+        assert!(!provider.skips_probe(key));
+        provider.note_probe(key, false);
+        assert!(provider.skips_probe(key));
+        assert!(!provider.skips_probe(probe_key(1, &group(r#"button[name="Open"]"#))));
+        assert!(!provider.skips_probe(probe_key(2, &group(r#"button[name="Save"]"#))));
+        provider.note_probe(key, true);
+        assert!(!provider.skips_probe(key));
     }
 
     #[test]
