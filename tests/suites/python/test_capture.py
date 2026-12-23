@@ -44,14 +44,14 @@ def test_every_way_of_reading_finds_the_same_nodes(app):
 
     def walk(element):
         children = [walk(child) for child in element.children()]
-        return (element.role, element.name, children)
+        return (element.role, element.name, element.value, children)
 
     def shape(node):
         children = [shape(child) for child in node["children"]]
-        return (node["role"], node["name"], children)
+        return (node["role"], node["name"], node["value"], children)
 
     def flatten(node):
-        return [node[:2]] + [n for child in node[2] for n in flatten(child)]
+        return [node[:3]] + [n for child in node[3] for n in flatten(child)]
 
     def listed():
         return [walk(window) for window in app.children()]
@@ -62,7 +62,7 @@ def test_every_way_of_reading_finds_the_same_nodes(app):
         tree = [shape(window) for window in app.tree(max_depth=64)["children"]]
         captured = app.capture(max_nodes=5000).nodes[1:]
         nodes = [node for window in before for node in flatten(window)]
-        roles = Counter(role for role, _ in nodes)
+        roles = Counter(role for role, *_ in nodes)
         counted = {role: app.locator(role).count() for role in roles}
         found = {role: len(app.locator(role).elements()) for role in roles}
         if listed() == before:
@@ -70,7 +70,7 @@ def test_every_way_of_reading_finds_the_same_nodes(app):
     else:
         pytest.fail("the app never held still for two equal walks")
     assert [n for window in tree for n in flatten(window)] == nodes
-    assert [(n.role, n.name) for n in captured] == nodes
+    assert [(n.role, n.name, n.element.value) for n in captured] == nodes
     assert counted == roles
     assert found == roles
 

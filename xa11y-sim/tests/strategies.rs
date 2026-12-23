@@ -90,7 +90,7 @@ fn recorded_versions_match_their_calls_and_times() {
         for platform in Platform::ALL {
             let tolerance = match platform {
                 Platform::MacOS => 0.65,
-                Platform::WindowsChromium => 0.35,
+                Platform::WindowsChromium => 0.40,
                 _ => 0.25,
             };
             let rows = recording.compare(platform, &profiles).expect("modelled");

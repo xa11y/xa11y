@@ -1,5 +1,5 @@
 {
- "source": "desktop performance job, GitHub Actions run 51221990108, macOS 51214972603",
+ "source": "desktop performance job, GitHub Actions run 51221990108 (Linux), 51214972603 (macOS), 51241309504 (Windows)",
  "strategy": "current",
  "linux": [
   {
@@ -298,7 +298,7 @@
    "name": "exact first early",
    "op": "first",
    "query": "button[name=\"OK\"]",
-   "ms": 16.57,
+   "ms": 31.62,
    "calls": {
     "BuildUpdatedCache": 1,
     "FindAllBuildCache": 18,
@@ -310,32 +310,30 @@
    "name": "exact first late",
    "op": "first",
    "query": "button[name=\"End of library\"]",
-   "ms": 328.04,
+   "ms": 349.0,
    "calls": {
     "BuildUpdatedCache": 1,
     "BuildUpdatedCache(Subtree)": 1,
-    "FindAllBuildCache": 20,
-    "GetRuntimeId": 4967,
-    "PatternRead": 4
+    "GetRuntimeId": 4349,
+    "PatternRead": 2
    }
   },
   {
    "name": "exact miss",
    "op": "exists",
    "query": "button[name=\"Missing track\"]",
-   "ms": 313.18,
+   "ms": 334.21,
    "calls": {
     "BuildUpdatedCache(Subtree)": 1,
-    "FindAllBuildCache": 20,
-    "GetRuntimeId": 4967,
-    "PatternRead": 4
+    "GetRuntimeId": 4349,
+    "PatternRead": 2
    }
   },
   {
    "name": "substring count",
    "op": "count",
    "query": "button[name*=\"Play track\"]",
-   "ms": 223.02,
+   "ms": 335.45,
    "calls": {
     "BuildUpdatedCache(Subtree)": 1,
     "GetRuntimeId": 4349,
@@ -346,7 +344,7 @@
    "name": "descendant first",
    "op": "first",
    "query": "[name=\"Album 594\"] button",
-   "ms": 230.34,
+   "ms": 345.17,
    "calls": {
     "BuildUpdatedCache": 1,
     "BuildUpdatedCache(Subtree)": 1,
@@ -358,7 +356,7 @@
    "name": "union all",
    "op": "elements",
    "query": "button[name*=\"Play track\"], link",
-   "ms": 662.1,
+   "ms": 940.19,
    "calls": {
     "BuildUpdatedCache(Scroll)": 1,
     "BuildUpdatedCache(Subtree)": 1,
@@ -370,9 +368,8 @@
    "name": "legacy tree",
    "op": "tree",
    "query": null,
-   "ms": 677.9,
+   "ms": 385.64,
    "calls": {
-    "BuildUpdatedCache(Scroll)": 1,
     "BuildUpdatedCache(Subtree)": 1,
     "GetRuntimeId": 4349,
     "PatternRead": 2
@@ -382,7 +379,7 @@
    "name": "bounded capture",
    "op": "capture:32",
    "query": null,
-   "ms": 223.58,
+   "ms": 354.6,
    "calls": {
     "BuildUpdatedCache(Scroll)": 1,
     "FindAllBuildCache": 21,
@@ -394,7 +391,7 @@
    "name": "full capture",
    "op": "capture",
    "query": null,
-   "ms": 735.64,
+   "ms": 970.86,
    "calls": {
     "BuildUpdatedCache(Scroll)": 1,
     "BuildUpdatedCache(Subtree)": 1,

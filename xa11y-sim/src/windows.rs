@@ -45,7 +45,8 @@ pub struct Costs {
 pub enum Plan {
     /// What xa11y 0.17 picks, with no history for this query.
     Before,
-    /// Whatever production picks, with its probe paced by an earlier packet.
+    /// Whatever production picks on a repeat of the query: its probe is paced
+    /// by an earlier packet, and left out if it found nothing last time.
     Production,
     /// The same with the cardinality of an earlier run of the query.
     Warm,
@@ -131,6 +132,15 @@ impl Provider<'_> {
         }
     }
 
+    /// Whether reading `lists` child lists takes longer than a probe may.
+    fn probe_fails(&self, allowance: f64, lists: usize) -> bool {
+        let list = |parent: usize| {
+            let children = self.tree.nodes.get(parent).map_or(0, |n| n.children.len());
+            self.costs.projected + self.costs.projected_child * children as f64
+        };
+        lists > 4 && (1..lists).map(list).sum::<f64>() >= allowance
+    }
+
     /// Read child lists until the walk is done or its allowance is spent. True
     /// if the rest of the window is still unread.
     async fn probe(&self, before: bool, lists: usize) -> bool {
@@ -138,6 +148,9 @@ impl Provider<'_> {
         let packet = self.costs.packet * (self.tree.len() - 1) as f64;
         let paced = !before && packet >= 50_000.0;
         let allowance = if paced { packet / 4.0 } else { 0.0 };
+        if !before && self.probe_fails(allowance, lists) {
+            return true;
+        }
         self.call("Windows", self.costs.windows, 0).await;
         let started = self.sim.now_us();
         for parent in 1..=lists {
@@ -177,7 +190,12 @@ impl Provider<'_> {
         let costs = self.costs;
         let nodes = self.tree.len();
         let group = match op {
-            Op::Tree | Op::Capture(WHOLE_WINDOW_BUDGET..) if plan != Plan::Before => {
+            // A tree keeps role, name and value, about what a query reads.
+            Op::Tree if plan != Plan::Before => {
+                self.packet().await;
+                return op.oracle(self.tree);
+            }
+            Op::Capture(WHOLE_WINDOW_BUDGET..) if plan != Plan::Before => {
                 self.whole_window().await;
                 return op.oracle(self.tree);
             }

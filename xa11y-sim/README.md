@@ -57,14 +57,16 @@ one machine-speed factor:
 | macOS | within 0.2% above 100 calls | within 21%, full capture +49% | within 38%, full capture +46% |
 
 Fidelity of `current` and of Windows, scaled the same way. The Windows costs
-were set by hand from these runs, so its row shows a fit and not a prediction.
+were set by hand from an earlier run, whose baseline is the last row. The row
+above it is a later run after `tree()` and first-match lookups had changed, so
+it shows a prediction.
 Linux and macOS costs were not refitted.
 
 | | Call counts | Times |
 |---|---|---|
 | Linux | within 3% above 100 calls | within 20% |
 | macOS | within 11% above 100 calls | within 35%, 32-node capture +54% |
-| Windows Chromium | within 5 calls | within 25% |
+| Windows Chromium | within 5 calls | within 21%, early lookup -36%, 32-node capture -28% |
 | Windows Chromium, before | within 2 calls | within 27% |
 
 A lookup that takes under 10 ms can be off by 66%: costs that do not grow with
