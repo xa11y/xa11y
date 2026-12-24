@@ -332,7 +332,15 @@ jobs:
     # Explicit if: needed because version-bump (transitive ancestor) may be
     # skipped on level=release, which causes GitHub Actions to skip all
     # descendants unless they opt in.
-    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    #
+    # Require 'success' by name; do not test for the absence of 'failure' and
+    # 'cancelled'. A job no hosted runner ever picked up passed that test, and
+    # 0.17.1 went to PyPI without its macOS x86_64 wheel.
+    if: always()
+      && needs.build-wheels-linux.result == 'success'
+      && needs.build-wheels-macos.result == 'success'
+      && needs.build-wheels-windows.result == 'success'
+      && needs.build-sdist.result == 'success'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -343,6 +351,28 @@ jobs:
           pattern: wheels-*
           merge-multiple: true
           path: dist
+
+      # The job results above are GitHub's account of the builds; this checks
+      # the files. `napi artifacts` does the same for npm. Keep the list in
+      # step with the build-wheels-* matrices.
+      - name: Check every distribution is present
+        run: |
+          missing=0
+          for pattern in \
+            'xa11y-*manylinux*_x86_64.whl' \
+            'xa11y-*manylinux*_aarch64.whl' \
+            'xa11y-*macosx_*_x86_64.whl' \
+            'xa11y-*macosx_*_arm64.whl' \
+            'xa11y-*win_amd64.whl' \
+            'xa11y-*.tar.gz'
+          do
+            if ! compgen -G "dist/$pattern" > /dev/null; then
+              echo "::error::No distribution matches $pattern"
+              missing=1
+            fi
+          done
+          ls -l dist
+          exit "$missing"
 
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
@@ -533,7 +563,9 @@ jobs:
   publish-npm:
     name: Publish to npm
     needs: [version-bump, build-npm]
-    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    # Require 'success' by name, as in publish-pypi. build-npm only runs when
+    # version-bump succeeded or was skipped, so that needs no check here.
+    if: always() && needs.build-npm.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -601,7 +633,11 @@ jobs:
   create-release:
     name: Create GitHub Release
     needs: [version-bump, publish-crates, publish-pypi, publish-npm]
-    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    # Require 'success' by name, as in publish-pypi.
+    if: always()
+      && needs.publish-crates.result == 'success'
+      && needs.publish-pypi.result == 'success'
+      && needs.publish-npm.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
