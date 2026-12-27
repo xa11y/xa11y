@@ -652,6 +652,14 @@ the role comes from the IA2 role (`unknown` when that has no mapping), and
 | Actions | MSAA default action for `press`, `accSelect` for `focus` / `select`, and `put_accValue` (at most 1 Mi UTF-16 units). Mutation requires a retained IA2 identity |
 | Events and window operations | Unsupported on this source |
 
+Rust Windows clients with a native event hook can call
+`xa11y_windows::Ia2Provider::event_identity(hwnd, object_id, child_id)`.
+It resolves an `OBJID_CLIENT` event with a negative IA2 unique child ID to
+a current `NodeIdentity` without reading element content or invoking an action.
+The lookup stays on IA2. Callers remain responsible for rejecting delayed
+events belonging to an earlier object incarnation. This backend-specific
+helper does not subscribe to events.
+
 The owned browser fixture verifies Chrome 156 on Windows with
 `--force-renderer-accessibility=complete` and
 `--disable-backgrounding-occluded-windows`. It checks two active tabs

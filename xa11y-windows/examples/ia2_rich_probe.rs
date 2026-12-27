@@ -64,7 +64,8 @@ fn main() {
             let _apartment = support::Apartment::new()?;
             support::probe(hwnd, pid, &args[5], &args[7])?
         };
-        let provider: Arc<dyn Provider> = Arc::new(xa11y_windows::Ia2Provider::new()?);
+        let ia2 = Arc::new(xa11y_windows::Ia2Provider::new()?);
+        let provider: Arc<dyn Provider> = ia2.clone();
         eprintln!("IA2 phase: semantics and relations");
         let app = provider.app_by_pid(pid)?;
         assert!(
@@ -133,6 +134,29 @@ fn main() {
         );
         assert!(link.same_as(&again)?);
         assert_eq!(link.identity()?.backend(), "ia2");
+        let event_window = usize::try_from(
+            link.raw["ia2_window"]
+                .as_u64()
+                .expect("native event window"),
+        )?;
+        let event_id = i32::try_from(
+            link.raw["ia2_unique_id"]
+                .as_i64()
+                .expect("signed IA2 event ID"),
+        )?;
+        assert!(event_id < 0);
+        assert_eq!(
+            ia2.event_identity(event_window, -4, event_id)?,
+            link.identity()?
+        );
+        assert_ne!(
+            ia2.event_identity(event_window, -4, event_id)?,
+            heading.identity()?
+        );
+        assert!(matches!(
+            ia2.event_identity(event_window, -4, 0),
+            Err(Error::Unsupported { .. })
+        ));
         let related = Element::new(
             one(
                 provider.as_ref(),
@@ -345,6 +369,20 @@ fn main() {
             one(provider.as_ref(), &doc, r#"button[name="Remove once"]"#)?,
             Arc::clone(&provider),
         );
+        let removed_window = usize::try_from(
+            removed.raw["ia2_window"]
+                .as_u64()
+                .expect("native event window"),
+        )?;
+        let removed_id = i32::try_from(
+            removed.raw["ia2_unique_id"]
+                .as_i64()
+                .expect("signed IA2 event ID"),
+        )?;
+        assert_eq!(
+            ia2.event_identity(removed_window, -4, removed_id)?,
+            removed.identity()?
+        );
         removed.press()?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut logged_pending = false;
@@ -375,6 +413,10 @@ fn main() {
         assert!(
             matches!(removed.press(), Err(Error::ElementStale { .. })),
             "captured removed object is refused before native dispatch"
+        );
+        assert!(
+            ia2.event_identity(removed_window, -4, removed_id).is_err(),
+            "removed event identity must not resolve to a current object"
         );
         let moving = Element::new(
             one(provider.as_ref(), &doc, r#"button[name="Moving control"]"#)?,

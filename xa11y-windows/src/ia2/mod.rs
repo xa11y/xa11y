@@ -207,6 +207,44 @@ impl Owner {
         Ok(())
     }
 }
+fn event_identity_key(owner: &Owner, id: i32) -> xa11y_core::NodeIdentity {
+    xa11y_core::NodeIdentity::from_key(
+        "ia2",
+        format!("{}:{}", owner.pid, owner.generation),
+        format!("{}:{id}", owner.hwnd),
+    )
+}
+
+fn validate_event_arguments(hwnd: usize, object_id: i32, child_id: i32) -> Result<()> {
+    // OBJID_CLIENT (-4), with an IA2 unique child ID rather than a positive
+    // MSAA child number or CHILDID_SELF.
+    if hwnd == 0 || object_id != -4 || child_id >= 0 {
+        return Err(Error::Unsupported {
+            feature:
+                "IA2 event identity requires a window, OBJID_CLIENT and a negative unique child ID"
+                    .into(),
+        });
+    }
+    Ok(())
+}
+
+fn live_owner(hwnd: HWND) -> Result<Owner> {
+    let mut pid = 0;
+    if hwnd.0.is_null()
+        || unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0
+        || pid == 0
+    {
+        return Err(stale());
+    }
+    let owner = Owner {
+        hwnd: hwnd.0 as usize,
+        pid,
+        generation: generation(pid)?,
+    };
+    owner.validate()?;
+    Ok(owner)
+}
+
 #[derive(Clone)]
 struct Node {
     object: IAccessible,
@@ -1144,6 +1182,91 @@ impl Ia2Provider {
         *slot = WorkerInit::Ready(Arc::clone(&worker));
         Ok(Self { worker })
     }
+    /// Resolve the current IA2 identity named by a client-object WinEvent.
+    ///
+    /// Pass the event's exact window handle (as an integer), object ID
+    /// (`OBJID_CLIENT`), and negative IA2 unique child ID. No element content
+    /// is read. The returned key compares with [`Provider::identity`].
+    /// This is not an event subscription or proof that a delayed event still
+    /// belongs to the same process or object incarnation.
+    ///
+    /// A vanished window, mismatched identity or detached object is stale;
+    /// a non-IA2 event tuple is unsupported. The query runs on the same
+    /// deadline-bounded worker as other IA2 reads, with no UIA fallback.
+    pub fn event_identity(
+        &self,
+        hwnd: usize,
+        object_id: i32,
+        child_id: i32,
+    ) -> Result<xa11y_core::NodeIdentity> {
+        validate_event_arguments(hwnd, object_id, child_id)?;
+        self.call(move |state| {
+            state.check_deadline()?;
+            let event = live_owner(HWND(hwnd as _))?;
+            let root = live_owner(unsafe { GetAncestor(HWND(hwnd as _), GA_ROOT) })?;
+            let mut raw = std::ptr::null_mut();
+            unsafe {
+                AccessibleObjectFromWindow(
+                    HWND(hwnd as _),
+                    0xffff_fffc,
+                    &IAccessible::IID,
+                    &mut raw,
+                )
+            }
+            .map_err(native)?;
+            if raw.is_null() {
+                return Err(stale());
+            }
+            let client = unsafe { IAccessible::from_raw(raw) };
+            state.check_deadline()?;
+            let object = root_child(&client, child_id)?;
+            let mut node = Node::new(object, 0, root.clone(), 0)?;
+            if node.identity != Some((child_id, hwnd)) {
+                return Err(stale());
+            }
+            // Compare the native interface, not only its potentially reused ID.
+            let root_identity = query(&client)?
+                .map(|a| a.cast::<IUnknown>().map_err(native))
+                .transpose()?;
+            let node_identity = node
+                .ia2
+                .as_ref()
+                .ok_or_else(stale)?
+                .cast::<IUnknown>()
+                .map_err(native)?;
+            node.root_instance = root_identity.as_ref() == Some(&node_identity);
+            state.check_deadline()?;
+            node.validate()?;
+            node.ensure_attached()?;
+            event.validate()?;
+            root.validate()?;
+            if unsafe { GetAncestor(HWND(hwnd as _), GA_ROOT) }.0 as usize != root.hwnd {
+                return Err(stale());
+            }
+            let observed = node.event_owner.as_ref().ok_or_else(stale)?;
+            if observed.hwnd != event.hwnd
+                || observed.pid != event.pid
+                || observed.generation != event.generation
+            {
+                return Err(stale());
+            }
+            Ok(event_identity_key(&event, child_id))
+        })
+        .map_err(|error| {
+            // Enrich only the failure seen by the caller. Keep the worker's
+            // pending-call diagnosis and do not acquire a diagnostic tree.
+            let target = format!("IA2 event HWND={hwnd:#x}, object={object_id}, child={child_id}");
+            if let Error::ElementStale { reason, element } = error {
+                return Error::stale(reason, format!("{target}: {element}"));
+            }
+            let mut diagnosis = error.diagnosis().cloned().unwrap_or_default();
+            diagnosis.condition.get_or_insert(target);
+            // This operation never dispatches a mutation.
+            diagnosis.delivery = Some(xa11y_core::Delivery::NotDelivered);
+            error.diagnose(diagnosis)
+        })
+    }
+
     fn call_for<T: Send + 'static>(
         &self,
         operation: &'static str,
@@ -1453,7 +1576,10 @@ impl Provider for Ia2Provider {
                         .identity
                         .ok_or_else(|| unsupported(&e, "identity on a simple MSAA child"))?;
                     let owner = node.event_owner.clone().ok_or_else(stale)?;
-                    (owner, format!("{hwnd}:{id}"))
+                    if owner.hwnd != hwnd {
+                        return Err(stale());
+                    }
+                    return Ok(event_identity_key(&owner, id));
                 }
             };
             Ok(xa11y_core::NodeIdentity::from_key(
@@ -1807,6 +1933,48 @@ impl Provider for Ia2Provider {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn event_identity_rejects_non_ia2_tuples() {
+        assert!(validate_event_arguments(1, -4, -123).is_ok());
+        for (hwnd, object, child) in [(0, -4, -1), (1, 0, -1), (1, -4, 0), (1, -4, 1)] {
+            assert!(matches!(
+                validate_event_arguments(hwnd, object, child),
+                Err(Error::Unsupported { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn event_identity_key_includes_window_process_and_generation() {
+        let owner = Owner {
+            hwnd: 42,
+            pid: 17,
+            generation: 5,
+        };
+        let key = event_identity_key(&owner, -99);
+        assert_eq!(
+            key,
+            xa11y_core::NodeIdentity::from_key("ia2", "17:5", "42:-99")
+        );
+        assert_ne!(key, event_identity_key(&owner, -98));
+        for other in [
+            Owner {
+                hwnd: 43,
+                ..owner.clone()
+            },
+            Owner {
+                pid: 18,
+                ..owner.clone()
+            },
+            Owner {
+                generation: 6,
+                ..owner.clone()
+            },
+        ] {
+            assert_ne!(key, event_identity_key(&other, -99));
+        }
+    }
+
     #[test]
     fn msaa_role_strings_are_answers_not_errors() {
         assert_eq!(msaa_role(&VARIANT::from(0x2a)).unwrap(), MsaaRole::Id(0x2a));
