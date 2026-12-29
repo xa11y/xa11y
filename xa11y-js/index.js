@@ -429,6 +429,8 @@ Object.defineProperty(native.Locator.prototype, 'waitUntil', {
 
 // ── Subscription (EventEmitter wrapper) ────────────────────────────────────
 
+const sourceFailure = Symbol('sourceFailure');
+
 /**
  * EventEmitter-based subscription for accessibility events.
  *
@@ -454,12 +456,17 @@ class Subscription extends EventEmitter {
 
     // Register the wake-up callback. Each time Rust pushes events, it calls
     // this function on the JS main thread. We drain and emit.
-    this._native.start(() => {
+    this._native.start((error) => {
       if (this._closed) return;
       const events = this._native.drain();
       for (const ev of events) {
         this.emit(ev.type, ev);
         this.emit('event', ev);
+      }
+      if (error) {
+        this._failure = new PlatformError(error.message);
+        this.emit(sourceFailure, this._failure);
+        this.close();
       }
     });
   }
@@ -499,7 +506,7 @@ class Subscription extends EventEmitter {
     const { predicate, timeout = 5000, signal } = opts;
     return new Promise((resolve, reject) => {
       if (this._closed) {
-        reject(new PlatformError('Subscription is closed'));
+        reject(this._failure ?? new PlatformError('Subscription is closed'));
         return;
       }
 
@@ -509,7 +516,13 @@ class Subscription extends EventEmitter {
       const cleanup = () => {
         if (timer) clearTimeout(timer);
         this.off(type, onEvent);
+        this.off(sourceFailure, onFailure);
         if (signal) signal.removeEventListener('abort', onAbort);
+      };
+
+      const onFailure = (error) => {
+        cleanup();
+        reject(error);
       };
 
       const onEvent = (ev) => {
@@ -547,6 +560,7 @@ class Subscription extends EventEmitter {
         }, timeout);
       }
 
+      this.on(sourceFailure, onFailure);
       this.on(type, onEvent);
     });
   }

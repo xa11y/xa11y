@@ -834,7 +834,7 @@ class Event:
     @property
     def text_change(self) -> TextChange | None:
         """For ``text_changed`` events: what was inserted or deleted, when the
-        platform reports it (Linux only for now).
+        platform reports it (Linux and IA2).
 
         ``None`` for other event types, and for a ``text_changed`` with no
         delta. A ``text_selection_changed`` event carries no offsets: read

@@ -28,4 +28,19 @@ Second line</textarea></label>
 <button onclick="document.getElementById('new-parent').appendChild(document.getElementById('moving-control'))">Reparent control</button>
 <button onclick="let p=document.createElement('div');p.id='deep-root';document.body.appendChild(p);for(let i=0;i&lt;40;i++){const c=document.createElement('div');c.setAttribute('role','group');c.setAttribute('aria-label','Deep group '+i);p.appendChild(c);p=c;}const b=document.createElement('button');b.textContent='Deep target';p.appendChild(b);">Add deep tree</button>
 <button onclick="document.getElementById('deep-root')?.remove()">Remove deep tree</button>
+<button id="updates" onclick="
+  this.setAttribute('aria-label', 'Updated label');
+  document.querySelector('[role=status]').textContent = 'Updated status';
+  document.querySelector('[placeholder]').value = 'Updated value';
+  document.querySelector('#items').selectedIndex = 1;
+  document.querySelector('#dynamic').appendChild(document.createElement('button')).textContent = 'Added';
+">Update events</button>
+<button onclick="document.querySelector('[placeholder]').value = ''">Clear field</button>
+<select size="2" id="items" aria-label="Event list"><option selected>First</option><option>Second</option></select>
+<div role="group" id="dynamic" aria-label="Event children"><button>Original</button></div>
+<button onclick="document.querySelector('#choices').hidden = false">Open menu</button>
+<div role="menu" hidden id="choices" aria-label="Event menu"><button role="menuitem">Choice</button></div>
+<button onclick="document.querySelector('#choices').hidden = true">Close menu</button>
+<button onclick="window.fixturePopup = window.open('about:blank','fixture','popup,width=400,height=300')">Open popup</button>
+<button onclick="window.fixturePopup.close()">Close popup</button>
 </html>

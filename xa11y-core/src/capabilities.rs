@@ -591,7 +591,27 @@ const X11_SWAY_FLOATING: &str =
 
 fn ia2_entry(name: &str) -> Result<Entry> {
     Ok(match name {
-        name if name.starts_with("event:") => no("IA2 event subscriptions are not implemented"),
+        "event:focus_changed"
+        | "event:value_changed"
+        | "event:name_changed"
+        | "event:structure_changed"
+        | "event:selection_changed"
+        | "event:window_opened"
+        | "event:window_closed"
+        | "event:menu_opened"
+        | "event:menu_closed"
+        | "event:text_changed"
+        | "event:text_selection_changed"
+        | "event:announcement:live_region" => yes(),
+        "event:window_activated" | "event:window_deactivated" => {
+            yes_by("foreground window transitions")
+        }
+        "event:state_changed" => no("WinEvents do not identify the changed flag or its new value"),
+        "event:announcement" => yes_by("live regions and system alerts"),
+        "event:announcement:text" => no("WinEvents carry no announcement text"),
+        "event:text_change" => {
+            partial("IA2 insertion or deletion kind only, without offsets or text")
+        }
         name if name.starts_with("window:") => {
             no("IA2 is a document source; window-manager verbs are unavailable")
         }
@@ -1043,9 +1063,22 @@ mod tests {
     fn ia2_has_an_explicit_answer_for_every_row() {
         let caps = Capabilities::for_backend(Platform::Windows, Some("10.0.10000"), "ia2").unwrap();
         assert_eq!(caps.backend, "ia2");
+        for kind in EventKind::EVERY {
+            assert_eq!(
+                caps.support(&format!("event:{}", kind.to_snake_case()))
+                    .unwrap()
+                    == Support::Unsupported,
+                matches!(kind, EventKind::StateChanged { .. }),
+                "{kind:?}"
+            );
+        }
         assert_eq!(caps.entries().len(), ROWS.len());
         assert_eq!(
             caps.support("event:focus_changed").unwrap(),
+            Support::Supported
+        );
+        assert_eq!(
+            caps.support("event:announcement:text").unwrap(),
             Support::Unsupported
         );
         assert_eq!(

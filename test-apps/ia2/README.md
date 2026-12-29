@@ -80,5 +80,8 @@ returns at the five-second bound and refuses further requests, then detaches
 the debugger before closing its Job Object. COM queue and ownership tests
 remain hermetic and do not establish browser parity.
 
-IA2 events and native window operations are intentionally unsupported. The
+The fixture checks all 14 supported event kinds against native Chrome changes
+and verifies that IA2 rejects requests for `state_changed`.
+It compares focus targets with queried IA2 identities, observes edits and
+live updates, and opens a menu and a second window. The
 source-specific generated capability table documents every shared feature.

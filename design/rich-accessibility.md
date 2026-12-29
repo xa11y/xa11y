@@ -968,7 +968,31 @@ hypertext to live elements, with explicit unsupported paths in UIA, AX and
 AT-SPI. CLI/MCP return an object snapshot for this operation; MCP refs remain
 issued by tree/find/relations. The generated capability matrix includes IA2.
 
-Intentional omissions: IA2 event subscriptions and window-manager verbs,
+IA2 maps 14 shared event kinds through MSAA and IA2 WinEvents. The
+installing thread registers only the requested signals and removes its
+hooks on close. Only foreground transitions need a global hook, to see
+when the active window moves to another process. Only the selected
+process supplies targets. Visible top-level window snapshots supply
+the last known target on close.
+
+The callback queues up to 256 notifications and records overflow in the
+subscription sequence. Each subscription submits one snapshot at a time
+through the existing worker. Signed client IDs are validated against
+the process generation, HWND and canonical COM identity. The client
+root proves its own attachment. Other objects must still belong to their
+parent. A stale target leaves the event without a target. The MSAA
+state notification names the object but omits the changed flag and
+value. IA2 leaves `state_changed` unsupported because comparing snapshots
+cannot associate a transition with the notification that caused it.
+A failed source disconnects with a
+diagnostic.
+
+WinEvents carry the direction of a text edit. Reading oldText or newText
+after the callback could describe a later edit. Offsets and text therefore
+stay absent. Live regions and alerts name a target without supplying
+announcement text.
+
+Intentional omissions include window-manager verbs,
 Firefox/toolkit compatibility claims, and live Text2 evidence. Those paths
 are documented as unsupported or unverified. The real Chrome fixture covers
 two tabs, negative IDs, repeated identity, semantics/relations, embedded
