@@ -80,5 +80,5 @@ returns at the five-second bound and refuses further requests, then detaches
 the debugger before closing its Job Object. COM queue and ownership tests
 remain hermetic and do not establish browser parity.
 
-IA2 events and native window operations are intentionally unsupported. The
+The fixture checks native focus changes against queried IA2 identities. The
 source-specific generated capability table documents every shared feature.

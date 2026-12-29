@@ -119,6 +119,7 @@ struct Queue {
     /// False once the event source disconnected — no further event can
     /// arrive, so a caller can stop polling instead of burning calls.
     live: bool,
+    failure: Option<crate::Error>,
     /// Set by [`Entry::shut_down`] to end the drainer.
     stopping: bool,
 }
@@ -256,6 +257,7 @@ impl Registry {
                 delivered: 0,
                 next_sequence: 0,
                 live: true,
+                failure: None,
                 stopping: false,
             }),
             ready: Condvar::new(),
@@ -316,6 +318,11 @@ impl Registry {
             }
         }
 
+        if queue.events.is_empty() {
+            if let Some(error) = &queue.failure {
+                return Err(error.clone().into());
+            }
+        }
         let take = queue.events.len().min(max);
         let taken: Vec<Buffered> = queue.events.drain(..take).collect();
         let dropped = std::mem::take(&mut queue.dropped_since_poll);
@@ -486,12 +493,17 @@ fn spawn_drainer(
     std::thread::Builder::new()
         .name("xa11y-mcp-events".into())
         .spawn(move || {
+            let mut expected = 0;
             loop {
                 if shared.queue().stopping {
                     return;
                 }
                 match sub.recv_status(DRAIN_TICK) {
                     RecvStatus::Event(event) => {
+                        // The core ring numbers matching events from zero.
+                        // A gap before this event is loss upstream of our buffer.
+                        let lost = event.sequence.saturating_sub(expected);
+                        expected = event.sequence.saturating_add(1);
                         if let Some(kinds) = &kinds {
                             if !kinds.iter().any(|k| k == format_event_kind(&event.kind)) {
                                 continue;
@@ -499,6 +511,9 @@ fn spawn_drainer(
                         }
                         let at_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                         let mut queue = shared.queue();
+                        queue.dropped_total += lost;
+                        queue.dropped_since_poll += lost;
+                        queue.next_sequence += lost;
                         let sequence = queue.next_sequence;
                         queue.next_sequence += 1;
                         if queue.events.len() >= BUFFER_CAPACITY {
@@ -519,22 +534,12 @@ fn spawn_drainer(
                     }
                     RecvStatus::Timeout => continue,
                     RecvStatus::Disconnected => {
-                        // The platform dropped the subscription: its `Sender`
-                        // is gone. Say so rather than leaving the caller
-                        // polling an empty buffer forever (tenet 1).
-                        //
-                        // This is NOT an application-exited signal, and the
-                        // tool description no longer claims it is. Every
-                        // backend keeps its `Sender` in state owned by the
-                        // cancel handle — Windows in the `EventContext` behind
-                        // the UIA handlers, macOS in a `Box::into_raw`'d
-                        // `ObserverContext`, Linux in an `Arc<EventContext>`
-                        // held by its worker — so an application quitting
-                        // drops nothing and this arm is not reached. Making
-                        // `live` mean liveness needs a per-poll pid check,
-                        // which is a platform capability question, not a
-                        // rewording of this branch.
-                        shared.queue().live = false;
+                        // Drain buffered events before reporting a terminal failure.
+                        // A clean disconnect alone does not prove the app exited.
+                        let mut queue = shared.queue();
+                        queue.live = false;
+                        queue.failure = sub.source_error();
+                        drop(queue);
                         shared.ready.notify_all();
                         return;
                     }
@@ -998,6 +1003,26 @@ mod tests {
             start.elapsed() < DEADLINE,
             "a poll that times out must return at its timeout"
         );
+    }
+
+    #[test]
+    fn upstream_loss_and_failure_reach_the_poller() {
+        let (tx, rx) = xa11y_core::event_channel();
+        let sub = Subscription::new(rx, CancelHandle::noop());
+        let registry = Registry::new();
+        let started = registry.start("Test App", Some(4321), sub, None).unwrap();
+        let id = started["subscription_id"].as_str().unwrap();
+        tx.record_dropped(7);
+        tx.send(event(EventKind::FocusChanged)).unwrap();
+        tx.fail(crate::Error::platform(-1, "native hook failed"));
+        let poll = || registry.poll(id, 10, DEADLINE, &PointerCenter::Usable);
+        let result = poll().expect("deliver buffered focus first");
+        assert_eq!(result["dropped"], 7);
+        assert_eq!(result["dropped_total"], 7);
+        assert!(poll()
+            .unwrap_err()
+            .to_string()
+            .contains("native hook failed"));
     }
 
     #[test]

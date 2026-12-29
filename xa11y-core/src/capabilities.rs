@@ -591,7 +591,8 @@ const X11_SWAY_FLOATING: &str =
 
 fn ia2_entry(name: &str) -> Result<Entry> {
     Ok(match name {
-        name if name.starts_with("event:") => no("IA2 event subscriptions are not implemented"),
+        "event:focus_changed" => yes(),
+        name if name.starts_with("event:") => no("IA2 supports only focus changes"),
         name if name.starts_with("window:") => {
             no("IA2 is a document source; window-manager verbs are unavailable")
         }
@@ -1046,6 +1047,10 @@ mod tests {
         assert_eq!(caps.entries().len(), ROWS.len());
         assert_eq!(
             caps.support("event:focus_changed").unwrap(),
+            Support::Supported
+        );
+        assert_eq!(
+            caps.support("event:value_changed").unwrap(),
             Support::Unsupported
         );
         assert_eq!(

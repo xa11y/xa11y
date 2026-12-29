@@ -1850,6 +1850,9 @@ impl Subscription {
                     continue;
                 }
                 xa11y::RecvStatus::Disconnected => {
+                    if let Some(error) = self.with_sub(|sub| sub.source_error())? {
+                        return Err(to_py_err(error));
+                    }
                     // Event source is gone — no further events can match the
                     // predicate. Surface this as a platform error rather than
                     // hanging until the overall timeout elapses.
@@ -1928,6 +1931,9 @@ impl Subscription {
                     continue;
                 }
                 xa11y::RecvStatus::Disconnected => {
+                    if let Some(error) = self.with_sub(|sub| sub.source_error())? {
+                        return Err(to_py_err(error));
+                    }
                     return Err(PyStopIteration::new_err(()));
                 }
             }

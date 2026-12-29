@@ -120,7 +120,7 @@ def test_environment_source_is_described_without_misreporting_uia():
 def test_explicit_ia2_capabilities():
     caps = xa11y.capabilities("windows", backend="ia2")
     assert caps.backend == "ia2"
-    assert caps.support("event:focus_changed") == "unsupported"
+    assert caps.support("event:focus_changed") == "supported"
     assert caps.support("text:object_at") == "supported"
     assert caps.support("relation:controlled_by") == "supported"
     for platform in ("linux", "macos"):

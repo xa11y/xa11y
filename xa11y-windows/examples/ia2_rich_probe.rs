@@ -222,7 +222,28 @@ fn main() {
             "Hello",
             "native Word at whitespace"
         );
+        assert!(matches!(
+            xa11y_core::event_provider::subscribe_with(
+                provider.as_ref(),
+                &app,
+                &xa11y_core::SubscribeOptions::new().kinds(["focus_changed", "value_changed"])
+            ),
+            Err(Error::Unsupported { .. })
+        ));
+        let focus = provider.subscribe(&app)?;
         edit.focus()?;
+        let event = focus.wait_for(
+            |event| {
+                matches!(event.kind, xa11y_core::EventKind::FocusChanged)
+                    && event.target.as_ref().is_some_and(|t| t.name == edit.name)
+            },
+            std::time::Duration::from_secs(5),
+        )?;
+        assert_eq!(
+            provider.identity(&event.target.expect("editor focus target"))?,
+            edit.identity()?
+        );
+        drop(focus);
         edit.select_text(6, 8)?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while text.selections()? != vec![TextRange { start: 6, end: 8 }] {

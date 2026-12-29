@@ -363,11 +363,15 @@ impl NativeSubscription {
                         wakeup.call(Ok(()), ThreadsafeFunctionCallMode::NonBlocking);
                     }
                     xa11y::RecvStatus::Timeout => continue,
-                    // All senders dropped — the native event source has shut
-                    // down, so the stream is legitimately finished. Exit the
-                    // worker; JS sees no further events but no error either
-                    // (mirrors how Subscription::iter terminates on disconnect).
-                    xa11y::RecvStatus::Disconnected => break,
+                    xa11y::RecvStatus::Disconnected => {
+                        if let Some(error) = sub.source_error() {
+                            wakeup.call(
+                                Err(napi::Error::from_reason(error.to_string())),
+                                ThreadsafeFunctionCallMode::NonBlocking,
+                            );
+                        }
+                        break;
+                    }
                 }
             }
             // `sub` drops here, releasing the platform subscription.

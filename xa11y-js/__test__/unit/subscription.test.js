@@ -11,6 +11,20 @@ const {
   TimeoutError,
 } = require('../../index.js');
 
+test('a failed source rejects pending and subsequent waits', async () => {
+  let wake;
+  const sub = new _Subscription({
+    start(callback) { wake = callback; },
+    drain() { return []; },
+    close() {},
+  });
+  const waiting = sub.waitForEvent('focusChanged');
+  wake(new Error('native hook failed'));
+  await assert.rejects(waiting, /native hook failed/);
+  assert.equal(sub.closed, true);
+  await assert.rejects(sub.waitForEvent('focusChanged'), /native hook failed/);
+});
+
 test('disconnected subscription stops the worker loop without hanging', async () => {
   // Create a _NativeSubscription whose backing mpsc sender has already been
   // dropped — the Rust worker should detect Disconnected and exit cleanly

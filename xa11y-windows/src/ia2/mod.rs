@@ -1,5 +1,6 @@
 //! Explicit MSAA/IA2 source. UIA is never consulted by this provider.
 pub(super) mod abi;
+mod events;
 mod rich;
 mod semantics;
 use abi::*;
@@ -1745,7 +1746,7 @@ impl Provider for Ia2Provider {
         self.call_for("selected_items", e.clone(), move |s| s.selected(&e))
     }
     fn subscribe(&self, e: &ElementData) -> Result<Subscription> {
-        Err(unsupported(e, "IA2 events"))
+        events::subscribe(self, e)
     }
     fn blur(&self, e: &ElementData) -> Result<()> {
         Err(unsupported(e, "blur"))

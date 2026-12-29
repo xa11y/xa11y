@@ -4076,6 +4076,9 @@ fn cmd_events(args: &[String]) -> CliResult<()> {
         let detail = format_event_detail(&event);
         println!("[{}] {target_str}{detail}", format_event_kind(&event.kind));
     }
+    if let Some(error) = sub.source_error() {
+        return Err(error.into());
+    }
     Ok(())
 }
 

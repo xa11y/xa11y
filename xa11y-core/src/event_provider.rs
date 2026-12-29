@@ -71,6 +71,15 @@ impl Subscription {
         }
     }
 
+    /// Backend diagnostic for adapters after RecvStatus::Disconnected.
+    #[doc(hidden)]
+    pub fn source_error(&self) -> Option<Error> {
+        match &self.rx.source {
+            Source::Ring(ring) => ring.lock().failure.clone(),
+            Source::Channel(_) => None,
+        }
+    }
+
     /// Try to receive without blocking (returns `None` if no event ready).
     pub fn try_recv(&self) -> Option<Event> {
         self.rx.try_recv()
@@ -78,13 +87,20 @@ impl Subscription {
 
     /// Block until an event arrives or the timeout expires.
     pub fn recv(&self, timeout: Duration) -> Result<Event> {
-        self.rx.recv_timeout(timeout).ok_or_else(|| {
-            Error::timeout(timeout).diagnose(Diagnosis {
-                condition: Some("any accessibility event".to_string()),
-                delivery: Some(crate::error::Delivery::NotDelivered),
-                ..Diagnosis::default()
-            })
-        })
+        match self.recv_status(timeout) {
+            RecvStatus::Event(event) => return Ok(*event),
+            RecvStatus::Disconnected => {
+                if let Some(error) = self.source_error() {
+                    return Err(error);
+                }
+            }
+            RecvStatus::Timeout => {}
+        }
+        Err(Error::timeout(timeout).diagnose(Diagnosis {
+            condition: Some("any accessibility event".to_string()),
+            delivery: Some(crate::error::Delivery::NotDelivered),
+            ..Diagnosis::default()
+        }))
     }
 
     /// Block until an event arrives, the timeout expires, or the event source
@@ -125,6 +141,9 @@ impl Subscription {
                 }
                 RecvStatus::Timeout => continue,
                 RecvStatus::Disconnected => {
+                    if let Some(error) = self.source_error() {
+                        return Err(error);
+                    }
                     return Err(Error::timeout(start.elapsed()).diagnose(Diagnosis {
                         condition: Some("event matching predicate".to_string()),
                         last_observed: Some(format!(
@@ -289,6 +308,7 @@ pub fn event_channel() -> (EventSender, EventReceiver) {
             next_sequence: 0,
             senders: 1,
             receiver_alive: true,
+            failure: None,
             kinds: None,
         }),
         ready: Condvar::new(),
@@ -324,6 +344,21 @@ impl std::fmt::Display for EventSendError {
 impl std::error::Error for EventSendError {}
 
 impl EventSender {
+    /// Record a terminal source failure before dropping the final sender.
+    #[doc(hidden)]
+    pub fn fail(self, error: Error) {
+        self.ring.lock().failure = Some(error);
+    }
+
+    /// Account for matching events discarded before the backend could build
+    /// snapshots. Call in delivery order, before sending the next survivor.
+    #[doc(hidden)]
+    pub fn record_dropped(&self, count: u64) {
+        let mut state = self.ring.lock();
+        state.dropped += count;
+        state.next_sequence += count;
+    }
+
     /// Queue `event`, dropping the oldest when the buffer is full. An event
     /// of a kind the subscription did not ask for is discarded and not
     /// counted. Fails only once the subscription is gone, so a backend can
@@ -385,6 +420,7 @@ struct RingState {
     next_sequence: u64,
     senders: usize,
     receiver_alive: bool,
+    failure: Option<Error>,
     kinds: Option<Vec<&'static str>>,
 }
 
@@ -608,6 +644,25 @@ mod tests {
         assert!(matches!(
             rx.recv_timeout_status(Duration::MAX),
             RecvStatus::Disconnected
+        ));
+    }
+
+    #[test]
+    fn native_overflow_and_failure_follow_the_last_buffered_event() {
+        let (tx, rx) = event_channel();
+        let sub = Subscription::new(rx, CancelHandle::noop());
+        tx.record_dropped(3);
+        tx.send(make_event()).unwrap();
+        tx.fail(Error::platform(-1, "hook failed"));
+        assert_eq!(sub.recv(Duration::ZERO).unwrap().sequence, 3);
+        assert_eq!(sub.dropped(), 3);
+        assert!(matches!(
+            sub.recv(Duration::ZERO),
+            Err(Error::Platform { .. })
+        ));
+        assert!(matches!(
+            sub.wait_for(|_| true, Duration::from_secs(1)),
+            Err(Error::Platform { .. })
         ));
     }
 

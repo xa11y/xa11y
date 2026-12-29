@@ -580,7 +580,7 @@ fn tool_definition(name: &str) -> Value {
         }
         "capabilities" => {
             let mut props = Map::new();
-            props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Accessibility source to describe. Default: the server environment's source for the running platform, and native for another `platform`. IA2 has its own table, including unsupported events."}));
+            props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Accessibility source to describe. Default: the server environment's source for the running platform, and native for another `platform`. IA2 supports only focus_changed events."}));
             props.insert(
                 "platform".into(),
                 json!({
@@ -1518,7 +1518,7 @@ fn tool_definition(name: &str) -> Value {
 /// a schema advertises but a handler refuses is worse than one that is absent.
 fn events_start_properties() -> Map<String, Value> {
     let mut props = Map::new();
-    props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Explicit accessibility source; IA2 event subscriptions are unsupported."}));
+    props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Explicit accessibility source; IA2 supports only focus_changed events."}));
     props.insert(
         "app".into(),
         json!({
