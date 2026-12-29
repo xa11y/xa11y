@@ -32,9 +32,51 @@ import { Tabs, TabItem } from "@astrojs/starlight/components";
     npm install @crowecawcaw/xa11y
     ```
 
-    Requires Node.js 18+. Pre-built native binaries are published for Linux (x86_64, aarch64), macOS (x86_64, aarch64), and Windows (x86_64, aarch64).
+    Requires Node.js 18+. npm installs a prebuilt native package for the host platform. If you distribute an app, see [Package a Node or Electron app](#package-a-node-or-electron-app).
   </TabItem>
 </Tabs>
+
+## Package a Node or Electron app
+
+Keep `@crowecawcaw/xa11y` and its matching optional dependency in the staged
+app. Select the column for the architecture of the app's Node or Electron
+process, including when you build on a different machine.
+
+| Target OS | x64 package | arm64 package |
+| --- | --- | --- |
+| Linux (`glibc`) | `@crowecawcaw/xa11y-linux-x64-gnu` | `@crowecawcaw/xa11y-linux-arm64-gnu` |
+| macOS | `@crowecawcaw/xa11y-darwin-x64` | `@crowecawcaw/xa11y-darwin-arm64` |
+| Windows | `@crowecawcaw/xa11y-win32-x64-msvc` | `@crowecawcaw/xa11y-win32-arm64-msvc` |
+
+Use the full package name in staging and pruning rules. Preserve the version
+listed in the wrapper's published `optionalDependencies`. If you bundle
+JavaScript, keep the wrapper and native package external and copy both into
+the app's runtime dependencies. Preserve the native package's `package.json`
+and the `.node` file it names. With Electron ASAR, configure the packager to
+unpack the binary so Electron can load it.
+
+After pruning and packaging, copy the final artifact outside the development
+tree. On the target platform, run this from the staged app directory with the
+Node runtime for that target. For an Electron archive, run the same `require` call
+in the packaged app's main process.
+
+```sh
+node -e "require('@crowecawcaw/xa11y')"
+```
+
+A successful load exits silently in Node. If loading fails, check
+`process.platform` and `process.arch` in that runtime and look up the
+package above. From the wrapper's directory, resolve its native package by
+name, for example on Windows x64:
+
+```sh
+node -p "require.resolve('@crowecawcaw/xa11y-win32-x64-msvc')"
+```
+
+If resolution fails, inspect the staged dependencies for the missing package
+or its `.node` entry point. Restore both through the packaging rules and
+repeat the load check. If resolution succeeds but loading fails, check the
+binary's architecture and the system libraries it needs on the target.
 
 ## Install the CLI
 

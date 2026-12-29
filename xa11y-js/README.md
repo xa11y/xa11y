@@ -41,7 +41,12 @@ npm install @crowecawcaw/xa11y
 ```
 
 Requires Node.js 18 or newer. Pre-built native binaries are published for
-Linux (x64/arm64), macOS (x64/arm64), and Windows (x64/arm64).
+Linux with glibc (x64/arm64), macOS (x64/arm64), and Windows (x64/arm64).
+
+When packaging an Electron app or staging dependencies yourself, keep the
+wrapper and the target's optional native package, including its `.node` file.
+The [install guide](https://xa11y.dev/guides/install/#package-a-node-or-electron-app)
+lists the six package names and shows how to test the final artifact.
 
 > **macOS:** Grant your terminal (or the process running Node) two permissions
 > in **System Settings → Privacy & Security**: **Accessibility** *and* **Screen
