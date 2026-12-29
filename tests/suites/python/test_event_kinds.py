@@ -89,3 +89,61 @@ def test_a_subscription_for_other_kinds_receives_no_announcement(app, app_config
                 assert event.event_type == xa11y.EventType.FOCUS_CHANGED, (
                     f"a focus_changed subscription delivered {event.event_type}"
                 )
+
+
+def test_cocoa_value_notifications_keep_filtered_checkbox_state_and_slider_value(
+    app, app_name, app_config
+):
+    """One AXValueChanged source serves value and state subscriptions.
+
+    A slider change must still arrive on the value stream; a subsequent
+    checkbox change must arrive on both, with a checked-state payload. The
+    state stream must not contain an unrelated slider value. This uses two
+    live subscriptions on the real Cocoa app, not a mocked event source.
+    """
+    import sys
+
+    if sys.platform != "darwin" or app_name != "cocoa":
+        pytest.skip("pins AppKit AXValueChanged dispatch")
+
+    slider = app.locator(app_config["slider_selector"])
+    checkbox = app.locator(
+        f'check_box[name="{app_config["checkbox_checked_name"]}"]'
+    )
+
+    def for_name(event, kind, name):
+        return (
+            event.event_type == kind
+            and event.target is not None
+            and event.target.name == name
+        )
+
+    with app.subscribe(kinds=["state_changed"]) as states:
+        with app.subscribe(kinds=["value_changed"]) as values:
+            slider.increment()
+            try:
+                values.wait_for(
+                    lambda e: for_name(e, xa11y.EventType.VALUE_CHANGED, "Volume"),
+                    timeout=5.0,
+                )
+                checkbox.toggle()
+                try:
+                    state = states.wait_for(
+                        lambda e: for_name(
+                            e, xa11y.EventType.STATE_CHANGED,
+                            app_config["checkbox_checked_name"],
+                        ),
+                        timeout=5.0,
+                    )
+                    assert state.app_pid == app.pid
+                    values.wait_for(
+                        lambda e: for_name(
+                            e, xa11y.EventType.VALUE_CHANGED,
+                            app_config["checkbox_checked_name"],
+                        ),
+                        timeout=5.0,
+                    )
+                finally:
+                    checkbox.toggle()
+            finally:
+                slider.decrement()

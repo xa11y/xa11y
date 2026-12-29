@@ -1,5 +1,6 @@
 //! macOS AXUIElement-based accessibility provider.
 
+use crate::event_plan::{Notification, NotificationPlan};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -7622,11 +7623,19 @@ impl Provider for MacOSProvider {
     }
 
     fn subscribe(&self, element: &ElementData) -> Result<Subscription> {
+        self.subscribe_kinds(element, None)
+    }
+
+    fn subscribe_kinds(
+        &self,
+        element: &ElementData,
+        kinds: Option<&[&str]>,
+    ) -> Result<Subscription> {
         let pid = element
             .pid
             .ok_or(Error::platform(-1, "Element has no PID for subscribe"))?;
         let app_name = element.name.clone().unwrap_or_default();
-        self.subscribe_impl(pid as i32, app_name)
+        self.subscribe_impl(pid as i32, app_name, NotificationPlan::for_kinds(kinds))
     }
 }
 
@@ -7636,6 +7645,7 @@ struct ObserverContext {
     sender: xa11y_core::EventSender,
     app_name: String,
     app_pid: u32,
+    plan: NotificationPlan,
     /// Set by the subscription's close. A callback that sees it returns
     /// without reading anything, so a close waits for at most the one
     /// callback already running.
@@ -7769,13 +7779,21 @@ fn handle_ax_notification(
         return;
     };
 
-    // Read the raw role string once — used for both kind dispatch and target building.
-    // AXUIElementRef is only valid during this callback; snapshot all attributes now.
-    let raw_role = if !element.is_null() {
+    let Some(native) = Notification::from_name(&notif_str) else {
+        return;
+    };
+
+    // Only value changes and destruction need a role before dispatch. The
+    // full target read below still supplies the ordinary snapshot.
+    let raw_role = if native.needs_role() && !element.is_null() {
         ax_string(element, "AXRole").unwrap_or_default()
     } else {
         String::new()
     };
+
+    if !ctx.plan.needs_snapshot(native, &raw_role) {
+        return;
+    }
 
     // Build the target element snapshot using the full batch attribute reader
     // so tests can assert on name, value, states, numeric_value, etc. An
@@ -7803,10 +7821,10 @@ fn handle_ax_notification(
 
     // Determine which event kind(s) to emit. Some notifications produce more
     // than one event (e.g. AXValueChanged on a checkbox also emits StateChanged).
-    let kinds: Vec<EventKind> = match notif_str.as_str() {
-        "AXFocusedUIElementChanged" => vec![EventKind::FocusChanged],
+    let kinds: Vec<EventKind> = match native {
+        Notification::Focus => vec![EventKind::FocusChanged],
 
-        "AXValueChanged" => {
+        Notification::Value => {
             // Checkbox and radio toggles fire AXValueChanged — also emit
             // StateChanged { Checked } so consumers can filter on state.
             let mut ks = vec![EventKind::ValueChanged];
@@ -7855,9 +7873,9 @@ fn handle_ax_notification(
             ks
         }
 
-        "AXTitleChanged" => vec![EventKind::NameChanged],
+        Notification::Title => vec![EventKind::NameChanged],
 
-        "AXElementBusyChanged" => {
+        Notification::Busy => {
             let busy = ax_bool(element, "AXElementBusy").unwrap_or(false);
             vec![EventKind::StateChanged {
                 flag: StateFlag::Busy,
@@ -7865,9 +7883,9 @@ fn handle_ax_notification(
             }]
         }
 
-        "AXWindowCreated" => vec![EventKind::WindowOpened],
+        Notification::WindowCreated => vec![EventKind::WindowOpened],
 
-        "AXUIElementDestroyed" => {
+        Notification::Destroyed => {
             // Determine whether the destroyed element was a window.
             if matches!(role_str, "AXWindow") {
                 vec![EventKind::WindowClosed]
@@ -7876,7 +7894,7 @@ fn handle_ax_notification(
             }
         }
 
-        "AXFocusedWindowChanged" => vec![EventKind::WindowActivated],
+        Notification::FocusedWindow => vec![EventKind::WindowActivated],
 
         // Minimize/restore are a window *state* change, not an activation
         // change: a background window can be miniaturized and deminiaturized
@@ -7885,33 +7903,36 @@ fn handle_ax_notification(
         // transitions that never happened. AXFocusedWindowChanged above is
         // the only real activation signal. StateChanged{Minimized} is still
         // what makes the public StateFlag::Minimized observable on macOS.
-        "AXWindowMiniaturized" => vec![EventKind::StateChanged {
+        Notification::Miniaturized => vec![EventKind::StateChanged {
             flag: StateFlag::Minimized,
             value: true,
         }],
-        "AXWindowDeminiaturized" => vec![EventKind::StateChanged {
+        Notification::Deminiaturized => vec![EventKind::StateChanged {
             flag: StateFlag::Minimized,
             value: false,
         }],
 
         // The caret moved or the text selection changed: its own kind, as on
         // Linux and Windows, not the container-selection one below.
-        "AXSelectedTextChanged" => vec![EventKind::TextSelectionChanged],
+        Notification::SelectedText => vec![EventKind::TextSelectionChanged],
 
-        "AXSelectedRowsChanged" | "AXSelectedCellsChanged" | "AXSelectedChildrenChanged" => {
+        Notification::SelectedRows
+        | Notification::SelectedCells
+        | Notification::SelectedChildren => {
             vec![EventKind::SelectionChanged]
         }
 
-        "AXMenuOpened" => vec![EventKind::MenuOpened],
-        "AXMenuClosed" => vec![EventKind::MenuClosed],
+        Notification::MenuOpened => vec![EventKind::MenuOpened],
+        Notification::MenuClosed => vec![EventKind::MenuClosed],
 
-        "AXAnnouncementRequested" | "AXLiveRegionChanged" => vec![EventKind::Announcement],
-
-        _ => return,
+        Notification::Announcement | Notification::LiveRegion => vec![EventKind::Announcement],
     };
 
     let announcement = ax_announcement(notif_str.as_str(), info, target.as_ref());
     for kind in kinds {
+        if !ctx.plan.wants(kind.to_snake_case()) {
+            continue;
+        }
         let event: Event = EventParts {
             announcement: (kind == EventKind::Announcement)
                 .then(|| announcement.clone())
@@ -8004,13 +8025,20 @@ fn stop_run_loop_thread(
 }
 
 impl MacOSProvider {
-    fn subscribe_impl(&self, pid: i32, app_name: String) -> Result<Subscription> {
+    fn subscribe_impl(
+        &self,
+        pid: i32,
+        app_name: String,
+        plan: NotificationPlan,
+    ) -> Result<Subscription> {
         let (tx, rx) = xa11y_core::event_channel();
+        let notifications = plan.notifications();
 
         let ctx = Box::new(ObserverContext {
             sender: tx,
             app_name,
             app_pid: pid as u32,
+            plan,
             closing: std::sync::atomic::AtomicBool::new(false),
         });
         let ctx_ptr = Box::into_raw(ctx) as *mut c_void;
@@ -8041,27 +8069,7 @@ impl MacOSProvider {
             );
         }
 
-        let notifications = [
-            "AXFocusedUIElementChanged",
-            "AXValueChanged",
-            "AXTitleChanged",
-            "AXElementBusyChanged",
-            "AXWindowCreated",
-            "AXUIElementDestroyed",
-            "AXFocusedWindowChanged",
-            "AXWindowMiniaturized",
-            "AXWindowDeminiaturized",
-            "AXSelectedTextChanged",
-            "AXSelectedRowsChanged",
-            "AXSelectedCellsChanged",
-            "AXSelectedChildrenChanged",
-            "AXMenuOpened",
-            "AXMenuClosed",
-            "AXAnnouncementRequested",
-            "AXLiveRegionChanged",
-        ];
-
-        // Register every notification, failing the whole subscribe on the
+        // Register every required notification, failing the whole subscribe on the
         // first persistent error (tenet 1): a partially-registered observer
         // would silently never deliver the missing event kinds. Mirrors the
         // Windows backend's AddAutomationEventHandler rollback.
@@ -9763,6 +9771,61 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn ax_event_filter_avoids_unrequested_slider_snapshot() {
+        let _lock = ax_counters::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let provider = MacOSProvider::new().unwrap();
+        let app = find_test_app(&provider);
+        let selector = "slider[name=\"Volume\"]";
+        wait_for_match(&provider, &app, selector, Some(1));
+        let slider = provider
+            .find_elements(&app, &Selector::parse(selector).unwrap(), Some(1), None)
+            .unwrap()
+            .pop()
+            .expect("test app must expose its volume slider");
+        let element = provider.get_cached(slider.handle).unwrap();
+        assert_eq!(
+            ax_string(element.as_ptr(), "AXRole").as_deref(),
+            Some("AXSlider")
+        );
+        let notification_name = CFString::new("AXValueChanged");
+        let notification = notification_name.as_concrete_TypeRef() as CFTypeRef;
+        let run = |kinds: Option<&[&str]>| {
+            let (sender, receiver) = xa11y_core::event_channel();
+            let ctx = ObserverContext {
+                sender,
+                app_name: app.name.clone().unwrap_or_default(),
+                app_pid: app.pid.expect("test app PID"),
+                plan: NotificationPlan::for_kinds(kinds),
+                closing: std::sync::atomic::AtomicBool::new(false),
+            };
+            ax_counters::reset_all();
+            // Exercise the production callback with the real native slider
+            // element, without timing a notification from another thread.
+            xa11y_core::Deadline::after(OBSERVER_CALLBACK_BUDGET).scope(|| {
+                handle_ax_notification(&ctx, element.as_ptr(), notification, std::ptr::null())
+            });
+            (
+                receiver.try_recv(),
+                ax_counters::total(),
+                ax_counters::COPY_SNAPSHOT_ATTRS.load(Ordering::SeqCst),
+            )
+        };
+        let (event, all_calls, all_snapshots) = run(None);
+        let event = event.expect("all-kinds callback delivers the slider");
+        assert_eq!(event.kind, EventKind::ValueChanged);
+        assert!(event.target.is_some());
+        assert!(all_snapshots > 0);
+        // AXValueChanged is still registered for state_changed, because a
+        // checkbox can use it. A slider cannot emit that kind.
+        let (event, filtered_calls, filtered_snapshots) = run(Some(&["state_changed"]));
+        assert!(event.is_none());
+        assert_eq!(filtered_snapshots, 0);
+        assert!(filtered_calls < all_calls);
+        eprintln!("slider callback: {all_calls}→{filtered_calls} AX calls, {all_snapshots}→{filtered_snapshots} snapshot batches");
     }
 
     #[test]
