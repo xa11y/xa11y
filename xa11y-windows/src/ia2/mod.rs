@@ -219,6 +219,7 @@ struct Node {
     event_owner: Option<Owner>,
     native_parent: Option<IAccessible>,
     root_instance: bool,
+    observed: Option<xa11y_core::StateSet>,
 }
 impl Node {
     fn new(object: IAccessible, child: i32, owner: Owner, parent: u64) -> Result<Self> {
@@ -275,6 +276,7 @@ impl Node {
             event_owner,
             native_parent,
             root_instance: false,
+            observed: None,
         })
     }
     fn validate_lookup(&self) -> Result<()> {
@@ -755,6 +757,11 @@ impl State {
         // The shared flag promises writes, so preserve MSAA's READONLY bit.
         result.states.editable |= ia2_states & 0x8 != 0 && states & 0x40 == 0;
         result.raw.insert("ia2_states".into(), ia2_states.into());
+        // WinEvents identify a state change without naming the changed bit.
+        // Keep the baseline on the retained instance, subject to normal eviction.
+        if let Some(Entry::Node(node)) = self.entries.get_mut(&handle) {
+            node.observed = Some(result.states.clone());
+        }
         Ok(result)
     }
 
@@ -1746,7 +1753,10 @@ impl Provider for Ia2Provider {
         self.call_for("selected_items", e.clone(), move |s| s.selected(&e))
     }
     fn subscribe(&self, e: &ElementData) -> Result<Subscription> {
-        events::subscribe(self, e)
+        self.subscribe_kinds(e, None)
+    }
+    fn subscribe_kinds(&self, e: &ElementData, kinds: Option<&[&str]>) -> Result<Subscription> {
+        events::subscribe(self, e, kinds)
     }
     fn blur(&self, e: &ElementData) -> Result<()> {
         Err(unsupported(e, "blur"))

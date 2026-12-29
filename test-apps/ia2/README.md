@@ -80,5 +80,7 @@ returns at the five-second bound and refuses further requests, then detaches
 the debugger before closing its Job Object. COM queue and ownership tests
 remain hermetic and do not establish browser parity.
 
-The fixture checks native focus changes against queried IA2 identities. The
+The fixture checks all shared event kinds against native Chrome changes.
+It compares focus targets with queried IA2 identities, observes edits and
+live updates, and opens a menu and a second window. The
 source-specific generated capability table documents every shared feature.

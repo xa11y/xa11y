@@ -22,8 +22,12 @@ def check_event_commands(cli, pid, edit, related, handshake):
             ready = listener.stderr.readline()
             assert "Listening for events" in ready, ready
             edit.focus()
-            line = listener.stdout.readline()
-            assert "[focus_changed]" in line and edit.name in line, line
+            # An editor can report a caret move before it gains focus.
+            for line in listener.stdout:
+                if "[focus_changed]" in line and edit.name in line:
+                    break
+            else:
+                raise AssertionError("CLI stream ended without editor focus")
         finally:
             timer.cancel()
             listener.terminate()

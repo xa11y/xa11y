@@ -36,7 +36,8 @@ pub enum EventKind {
     /// `flag` and `value` are always populated — this variant is only emitted
     /// when both are known. Coverage varies by platform:
     /// - Linux: all state bits via Object:StateChanged.
-    /// - Windows: IsEnabled, ToggleState, ExpandCollapseState via
+    /// - Windows IA2: flags with an observed before and after value on the same object.
+    /// - Windows UIA: IsEnabled, ToggleState, ExpandCollapseState via
     ///   PropertyChanged events. Per-item selection is NOT among them; it
     ///   arrives as `SelectionChanged` from
     ///   UIA_SelectionItem_ElementSelectedEventId instead.
@@ -72,7 +73,8 @@ pub enum EventKind {
     ///
     /// - macOS: AXFocusedWindowChanged.
     /// - Linux: Window:Activate.
-    /// - Windows: NOT emitted. UIA has no first-class event, and inferring
+    /// - Windows IA2: foreground window transitions.
+    /// - Windows UIA: NOT emitted. UIA has no first-class event, and inferring
     ///   it from focus changes was tried and removed as lossy (it misses
     ///   alt-tab and tool windows, and fires spuriously on in-app focus
     ///   moves). See `design/events.md`.
@@ -81,7 +83,8 @@ pub enum EventKind {
     /// A window lost active status.
     /// Target: the window element.
     ///
-    /// - Windows: NOT emitted, for the same reason as `WindowActivated`.
+    /// - Windows IA2: the previous foreground window.
+    /// - Windows UIA: NOT emitted, for the same reason as `WindowActivated`.
     WindowDeactivated,
 
     /// The selection changed in a list, table, or other container.
@@ -92,7 +95,7 @@ pub enum EventKind {
     /// Target: the menu element.
     ///
     /// - macOS: AXMenuOpened.
-    /// - Windows: UIA_MenuOpenedEventId.
+    /// - Windows: UIA_MenuOpenedEventId or MSAA menu and popup start.
     /// - Linux: not reliably emitted; this event will not fire on Linux.
     MenuOpened,
 
@@ -109,7 +112,8 @@ pub enum EventKind {
     /// - Linux: `Object:TextChanged:insert` / `:delete` carry a
     ///   [`TextChange`]. The `TextChanged` raised alongside `ValueChanged` on
     ///   a text role carries none.
-    /// - macOS, Windows: never set yet.
+    /// - Windows IA2: insertion or deletion kind, without range or text.
+    /// - macOS and UIA: no delta.
     TextChanged,
 
     /// The caret moved, or the text selection inside a text element changed.
@@ -127,7 +131,8 @@ pub enum EventKind {
     /// *items* in a list, table or other container.
     ///
     /// - Linux: `Object:TextCaretMoved` and `Object:TextSelectionChanged`.
-    /// - macOS, Windows: not emitted yet.
+    /// - macOS: AXSelectedTextChanged.
+    /// - Windows: UIA TextSelectionChanged or IA2 caret and text selection events.
     TextSelectionChanged,
 
     /// Something asked to be announced: an explicit request with text, a
@@ -144,7 +149,7 @@ pub enum EventKind {
     ///   signal, so an `aria-live` update arrives as an announcement only
     ///   when the toolkit sends one itself.
     /// - Windows: UIA `Notification` (a request), `LiveRegionChanged` and
-    ///   `SystemAlert`.
+    ///   `SystemAlert`. IA2 reports live regions and system alerts.
     Announcement,
 }
 
@@ -359,7 +364,7 @@ reader_writer_pair! {
         pub timestamp: std::time::Instant,
         /// For [`EventKind::TextChanged`]: what was inserted or deleted, when
         /// the platform reports it. `None` for every other kind, and for a
-        /// `TextChanged` whose platform supplies no delta (macOS, Windows,
+        /// `TextChanged` whose platform supplies no delta (macOS, UIA,
         /// and the `TextChanged` Linux derives from a value change).
         pub text_change: Option<TextChange>,
         /// For [`EventKind::Announcement`]: its origin and, where sent, its

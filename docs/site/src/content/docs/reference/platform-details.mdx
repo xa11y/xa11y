@@ -39,23 +39,23 @@ See [Explicit IA2 source on Windows](#explicit-ia2-source-on-windows).
 | --- | --- | --- | --- | --- | --- |
 | `text:object_at` | The embedded control or link at a UTF-16 text offset. | Unsupported (AT-SPI embedded-object mapping is not implemented) | Unsupported (AX embedded-object mapping is not implemented) | Unsupported (UIA embedded-object mapping is not implemented; use the explicit IA2 backend) | Supported (IAccessibleHypertext::hyperlinkIndex and hyperlink) |
 | `event:focus_changed` | Keyboard focus moved to another element. | Supported | Supported | Supported | Supported |
-| `event:value_changed` | An element's value changed. | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:name_changed` | An element's name changed. | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:state_changed` | A state flag changed (checked, expanded, enabled, ...). | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:structure_changed` | Children were added to or removed from an element. | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:window_opened` | A window opened. | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:window_closed` | A window closed. | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:window_activated` | A window became the active window. | Supported (`Window:Activate` and `Window:Restore`) | Supported (AXFocusedWindowChanged) | Unsupported (no UIA handler is registered for window activation) | Unsupported (IA2 supports only focus changes) |
-| `event:window_deactivated` | A window stopped being the active window. | Supported (`Window:Deactivate` and `Window:Minimize`) | Unsupported (AX reports the newly focused window, not the one that lost focus) | Unsupported (no UIA handler is registered for window activation) | Unsupported (IA2 supports only focus changes) |
-| `event:selection_changed` | The selected items of a list, table or other container changed. | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:menu_opened` | A menu opened. | Unsupported (the AT-SPI backend maps no menu event) | Supported (AXMenuOpened) | Supported (UIA MenuOpened) | Unsupported (IA2 supports only focus changes) |
-| `event:menu_closed` | A menu closed. | Unsupported (the AT-SPI backend maps no menu event) | Supported (AXMenuClosed) | Supported (UIA MenuClosed) | Unsupported (IA2 supports only focus changes) |
-| `event:text_changed` | Text in an editable element changed. | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:text_selection_changed` | The caret moved or the text selection changed. | Supported | Supported | Supported | Unsupported (IA2 supports only focus changes) |
-| `event:announcement` | The app asked for an announcement, or a live region or alert changed (`Event.announcement` says which). | Supported (Object:Announcement) | Supported (AXAnnouncementRequested and AXLiveRegionChanged) | Supported (UIA Notification, LiveRegionChanged and SystemAlert) | Unsupported (IA2 supports only focus changes) |
-| `event:announcement:text` | An announcement request carries the text to announce (`announcement.text`). | Supported (the `any_data` of Object:Announcement) | Supported (`AXAnnouncementKey` in the notification's `userInfo`) | Supported (the `displayString` of a UIA Notification, read through `IUIAutomation5::AddNotificationEventHandler`, since 10.0.16299) | Unsupported (IA2 supports only focus changes) |
-| `event:announcement:live_region` | A live region's change raises an announcement with `origin` `live_region`. | Unsupported (AT-SPI has no live-region signal; an `aria-live` update arrives as text and children changes) | Supported (AXLiveRegionChanged) | Supported (UIA LiveRegionChanged) | Unsupported (IA2 supports only focus changes) |
-| `event:text_change` | A `text_changed` event says what was inserted or deleted (`Event.text_change`). | Partial (inserted or deleted text from Object:TextChanged; the UTF-16 range only for Qt, which counts UTF-16 natively) | Unsupported (AXValueChanged carries no delta) | Unsupported (UIA text-change events carry no delta) | Unsupported (IA2 supports only focus changes) |
+| `event:value_changed` | An element's value changed. | Supported | Supported | Supported | Supported |
+| `event:name_changed` | An element's name changed. | Supported | Supported | Supported | Supported |
+| `event:state_changed` | A state flag changed (checked, expanded, enabled, ...). | Supported | Supported | Supported | Partial (changed flags require a prior snapshot of the same IA2 object) |
+| `event:structure_changed` | Children were added to or removed from an element. | Supported | Supported | Supported | Supported |
+| `event:window_opened` | A window opened. | Supported | Supported | Supported | Supported |
+| `event:window_closed` | A window closed. | Supported | Supported | Supported | Supported |
+| `event:window_activated` | A window became the active window. | Supported (`Window:Activate` and `Window:Restore`) | Supported (AXFocusedWindowChanged) | Unsupported (no UIA handler is registered for window activation) | Supported (foreground window transitions) |
+| `event:window_deactivated` | A window stopped being the active window. | Supported (`Window:Deactivate` and `Window:Minimize`) | Unsupported (AX reports the newly focused window, not the one that lost focus) | Unsupported (no UIA handler is registered for window activation) | Supported (foreground window transitions) |
+| `event:selection_changed` | The selected items of a list, table or other container changed. | Supported | Supported | Supported | Supported |
+| `event:menu_opened` | A menu opened. | Unsupported (the AT-SPI backend maps no menu event) | Supported (AXMenuOpened) | Supported (UIA MenuOpened) | Supported |
+| `event:menu_closed` | A menu closed. | Unsupported (the AT-SPI backend maps no menu event) | Supported (AXMenuClosed) | Supported (UIA MenuClosed) | Supported |
+| `event:text_changed` | Text in an editable element changed. | Supported | Supported | Supported | Supported |
+| `event:text_selection_changed` | The caret moved or the text selection changed. | Supported | Supported | Supported | Supported |
+| `event:announcement` | The app asked for an announcement, or a live region or alert changed (`Event.announcement` says which). | Supported (Object:Announcement) | Supported (AXAnnouncementRequested and AXLiveRegionChanged) | Supported (UIA Notification, LiveRegionChanged and SystemAlert) | Supported (live regions and system alerts) |
+| `event:announcement:text` | An announcement request carries the text to announce (`announcement.text`). | Supported (the `any_data` of Object:Announcement) | Supported (`AXAnnouncementKey` in the notification's `userInfo`) | Supported (the `displayString` of a UIA Notification, read through `IUIAutomation5::AddNotificationEventHandler`, since 10.0.16299) | Unsupported (WinEvents carry no announcement text) |
+| `event:announcement:live_region` | A live region's change raises an announcement with `origin` `live_region`. | Unsupported (AT-SPI has no live-region signal; an `aria-live` update arrives as text and children changes) | Supported (AXLiveRegionChanged) | Supported (UIA LiveRegionChanged) | Supported |
+| `event:text_change` | A `text_changed` event says what was inserted or deleted (`Event.text_change`). | Partial (inserted or deleted text from Object:TextChanged; the UTF-16 range only for Qt, which counts UTF-16 natively) | Unsupported (AXValueChanged carries no delta) | Unsupported (UIA text-change events carry no delta) | Partial (IA2 insertion or deletion kind only, without offsets or text) |
 | `property:heading_level` | A heading's level (`ElementData.heading_level`). | Partial (the `level` object attribute, where the toolkit sets it (web engines, GTK 4)) | Supported (the `AXValue` of an `AXHeading`) | Supported (UIA `HeadingLevel`, since 10.0.17134) | Partial (IA2 heading role and level object attribute) |
 | `property:landmark_type` | Which landmark a `landmark` element is (`ElementData.landmark_type`). | Supported (`ROLE_LANDMARK` and the `xml-roles` attribute) | Supported (the `AXLandmark*` subroles) | Supported (UIA `LandmarkType` (`LocalizedLandmarkType` for the custom kinds), or the `AriaRole` of a group that sets none, since 10.0.15063) | Partial (IA2 xml-roles object attribute) |
 | `property:web_role` | The ARIA role web content declares (`ElementData.web_role`). | Partial (the `xml-roles` attribute, in web content) | Unsupported (AX reports no ARIA role) | Partial (UIA `AriaRole`, set by web content and some frameworks) | Partial (IA2 xml-roles object attribute) |
@@ -650,7 +650,7 @@ the role comes from the IA2 role (`unknown` when that has no mapping), and
 | Embedded objects | `Text.object_at(offset)` / `objectAt(offset)` returns the live control or link at a UTF-16 offset. `None` / `null` means no object. CLI/MCP `text object-at` returns a snapshot with the same fields; obtain an MCP ref for actions through `find` or `tree` |
 | Collection position | `posinset`, `setsize` and `level` attributes, converted to shared zero-based indices. Row objects have no index mapping; cell coordinates remain available |
 | Actions | MSAA default action for `press`, `accSelect` for `focus` / `select`, and `put_accValue` (at most 1 Mi UTF-16 units). Mutation requires a retained IA2 identity |
-| Events | `focus_changed` for the selected process through `EVENT_OBJECT_FOCUS` |
+| Events | MSAA and IA2 WinEvents for the selected process |
 | Window operations | Unsupported on this source |
 
 The owned browser fixture verifies Chrome 156 on Windows with
@@ -666,11 +666,21 @@ not been verified. Chrome exposes Text, without Text2, in this fixture.
 The Text2 ABI and mapping have been reviewed but have no live fixture evidence.
 The existing UIA source remains available for those apps.
 
-Omit `kinds` to receive focus changes. Requesting any other kind returns
-`Unsupported`. The hook uses negative IA2 child IDs on `OBJID_CLIENT`.
-A target that disappears before lookup leaves the event without a target.
-The hook buffers up to 32 IDs before lookup. Overflow counts toward
-`dropped` and leaves a gap in `sequence` just like overflow in the event buffer.
+Omit `kinds` to receive all event kinds. The hook resolves negative IA2
+child IDs on `OBJID_CLIENT`. A target that disappears before lookup leaves
+the event without a target. The native queue holds 256 notifications.
+Overflow counts toward `dropped` and leaves a gap in `sequence`.
+
+A state notification names the object. To identify the flags that changed,
+xa11y compares against an earlier snapshot of the same object. Without a
+baseline, the first observation establishes one. Rapid changes can collapse
+into a single observed transition. A text insertion or deletion supplies
+the direction of the edit. The hook receives no range or text. Read a
+live region or alert through the announcement target.
+
+Window events track visible top-level windows. Activation follows foreground
+changes, including a switch to another process. The hook reads window
+contents only for the subscribed process.
 
 IA2 interfaces live on one COM worker with a queue of 32 requests. Tree
 searches stop with an error above 4096 nodes or depth 32. The registry keeps

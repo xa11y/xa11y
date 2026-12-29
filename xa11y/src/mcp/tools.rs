@@ -580,7 +580,7 @@ fn tool_definition(name: &str) -> Value {
         }
         "capabilities" => {
             let mut props = Map::new();
-            props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Accessibility source to describe. Default: the server environment's source for the running platform, and native for another `platform`. IA2 supports only focus_changed events."}));
+            props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Accessibility source to describe. Default: the server environment's source for the running platform, and native for another `platform`. IA2 reports events through Windows accessibility hooks."}));
             props.insert(
                 "platform".into(),
                 json!({
@@ -1518,7 +1518,7 @@ fn tool_definition(name: &str) -> Value {
 /// a schema advertises but a handler refuses is worse than one that is absent.
 fn events_start_properties() -> Map<String, Value> {
     let mut props = Map::new();
-    props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Explicit accessibility source; IA2 supports only focus_changed events."}));
+    props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Explicit accessibility source; IA2 reports events through Windows accessibility hooks."}));
     props.insert(
         "app".into(),
         json!({
@@ -1610,8 +1610,8 @@ fn events_poll_description() -> String {
          `find` for an element to act on. A \
          `state_changed` event also carries `state_flag` and `state_value`. A \
          `text_changed` event carries `text_change` when the platform reports the \
-         edit (Linux only): `kind` (`inserted` / `deleted`), `range` in UTF-16 units \
-         or null when the platform counts in another unit, and `text` or null, cut \
+         edit (Linux or IA2): `kind` (`inserted` / `deleted`), `range` in UTF-16 units \
+         or null when unavailable, and `text` or null, cut \
          to {range_cap} units with `text_truncated` and `text_length` \
          when longer. An `announcement` event carries `announcement`: `origin` \
          (`request` when the application asked for text to be spoken, \
@@ -1625,10 +1625,8 @@ fn events_poll_description() -> String {
          to buffer eviction since the previous poll — poll more often, narrow \
          `kinds`, or accept the gap. `live: false` means the platform dropped the \
          subscription: drain what is left, then stop polling, because nothing \
-         further can arrive. It is not a liveness check on the application — no \
-         platform reports an application exiting as a dropped subscription, so an \
-         application that quits keeps returning `live: true` with no events. Use \
-         `apps` to find out whether it is still running.\n\n\
+         further can arrive. A live subscription does not guarantee that the application \
+         is running. Use `apps` to find out whether it is still running.\n\n\
          An event is a snapshot from when it fired. Read the tree again to see the \
          UI as it is now.\n\n\
          {field_cap}",

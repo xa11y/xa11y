@@ -178,7 +178,7 @@ UIA provides COM event handler interfaces registered against the `IUIAutomation`
 
 ## Cross-Platform Comparison
 
-| Concept | macOS | Linux | Windows |
+| Concept | macOS | Linux | Windows UIA |
 |---|---|---|---|
 | **Delivery** | Push (CFRunLoop) | Push (D-Bus signals) | Push (COM MTA callbacks) |
 | **Default scope** | App (via app element) | Global bus (filter by sender) | App subtree with TreeScope |
@@ -198,7 +198,7 @@ UIA provides COM event handler interfaces registered against the `IUIAutomation`
 
 ¹ macOS has no single "state changed" notification. Separate notifications exist for some state transitions (`AXValueChanged` covers checkbox toggle, `AXElementBusyChanged` for busy), but `AXEnabledChanged` does not exist as a public notification. To detect enabled/disabled changes on macOS, you must either poll or observe `AXValueChanged` on the element and re-query `AXEnabled`. This is a genuine gap.
 
-² Windows has no `WindowActivated` UIA event ID. Inferring from `AddFocusChangedEventHandler` is possible but lossy — focus moves from an always-focused child across apps (alt-tab) don't fire, tool windows that open without taking element focus don't fire, and internal focus moves across windows in a multi-window app fire spuriously. xa11y does not emit `WindowActivated`/`WindowDeactivated` on Windows; consumers that need it should watch `WindowOpened` plus focus changes explicitly.
+² Windows has no `WindowActivated` UIA event ID. Inferring from `AddFocusChangedEventHandler` is possible but lossy — focus moves from an always-focused child across apps (alt-tab) don't fire, tool windows that open without taking element focus don't fire, and internal focus moves across windows in a multi-window app fire spuriously. The explicit IA2 backend gets activation directly from foreground WinEvents.
 
 ³ Neither GTK 4 nor Qt emits `Window:Create` / `Window:Destroy`. On Linux the two kinds mean a top-level window entering or leaving `App::windows()` (`VISIBLE` or `ICONIFIED`), derived from the application's children and the window's states; see "Linux — shipping".
 
@@ -342,7 +342,7 @@ pub enum EventKind {
     ///
     /// - macOS: AXFocusedWindowChanged.
     /// - Linux: Window:Activate.
-    /// - Windows: not emitted. UIA has no first-class event, and
+    /// - Windows UIA: not emitted. UIA has no first-class event, and
     ///   inferring from focus changes is lossy (alt-tab misses it, tool
     ///   windows that open without taking focus miss it, multi-window
     ///   apps get spurious emissions). Consumers that need it should
@@ -351,7 +351,7 @@ pub enum EventKind {
 
     /// A window lost active status.
     /// Target: the window element.
-    /// (Not emitted on Windows — see `WindowActivated`.)
+    /// (Not emitted by UIA — see `WindowActivated`.)
     WindowDeactivated,
 
     /// The selection changed in a list, table, or other container.
@@ -567,13 +567,20 @@ Implemented in `xa11y-macos/src/ax.rs`:
 - `AXValueChanged` on a checkbox/radio emits `StateChanged { Checked, … }` alongside `ValueChanged`. The `Checked` value is sourced from the snapshot's resolved `states.checked`, which handles both `CFBoolean` and `CFNumber` representations (AccessKit's macOS bridge exposes checkbox values as `CFBoolean` — the earlier `ax_number_f64` path returned `false` unconditionally and was corrected).
 - `AXValueChanged` on a text role additionally emits `TextChanged`. `AXUIElementDestroyed` emits `WindowClosed` when the destroyed element's role is `AXWindow` and `StructureChanged` otherwise.
 
-### Windows — shipping
+### Windows IA2
+
+The explicit IA2 source uses WinEvents for all shared kinds. The source
+validates native IDs on the same worker as queries. See the [IA2 design](rich-accessibility.md)
+for the identity checks and payload limits. The UIA coverage gaps below
+apply only to the default Windows source.
+
+### Windows UIA — shipping
 
 Implemented in `xa11y-windows/src/uia.rs`:
 
 - Four COM event handlers are registered via the `IUIAutomation` root object: `AddFocusChangedEventHandler` (system-wide focus), `AddAutomationEventHandler` (menu open/close, text changed, selection-item changes, live-region, notification, and system-alert events), `AddPropertyChangedEventHandler` (name, IsEnabled, ToggleState, Value, RangeValue, ExpandCollapseState, WindowVisualState), and `AddStructureChangedEventHandler`. The scoped handlers target `TreeScope_Subtree` on **every current top-level window of the pid** — resolving a single representative via `find_app_by_pid` would leave same-pid sibling windows (a dialog next to the main window) outside every handler scope, so their events were never delivered. A desktop-root `TreeScope_Children` watch registered for `WindowOpened` / `WindowClosed` reconciles that set as windows come and go: a window opened after subscribe is attached (and its visual-state baseline seeded); a closed window's handlers are detached and its baseline dropped, so a reused HWND cannot inherit a stale one. The watch reconciles *before* emitting the open/close event, and registration re-reads the visual state once the property handler is live: a transition that lands between the baseline seed and the handler attach would otherwise be raised to nobody, and its stale seed would swallow the next transition's delta too.
 - `UIA_SystemAlertEventId` is registered alongside `UIA_NotificationEventId` and `UIA_LiveRegionChangedEventId`; all three map to `EventKind::Announcement`. Pre-Windows-10 alert providers raise `SystemAlert` only, so dropping it would silently lose announcements from legacy apps.
-- `WindowActivated` / `WindowDeactivated` are deliberately **not emitted on Windows**. UIA has no first-class event for window activation, and inferring from focus changes was considered and rejected: it misses alt-tab (focused element doesn't move), misses tool windows that open without taking element focus, and fires spuriously on in-app focus moves across multiple windows. The honest surface is to admit UIA has no such event.
+- `WindowActivated` / `WindowDeactivated` are deliberately **not emitted by UIA**. UIA has no first-class event for window activation, and inferring from focus changes was considered and rejected: it misses alt-tab (focused element doesn't move), misses tool windows that open without taking element focus, and fires spuriously on in-app focus moves across multiple windows. The honest surface is to admit UIA has no such event.
 - Handlers are COM-implementable via the `#[implement(...)]` macro from `windows-core`. Each wraps an `Arc<EventContext>` that holds the `mpsc::Sender<Event>` (protected by a `Mutex` because `std::sync::mpsc::Sender` is `!Sync`), the application name, PID, and a shared cache request.
 - Handlers filter by PID inside the callback (the focus-changed registration has no scope parameter, and scoped handlers occasionally deliver events from neighbouring processes), then build a full `ElementData` snapshot via `build_snapshot_data` — the same free function the tree-read path uses — and queue an `Event` on the channel. `event.target` is therefore a durable snapshot, not a handle to a COM pointer that may become invalid as UIA cleans up.
 - `PropertyChanged(ToggleState)` emits both `StateChanged { Checked }` and `ValueChanged` so consumers can filter on either; `PropertyChanged(ExpandCollapseState)` emits `StateChanged { Expanded, new == Expanded }`; `PropertyChanged(IsEnabled)` emits `StateChanged { Enabled, new }`; `PropertyChanged(WindowVisualState)` emits `StateChanged { Minimized }` / `StateChanged { Maximized }` only for the flag whose observed value changed, per window, against a baseline captured at subscribe time — UIA reports the whole visual state rather than a delta, so `StateChanged`'s change-promise is enforced by comparing each event to that window's own previous observation, and a Normal→Minimized transition claims `Minimized` only, not `Maximized` also clearing. The derivation is the same `window_visual_state_to_flags` mapping `parse_states` uses for snapshots. VARIANT payloads are decoded via the `TryFrom<&VARIANT>` impls provided by `windows::Win32::System::Variant`.

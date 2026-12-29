@@ -222,14 +222,6 @@ fn main() {
             "Hello",
             "native Word at whitespace"
         );
-        assert!(matches!(
-            xa11y_core::event_provider::subscribe_with(
-                provider.as_ref(),
-                &app,
-                &xa11y_core::SubscribeOptions::new().kinds(["focus_changed", "value_changed"])
-            ),
-            Err(Error::Unsupported { .. })
-        ));
         let focus = provider.subscribe(&app)?;
         edit.focus()?;
         let event = focus.wait_for(
@@ -489,6 +481,121 @@ fn main() {
                 }
             }
         }
+        eprintln!("IA2 phase: document events");
+        use xa11y_core::{EventKind::*, StateFlag, TextChangeKind};
+        let button = |name: &str| {
+            one(
+                provider.as_ref(),
+                &doc,
+                &format!(r#"button[name="{name}"]"#),
+            )
+        };
+        let update = button("Update events")?;
+        let open = button("Open menu")?;
+        let close = button("Close menu")?;
+        let popup = button("Open popup")?;
+        let dismiss = button("Close popup")?;
+        let check = one(provider.as_ref(), &doc, r#"*[name="Event check"]"#)?;
+        let sub = provider.subscribe(&app)?;
+        edit.focus()?;
+        edit.select_text(2, 4)?;
+        sub.wait_for(
+            |event| {
+                event.kind == TextSelectionChanged
+                    && event.target.as_ref().is_some_and(|t| t.name == edit.name)
+            },
+            std::time::Duration::from_secs(5),
+        )?;
+        provider.press(&update)?;
+        let mut needed = std::collections::HashSet::from([
+            "state_changed",
+            "value_changed",
+            "name_changed",
+            "structure_changed",
+            "announcement",
+            "text_changed",
+            "selection_changed",
+        ]);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !needed.is_empty() {
+            let ev = sub
+                .recv(end.saturating_duration_since(std::time::Instant::now()))
+                .map_err(|e| format!("missing {needed:?}: {e}"))?;
+            let Some(target) = &ev.target else { continue };
+            let name = target.name.as_deref();
+            eprintln!("IA2 event {:?} {name:?}", ev.kind);
+            match ev.kind {
+                StateChanged {
+                    flag: StateFlag::Checked,
+                    value: true,
+                } if name == check.name.as_deref() => {
+                    assert_eq!(provider.identity(target)?, provider.identity(&check)?);
+                }
+                TextChanged if name == hint.name.as_deref() => {
+                    let delta = ev.text_change.expect("inserted text");
+                    assert_eq!(delta.kind, TextChangeKind::Inserted);
+                    assert!(delta.text.is_none() && delta.range.is_none());
+                }
+                ValueChanged if name == hint.name.as_deref() => {}
+                NameChanged if name == Some("Updated label") => {}
+                StructureChanged if name == Some("Event children") => {}
+                SelectionChanged if name == Some("Event list") => {}
+                Announcement if name == Some("IA2 status region") => {
+                    assert_eq!(
+                        ev.announcement.expect("announcement").origin,
+                        xa11y_core::AnnouncementOrigin::LiveRegion
+                    );
+                }
+                _ => continue,
+            }
+            needed.remove(ev.kind.to_snake_case());
+        }
+        let wait = |kind| {
+            sub.wait_for(
+                |event| event.kind == kind,
+                std::time::Duration::from_secs(5),
+            )
+        };
+        provider.press(&open)?;
+        assert_eq!(
+            wait(MenuOpened)?.target.expect("menu").name.as_deref(),
+            Some("Event menu")
+        );
+        provider.press(&close)?;
+        wait(MenuClosed)?;
+        drop(sub);
+        eprintln!("IA2 phase: window events");
+        let windows = xa11y_core::event_provider::subscribe_with(
+            provider.as_ref(),
+            &app,
+            &xa11y_core::SubscribeOptions::new().kinds([
+                "window_opened",
+                "window_closed",
+                "window_activated",
+                "window_deactivated",
+            ]),
+        )?;
+        provider.press(&popup)?;
+        let next = |kind| {
+            windows.wait_for(
+                |event| {
+                    eprintln!(
+                        "IA2 window event {:?} {:?}",
+                        event.kind,
+                        event.target.as_ref().map(|t| &t.name)
+                    );
+                    event.kind == kind
+                },
+                std::time::Duration::from_secs(5),
+            )
+        };
+        let opened = next(WindowOpened)?.target.expect("popup");
+        let active = next(WindowActivated)?.target.expect("active popup");
+        assert_eq!(provider.identity(&opened)?, provider.identity(&active)?);
+        provider.press(&dismiss)?;
+        next(WindowDeactivated)?;
+        next(WindowClosed)?;
+        drop(windows);
         report["rich_text_table"] = serde_json::json!({"source":"ia2","semantics_relations":true,"embedded_objects":true,"capture_identity":true,"utf16":true,"format_runs":runs.runs.len(),"lines":lines.lines.len(),"merged_columns":2,"removed_stale":true,"reparented":true,"depth_budget":true,"end_caret_geometry":true,"text2":edit.raw.get("ia2_text2")});
         println!("{report}");
         Ok(())

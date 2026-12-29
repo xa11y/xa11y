@@ -115,7 +115,7 @@ pub use xa11y_core::{CancelHandle, EventReceiver, Provider, RecvStatus, Selector
 ///
 /// The table follows `XA11Y_ACCESSIBILITY_SOURCE` for the running platform.
 /// Use [`capabilities_for_backend`] to describe an explicit source without
-/// changing the default. IA2 supports only focus_changed events.
+/// changing the default. IA2 reports its own event and payload capabilities.
 pub fn capabilities() -> Result<Capabilities> {
     capabilities_with(None, None)
 }

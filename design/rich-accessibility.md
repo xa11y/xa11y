@@ -968,17 +968,29 @@ hypertext to live elements, with explicit unsupported paths in UIA, AX and
 AT-SPI. CLI/MCP return an object snapshot for this operation; MCP refs remain
 issued by tree/find/relations. The generated capability matrix includes IA2.
 
-IA2 subscriptions use a process-scoped out-of-context WinEvent hook for
-focus changes. The installing thread pumps messages and removes the hook.
-Its callback queues only client events with a negative unique ID. It never
-reads a child by ordinal or substitutes the current focus. The bounded queue
-counts overflow in the subscription sequence. Each subscription submits one
-snapshot at a time through the existing worker. The worker checks the process
-generation, window, unique ID, COM identity and parent attachment. A stale
-reference yields a targetless event. Other failures end the stream with a
-diagnostic. The Chrome fixture compares focus targets with queried elements.
+IA2 maps every shared event kind through MSAA and IA2 WinEvents. The
+installing thread registers only the requested signals and removes its
+hooks on close. Only foreground transitions need a global hook, to see
+when the active window moves to another process. Only the selected
+process supplies targets. Visible top-level window snapshots supply
+the last known target on close.
 
-Intentional omissions: other IA2 event kinds and window-manager verbs,
+The callback queues up to 256 notifications and records overflow in the
+subscription sequence. Each subscription submits one snapshot at a time
+through the existing worker. Signed client IDs are validated against
+the process generation, HWND and canonical COM identity. The client
+root proves its own attachment. Other objects must still belong to their
+parent. A stale target leaves the event without a target. A state change
+requires a known flag and value, so the first snapshot of an unknown
+object establishes the baseline. A failed source disconnects with a
+diagnostic.
+
+WinEvents carry the direction of a text edit. Reading oldText or newText
+after the callback could describe a later edit. Offsets and text therefore
+stay absent. Live regions and alerts name a target without supplying
+announcement text.
+
+Intentional omissions include window-manager verbs,
 Firefox/toolkit compatibility claims, and live Text2 evidence. Those paths
 are documented as unsupported or unverified. The real Chrome fixture covers
 two tabs, negative IDs, repeated identity, semantics/relations, embedded

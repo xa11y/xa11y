@@ -201,7 +201,7 @@ impl Event {
     }
 
     /// For `textChanged` events: what was inserted or deleted, when the
-    /// platform reports it (Linux only for now). `null` for other event
+    /// platform reports it (Linux and IA2). `null` for other event
     /// kinds and for a `textChanged` with no delta. A `textSelectionChanged`
     /// event carries no offsets: read `text().caret()` / `selections()` on
     /// the target.
