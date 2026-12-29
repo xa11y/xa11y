@@ -29,6 +29,9 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "xa11y",
+      // The mark sits beside the title text, so it is decorative (no alt).
+      logo: { src: "./public/logo.svg", alt: "" },
+      favicon: "/logo.svg",
       customCss: ["./src/styles/custom.css"],
       description:
         "A Playwright-style library for desktop apps. Cross-platform UI automation, end-to-end testing, and accessibility tooling for native apps on macOS, Windows, and Linux.",

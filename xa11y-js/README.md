@@ -1,4 +1,4 @@
-# @crowecawcaw/xa11y
+# <img src="https://xa11y.dev/logo.svg" alt="" width="40" height="40" align="top"> @crowecawcaw/xa11y
 
 [![npm](https://img.shields.io/npm/v/@crowecawcaw/xa11y)](https://www.npmjs.com/package/@crowecawcaw/xa11y)
 [![CI](https://github.com/xa11y/xa11y/actions/workflows/ci.yml/badge.svg)](https://github.com/xa11y/xa11y/actions/workflows/ci.yml)

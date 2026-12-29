@@ -1,4 +1,4 @@
-# xa11y
+# <img src="https://xa11y.dev/logo.svg" alt="" width="40" height="40" align="top"> xa11y
 
 [![Crates.io](https://img.shields.io/crates/v/xa11y)](https://crates.io/crates/xa11y)
 [![PyPI](https://img.shields.io/pypi/v/xa11y)](https://pypi.org/project/xa11y/)

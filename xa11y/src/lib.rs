@@ -18,6 +18,9 @@
 //! app.locator(r#"button[name="OK"]"#).press().expect("Failed to press");
 //! ```
 
+#![doc(html_logo_url = "https://xa11y.dev/logo.svg")]
+#![doc(html_favicon_url = "https://xa11y.dev/favicon.ico")]
+
 use std::sync::{Arc, Mutex};
 
 #[doc(hidden)]
