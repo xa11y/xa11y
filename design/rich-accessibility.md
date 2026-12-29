@@ -968,7 +968,7 @@ hypertext to live elements, with explicit unsupported paths in UIA, AX and
 AT-SPI. CLI/MCP return an object snapshot for this operation; MCP refs remain
 issued by tree/find/relations. The generated capability matrix includes IA2.
 
-IA2 maps every shared event kind through MSAA and IA2 WinEvents. The
+IA2 maps 14 shared event kinds through MSAA and IA2 WinEvents. The
 installing thread registers only the requested signals and removes its
 hooks on close. Only foreground transitions need a global hook, to see
 when the active window moves to another process. Only the selected
@@ -980,9 +980,11 @@ subscription sequence. Each subscription submits one snapshot at a time
 through the existing worker. Signed client IDs are validated against
 the process generation, HWND and canonical COM identity. The client
 root proves its own attachment. Other objects must still belong to their
-parent. A stale target leaves the event without a target. A state change
-requires a known flag and value, so the first snapshot of an unknown
-object establishes the baseline. A failed source disconnects with a
+parent. A stale target leaves the event without a target. The MSAA
+state notification names the object but omits the changed flag and
+value. IA2 leaves `state_changed` unsupported because comparing snapshots
+cannot associate a transition with the notification that caused it.
+A failed source disconnects with a
 diagnostic.
 
 WinEvents carry the direction of a text edit. Reading oldText or newText

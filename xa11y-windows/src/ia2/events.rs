@@ -10,7 +10,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::*;
 use xa11y_core::{
     AnnouncementOrigin, AnnouncementParts, CancelHandle, EventKind, EventParts, EventSender,
-    StateFlag, StateSet, TextChangeKind, TextChangeParts,
+    TextChangeKind, TextChangeParts,
 };
 
 // AccessibleEventID.idl. Windows exposes the MSAA IDs but not the IA2 extension.
@@ -36,7 +36,6 @@ const ROUTES: &[(u32, &[&str])] = &[
     (EVENT_OBJECT_FOCUS, &["focus_changed"]),
     (EVENT_OBJECT_NAMECHANGE, &["name_changed"]),
     (EVENT_OBJECT_VALUECHANGE, &["value_changed"]),
-    (EVENT_OBJECT_STATECHANGE, &["state_changed"]),
     (EVENT_OBJECT_REORDER, &["structure_changed"]),
     (IA2_EVENT_TABLE_MODEL_CHANGED, &["structure_changed"]),
     (EVENT_OBJECT_SELECTION, &["selection_changed"]),
@@ -136,12 +135,7 @@ unsafe extern "system" fn on_event(
 }
 
 impl Signal {
-    fn resolve(
-        self,
-        state: &mut State,
-        app: Owner,
-        prior: Option<u64>,
-    ) -> Result<Option<(ElementData, Option<StateSet>)>> {
+    fn resolve(self, state: &mut State, app: Owner) -> Result<Option<ElementData>> {
         let hwnd = HWND(self.window as _);
         Owner {
             hwnd: self.window,
@@ -214,68 +208,20 @@ impl Signal {
             if parent.identity.is_none() {
                 return Err(stale());
             }
-            return Ok(Some((state.snapshot(parent)?, None)));
+            return state.snapshot(parent).map(Some);
         }
-        let previous = match prior.and_then(|handle| state.entries.get(&handle)) {
-            Some(Entry::Node(old))
-                if old.identity == node.identity
-                    && old
-                        .ia2
-                        .as_ref()
-                        .ok_or_else(stale)?
-                        .cast::<IUnknown>()
-                        .map_err(native)?
-                        == current =>
-            {
-                old.observed.clone()
-            }
-            _ => None,
-        };
         let data = state
             .snapshot(node.clone())
             .map_err(|e| node.classify_error(e))?;
         node.validate()?;
-        Ok(Some((data, previous)))
+        Ok(Some(data))
     }
-}
-
-fn changes(old: &StateSet, new: &StateSet) -> Vec<EventKind> {
-    use StateFlag::*;
-    let mut result = Vec::new();
-    let mut compare = |flag, a, b| {
-        if a != b {
-            result.push(EventKind::StateChanged { flag, value: b });
-        }
-    };
-    compare(Enabled, old.enabled, new.enabled);
-    compare(Visible, old.visible, new.visible);
-    compare(Focused, old.focused, new.focused);
-    compare(Selected, old.selected, new.selected);
-    compare(Editable, old.editable, new.editable);
-    compare(Focusable, old.focusable, new.focusable);
-    compare(Modal, old.modal, new.modal);
-    compare(Required, old.required, new.required);
-    compare(Busy, old.busy, new.busy);
-    if let (Some(a), Some(b)) = (old.expanded, new.expanded) {
-        compare(Expanded, a, b);
-    }
-    let checked = |state: &StateSet| match state.checked {
-        Some(Toggled::On) => Some(true),
-        Some(Toggled::Off) => Some(false),
-        _ => None,
-    };
-    if let (Some(a), Some(b)) = (checked(old), checked(new)) {
-        compare(Checked, a, b);
-    }
-    result
 }
 
 struct Stream {
     app: Owner,
     name: String,
     tx: EventSender,
-    // Handles are plain numbers. COM references stay in the worker's cache.
-    observed: HashMap<(i32, usize), u64>,
     windows: HashMap<usize, ElementData>,
     active: Option<usize>,
 }
@@ -348,16 +294,14 @@ impl Stream {
         ) {
             return self.window_event(provider, signal);
         }
-        let key = (signal.id, signal.window);
-        let prior = self.observed.get(&key).copied();
         let owner = self.app.clone();
-        let (target, previous) = if signal.id == 0 {
-            (None, None)
+        let target = if signal.id == 0 {
+            None
         } else {
-            match provider.call(move |state| signal.resolve(state, owner, prior)) {
+            match provider.call(move |state| signal.resolve(state, owner)) {
                 Ok(None) => return Ok(()),
-                Ok(Some((data, previous))) => (Some(data), previous),
-                Err(Error::ElementStale { .. }) => (None, None),
+                Ok(Some(data)) => Some(data),
+                Err(Error::ElementStale { .. }) => None,
                 Err(e) => {
                     let diagnosis =
                         e.diagnosis()
@@ -395,22 +339,6 @@ impl Stream {
                     return Ok(());
                 }
                 TextChanged
-            }
-            EVENT_OBJECT_STATECHANGE => {
-                if let Some(ref current) = target {
-                    if self.observed.len() >= MAX_CACHED_ELEMENTS {
-                        self.observed.clear();
-                    }
-                    self.observed.insert(key, current.handle);
-                    if let Some(old) = previous {
-                        for change in changes(&old, &current.states) {
-                            self.emit(signal, change, target.clone());
-                        }
-                    }
-                } else {
-                    self.observed.remove(&key);
-                }
-                return Ok(());
             }
             _ => return Err(platform(format!("unmapped IA2 event {event:#x}"))),
         };
@@ -472,24 +400,11 @@ impl Stream {
         Ok(())
     }
 
-    fn seed(&mut self, provider: &Ia2Provider, windows: bool, states: bool) -> Result<()> {
+    fn seed(&mut self, provider: &Ia2Provider, windows: bool) -> Result<()> {
         let app = self.app.clone();
-        let (observed, initial) = provider.call(move |s| {
+        let initial = provider.call(move |s| {
             if generation(app.pid)? != app.generation {
                 return Err(stale());
-            }
-            let mut observed = HashMap::<_, u64>::new();
-            if states {
-                for (&handle, entry) in s.entries.iter() {
-                    if let Entry::Node(node) = entry {
-                        if node.owner.pid == app.pid && node.owner.generation == app.generation {
-                            if let Some(key) = node.identity {
-                                let latest = observed.entry(key).or_default();
-                                *latest = (*latest).max(handle);
-                            }
-                        }
-                    }
-                }
             }
             let mut initial = HashMap::new();
             if windows {
@@ -506,9 +421,8 @@ impl Stream {
                     }
                 }
             }
-            Ok((observed, initial))
+            Ok(initial)
         })?;
-        self.observed = observed;
         self.active = initial
             .iter()
             .find_map(|(&hwnd, data)| data.states.active.then_some(hwnd));
@@ -637,7 +551,6 @@ pub(super) fn subscribe(
         .map(|&(id, _)| id)
         .collect();
     let windows = wants(WINDOW_EVENTS);
-    let states = wants(&["state_changed"]);
     let thread = std::thread::Builder::new()
         .name("xa11y-ia2-events".into())
         .spawn(move || {
@@ -645,12 +558,11 @@ pub(super) fn subscribe(
                 app: owner,
                 name,
                 tx,
-                observed: HashMap::new(),
                 windows: HashMap::new(),
                 active: None,
             };
             let setup = Hooks::install(stream.app.pid, &ids).and_then(|hooks| {
-                stream.seed(&provider, windows, states)?;
+                stream.seed(&provider, windows)?;
                 Ok(hooks)
             });
             let _hooks = match setup {
@@ -690,10 +602,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_shared_kind_has_a_native_hook() {
+    fn native_hooks_match_supported_kinds() {
         for name in xa11y_core::event_provider::event_kind_names() {
-            assert!(
+            assert_eq!(
                 ROUTES.iter().any(|(_, kinds)| kinds.contains(name)),
+                *name != "state_changed",
                 "{name}"
             );
         }
@@ -701,25 +614,6 @@ mod tests {
         for &(id, _) in ROUTES {
             assert!(unique.insert(id), "duplicate registration for {id:#x}");
         }
-    }
-
-    #[test]
-    fn state_notifications_require_an_observed_boolean_transition() {
-        let mut before = StateSet::default();
-        before.checked = Some(Toggled::Mixed);
-        let mut after = before.clone();
-        after.checked = Some(Toggled::On);
-        after.expanded = Some(true);
-        assert!(changes(&before, &after).is_empty());
-        before.checked = Some(Toggled::Off);
-        assert_eq!(
-            changes(&before, &after),
-            vec![EventKind::StateChanged {
-                flag: StateFlag::Checked,
-                value: true,
-            }]
-        );
-        assert!(changes(&after, &after).is_empty());
     }
 
     #[test]
@@ -734,7 +628,6 @@ mod tests {
             },
             name: "gone".into(),
             tx,
-            observed: HashMap::new(),
             windows: HashMap::new(),
             active: None,
         };

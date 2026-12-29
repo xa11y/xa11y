@@ -569,7 +569,8 @@ Implemented in `xa11y-macos/src/ax.rs`:
 
 ### Windows IA2
 
-The explicit IA2 source uses WinEvents for all shared kinds. The source
+The explicit IA2 source uses WinEvents for all shared kinds except
+`state_changed`. The source
 validates native IDs on the same worker as queries. See the [IA2 design](rich-accessibility.md)
 for the identity checks and payload limits. The UIA coverage gaps below
 apply only to the default Windows source.

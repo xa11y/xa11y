@@ -32,11 +32,10 @@ Second line</textarea></label>
   this.setAttribute('aria-label', 'Updated label');
   document.querySelector('[role=status]').textContent = 'Updated status';
   document.querySelector('[placeholder]').value = 'Updated value';
-  document.querySelector('#check').checked = true;
   document.querySelector('#items').selectedIndex = 1;
   document.querySelector('#dynamic').appendChild(document.createElement('button')).textContent = 'Added';
 ">Update events</button>
-<input type="checkbox" id="check" aria-label="Event check">
+<button onclick="document.querySelector('[placeholder]').value = ''">Clear field</button>
 <select size="2" id="items" aria-label="Event list"><option selected>First</option><option>Second</option></select>
 <div role="group" id="dynamic" aria-label="Event children"><button>Original</button></div>
 <button onclick="document.querySelector('#choices').hidden = false">Open menu</button>

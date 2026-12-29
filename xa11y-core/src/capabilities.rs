@@ -606,9 +606,7 @@ fn ia2_entry(name: &str) -> Result<Entry> {
         "event:window_activated" | "event:window_deactivated" => {
             yes_by("foreground window transitions")
         }
-        "event:state_changed" => {
-            partial("changed flags require a prior snapshot of the same IA2 object")
-        }
+        "event:state_changed" => no("WinEvents do not identify the changed flag or its new value"),
         "event:announcement" => yes_by("live regions and system alerts"),
         "event:announcement:text" => no("WinEvents carry no announcement text"),
         "event:text_change" => {
@@ -1066,10 +1064,11 @@ mod tests {
         let caps = Capabilities::for_backend(Platform::Windows, Some("10.0.10000"), "ia2").unwrap();
         assert_eq!(caps.backend, "ia2");
         for kind in EventKind::EVERY {
-            assert_ne!(
+            assert_eq!(
                 caps.support(&format!("event:{}", kind.to_snake_case()))
-                    .unwrap(),
-                Support::Unsupported,
+                    .unwrap()
+                    == Support::Unsupported,
+                matches!(kind, EventKind::StateChanged { .. }),
                 "{kind:?}"
             );
         }

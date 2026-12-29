@@ -121,6 +121,8 @@ def test_explicit_ia2_capabilities():
     caps = xa11y.capabilities("windows", backend="ia2")
     assert caps.backend == "ia2"
     assert caps.support("event:focus_changed") == "supported"
+    assert caps.support("event:state_changed") == "unsupported"
+    assert caps.support("event:text_change") == "partial"
     assert caps.support("text:object_at") == "supported"
     assert caps.support("relation:controlled_by") == "supported"
     for platform in ("linux", "macos"):

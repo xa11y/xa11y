@@ -36,7 +36,7 @@ pub enum EventKind {
     /// `flag` and `value` are always populated — this variant is only emitted
     /// when both are known. Coverage varies by platform:
     /// - Linux: all state bits via Object:StateChanged.
-    /// - Windows IA2: flags with an observed before and after value on the same object.
+    /// - Windows IA2: unavailable. WinEvents omit the changed flag and value.
     /// - Windows UIA: IsEnabled, ToggleState, ExpandCollapseState via
     ///   PropertyChanged events. Per-item selection is NOT among them; it
     ///   arrives as `SelectionChanged` from

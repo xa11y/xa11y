@@ -78,6 +78,8 @@ test('explicit IA2 describes its own capabilities', () => {
   assert.equal(caps.backend, 'ia2');
   assert.equal(caps.support('text:object_at'), 'supported');
   assert.equal(caps.support('event:focus_changed'), 'supported');
+  assert.equal(caps.support('event:state_changed'), 'unsupported');
+  assert.equal(caps.support('event:text_change'), 'partial');
   assert.equal(caps.support('relation:controlled_by'), 'supported');
   for (const platform of ['linux', 'macos']) {
     assert.throws(() => capabilities({ platform, backend: 'ia2' }), /backend.*ia2/);

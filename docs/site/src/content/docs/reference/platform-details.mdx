@@ -41,7 +41,7 @@ See [Explicit IA2 source on Windows](#explicit-ia2-source-on-windows).
 | `event:focus_changed` | Keyboard focus moved to another element. | Supported | Supported | Supported | Supported |
 | `event:value_changed` | An element's value changed. | Supported | Supported | Supported | Supported |
 | `event:name_changed` | An element's name changed. | Supported | Supported | Supported | Supported |
-| `event:state_changed` | A state flag changed (checked, expanded, enabled, ...). | Supported | Supported | Supported | Partial (changed flags require a prior snapshot of the same IA2 object) |
+| `event:state_changed` | A state flag changed (checked, expanded, enabled, ...). | Supported | Supported | Supported | Unsupported (WinEvents do not identify the changed flag or its new value) |
 | `event:structure_changed` | Children were added to or removed from an element. | Supported | Supported | Supported | Supported |
 | `event:window_opened` | A window opened. | Supported | Supported | Supported | Supported |
 | `event:window_closed` | A window closed. | Supported | Supported | Supported | Supported |
@@ -666,15 +666,15 @@ not been verified. Chrome exposes Text, without Text2, in this fixture.
 The Text2 ABI and mapping have been reviewed but have no live fixture evidence.
 The existing UIA source remains available for those apps.
 
-Omit `kinds` to receive all event kinds. The hook resolves negative IA2
+Omit `kinds` to receive all supported event kinds. The hook resolves negative IA2
 child IDs on `OBJID_CLIENT`. A target that disappears before lookup leaves
 the event without a target. The native queue holds 256 notifications.
 Overflow counts toward `dropped` and leaves a gap in `sequence`.
 
-A state notification names the object. To identify the flags that changed,
-xa11y compares against an earlier snapshot of the same object. Without a
-baseline, the first observation establishes one. Rapid changes can collapse
-into a single observed transition. A text insertion or deletion supplies
+A state notification omits the changed flag and its new value.
+Requesting `state_changed` returns `Unsupported`, even alongside supported kinds.
+
+A text insertion or deletion supplies
 the direction of the edit. The hook receives no range or text. Read a
 live region or alert through the announcement target.
 

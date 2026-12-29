@@ -482,7 +482,7 @@ fn main() {
             }
         }
         eprintln!("IA2 phase: document events");
-        use xa11y_core::{EventKind::*, StateFlag, TextChangeKind};
+        use xa11y_core::{EventKind::*, TextChangeKind};
         let button = |name: &str| {
             one(
                 provider.as_ref(),
@@ -491,11 +491,19 @@ fn main() {
             )
         };
         let update = button("Update events")?;
+        let clear = button("Clear field")?;
         let open = button("Open menu")?;
         let close = button("Close menu")?;
         let popup = button("Open popup")?;
         let dismiss = button("Close popup")?;
-        let check = one(provider.as_ref(), &doc, r#"*[name="Event check"]"#)?;
+        assert!(matches!(
+            xa11y_core::event_provider::subscribe_with(
+                provider.as_ref(),
+                &app,
+                &xa11y_core::SubscribeOptions::new().kinds(["focus_changed", "state_changed"])
+            ),
+            Err(Error::Unsupported { .. })
+        ));
         let sub = provider.subscribe(&app)?;
         edit.focus()?;
         edit.select_text(2, 4)?;
@@ -508,7 +516,6 @@ fn main() {
         )?;
         provider.press(&update)?;
         let mut needed = std::collections::HashSet::from([
-            "state_changed",
             "value_changed",
             "name_changed",
             "structure_changed",
@@ -525,12 +532,6 @@ fn main() {
             let name = target.name.as_deref();
             eprintln!("IA2 event {:?} {name:?}", ev.kind);
             match ev.kind {
-                StateChanged {
-                    flag: StateFlag::Checked,
-                    value: true,
-                } if name == check.name.as_deref() => {
-                    assert_eq!(provider.identity(target)?, provider.identity(&check)?);
-                }
                 TextChanged if name == hint.name.as_deref() => {
                     let delta = ev.text_change.expect("inserted text");
                     assert_eq!(delta.kind, TextChangeKind::Inserted);
@@ -556,6 +557,17 @@ fn main() {
                 std::time::Duration::from_secs(5),
             )
         };
+        provider.press(&clear)?;
+        let deletion = sub.wait_for(
+            |event| {
+                event.kind == TextChanged
+                    && event.target.as_ref().is_some_and(|t| t.name == hint.name)
+            },
+            std::time::Duration::from_secs(5),
+        )?;
+        let delta = deletion.text_change.expect("deleted text");
+        assert_eq!(delta.kind, TextChangeKind::Deleted);
+        assert!(delta.text.is_none() && delta.range.is_none());
         provider.press(&open)?;
         assert_eq!(
             wait(MenuOpened)?.target.expect("menu").name.as_deref(),

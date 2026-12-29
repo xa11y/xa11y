@@ -1518,7 +1518,7 @@ fn tool_definition(name: &str) -> Value {
 /// a schema advertises but a handler refuses is worse than one that is absent.
 fn events_start_properties() -> Map<String, Value> {
     let mut props = Map::new();
-    props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Explicit accessibility source; IA2 reports events through Windows accessibility hooks."}));
+    props.insert("backend".into(), json!({"type":"string", "enum": cli::BACKENDS, "description":"Explicit accessibility source. IA2 supports all event kinds except state_changed."}));
     props.insert(
         "app".into(),
         json!({
