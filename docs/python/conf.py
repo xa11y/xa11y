@@ -44,6 +44,8 @@ html_theme_options = {
     "collapse_navigation": False,
 }
 
+html_favicon = "../site/public/favicon.ico"
+
 # Don't show "Created using Sphinx" in footer
 html_show_sphinx = False
 html_show_sourcelink = False
