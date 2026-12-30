@@ -36,6 +36,45 @@ import { Tabs, TabItem } from "@astrojs/starlight/components";
   </TabItem>
 </Tabs>
 
+## Package a Node or Electron app
+
+The compiled addon is a separate package for each target. npm installs
+the one matching the machine it runs on, as an optional dependency of
+`@crowecawcaw/xa11y`:
+
+| Target | Native package |
+| --- | --- |
+| Linux x64 (glibc) | `@crowecawcaw/xa11y-linux-x64-gnu` |
+| Linux arm64 (glibc) | `@crowecawcaw/xa11y-linux-arm64-gnu` |
+| macOS x64 | `@crowecawcaw/xa11y-darwin-x64` |
+| macOS arm64 | `@crowecawcaw/xa11y-darwin-arm64` |
+| Windows x64 | `@crowecawcaw/xa11y-win32-x64-msvc` |
+| Windows arm64 | `@crowecawcaw/xa11y-win32-arm64-msvc` |
+
+If your build stages, prunes, or bundles dependencies:
+
+- Keep the target's native package, including its `.node` file, in
+  `node_modules` next to `@crowecawcaw/xa11y`. Match the full name from the
+  table: `${process.platform}-${process.arch}` omits the `-gnu` and `-msvc`
+  suffixes.
+- When packaging for another platform, install that target's package:
+  `npm install --os=win32 --cpu=x64` fetches the Windows x64 one.
+- Mark `@crowecawcaw/xa11y` as external in your bundler.
+- In Electron, unpack `.node` files from the ASAR archive.
+
+To check the result, copy the final artifact outside your source tree, so that
+Node cannot resolve the development `node_modules`. Then load xa11y from the
+directory that contains the packaged `node_modules`, using the target runtime:
+
+```bash
+node -e "require('@crowecawcaw/xa11y'); console.log('xa11y loaded')"
+```
+
+For Electron, replace `node` with your app's executable and set
+`ELECTRON_RUN_AS_NODE=1`. If the native package is missing, the command fails
+with `Cannot find native binding`, and its `cause` chain includes a
+`Cannot find module` line naming that package. Run the check on every target.
+
 ## Install the CLI
 
 The `xa11y` command-line tool is the fastest way to inspect an application
