@@ -2,6 +2,7 @@
 # the observation cache and the WPF query cost model.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework
+. (Join-Path $PSScriptRoot 'connect-uia.ps1')
 $window = New-Object Windows.Window
 $window.Title = 'xa11y scrolling queries'
 $window.Width = 400
@@ -31,7 +32,8 @@ $last.Add_Click({
 $scroll.Content = $list
 $window.Content = $scroll
 $window.Add_ContentRendered({
-    [Console]::WriteLine('ready')
+    $connectMs = Connect-UiaProvider $window
+    [Console]::WriteLine("ready uia_connect_ms=$connectMs")
     [Console]::Out.Flush()
 })
 [void]$window.ShowDialog()

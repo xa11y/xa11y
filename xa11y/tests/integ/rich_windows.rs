@@ -347,8 +347,9 @@ fn wpf_repeated_queries_observe_scroll_reparenting_and_removal() {
             .expect("launch WPF scrolling fixture"),
     );
     let timeout = Duration::from_secs(10);
-    // Wait until WPF pumps its dispatcher before asking UIA to connect.
-    // The UIA connection timeout can expire before the App::by_pid deadline.
+    // Wait until the fixture has connected its own UIA provider. WPF loads it
+    // on the first request, which on a cold runner can outlast the UIA
+    // connection timeout, and that ends App::by_pid before its deadline.
     let stdout = child.0.stdout.take().expect("fixture stdout is piped");
     let (ready_tx, ready_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -361,12 +362,27 @@ fn wpf_repeated_queries_observe_scroll_reparenting_and_removal() {
         .recv_timeout(Duration::from_secs(30))
         .expect("WPF fixture did not report readiness")
         .expect("read WPF fixture readiness");
-    assert_eq!(
-        ready.trim(),
-        "ready",
-        "WPF fixture exited or sent unexpected output"
+    assert!(
+        ready.starts_with("ready uia_connect_ms="),
+        "WPF fixture exited or sent unexpected output: {ready:?}"
     );
+    {
+        use std::io::Write;
+        // Straight to stdout, so CI logs keep it for a passing test too.
+        writeln!(std::io::stdout().lock(), "WPF_FIXTURE {}", ready.trim())
+            .expect("write fixture readiness");
+    }
+    let attach = std::time::Instant::now();
     let app = App::by_pid(child.0.id(), timeout).expect("attach to WPF");
+    let attach_ms = attach.elapsed().as_millis();
+    {
+        use std::io::Write;
+        writeln!(
+            std::io::stdout().lock(),
+            "WPF_FIXTURE attach_ms={attach_ms}"
+        )
+        .expect("write attach time");
+    }
     let first = app.locator("button[name='Probe 0']");
     let last = app.locator("button[name='Probe 31']");
     let rows = app.locator("button[name^='Probe']");

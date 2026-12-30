@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
+. (Join-Path $PSScriptRoot '../wpf/connect-uia.ps1')
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -40,5 +41,15 @@ $edit = $window.FindName('Edit')
 $edit.Text = 'Hello ' + [char]::ConvertFromUtf32(0x1f600) + " world`r`nSecond line"
 $long = $window.FindName('Long')
 $long.Text = (('line' + "`r`n") * 1000) + 'needle ' + [char]::ConvertFromUtf32(0x1f600) + ' tail'
-$window.Add_ContentRendered({ $edit.Select(6, 2) })
+$window.Add_ContentRendered({
+    $edit.Select(6, 2)
+    [Console]::WriteLine("uia_connect_ms=$(Connect-UiaProvider $window)")
+    [Console]::Out.Flush()
+    # The harness creates this event and waits on it.
+    if ($env:XA11Y_WINDOWS_RICH_READY_EVENT) {
+        $ready = [Threading.EventWaitHandle]::OpenExisting($env:XA11Y_WINDOWS_RICH_READY_EVENT)
+        [void]$ready.Set()
+        $ready.Dispose()
+    }
+})
 [void]$window.ShowDialog()
