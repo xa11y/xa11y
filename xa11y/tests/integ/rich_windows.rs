@@ -372,7 +372,17 @@ fn wpf_repeated_queries_observe_scroll_reparenting_and_removal() {
         writeln!(std::io::stdout().lock(), "WPF_FIXTURE {}", ready.trim())
             .expect("write fixture readiness");
     }
+    let attach = std::time::Instant::now();
     let app = App::by_pid(child.0.id(), timeout).expect("attach to WPF");
+    let attach_ms = attach.elapsed().as_millis();
+    {
+        use std::io::Write;
+        writeln!(
+            std::io::stdout().lock(),
+            "WPF_FIXTURE attach_ms={attach_ms}"
+        )
+        .expect("write attach time");
+    }
     let first = app.locator("button[name='Probe 0']");
     let last = app.locator("button[name='Probe 31']");
     let rows = app.locator("button[name^='Probe']");

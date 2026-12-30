@@ -34,6 +34,7 @@ $trayFixture = $null
 $testApp = $null
 $richFixture = $null
 $richReady = $null
+$richOutput = $null
 try {
     # 2. Launch the background fixture before the test app. PowerShell can
     # briefly become the foreground process as it initializes WinForms; the
@@ -49,8 +50,9 @@ try {
     $env:XA11Y_WINDOWS_RICH_READY_EVENT = "xa11y-rich-ready-$PID"
     $richReady = [System.Threading.EventWaitHandle]::new(
         $false, [System.Threading.EventResetMode]::ManualReset, $env:XA11Y_WINDOWS_RICH_READY_EVENT)
+    $richOutput = [System.IO.Path]::GetTempFileName()
     $richStartup = [System.Diagnostics.Stopwatch]::StartNew()
-    $richFixture = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-STA", "-File", ".\test-apps\rich\windows.ps1" -PassThru -WindowStyle Hidden
+    $richFixture = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-STA", "-File", ".\test-apps\rich\windows.ps1" -PassThru -WindowStyle Hidden -RedirectStandardOutput $richOutput
     $env:XA11Y_WINDOWS_RICH_PID = "$($richFixture.Id)"
     # Wait for WPF initialization before the AccessKit app takes foreground.
     # Hidden hides the console, not the fixture's native window.
@@ -63,6 +65,8 @@ try {
         }
     } while ($true)
     Write-Host ("Rich fixture window ready after {0:F2}s" -f $richStartup.Elapsed.TotalSeconds)
+    # The first WPF provider on the machine pays the cold load, so log it.
+    Write-Host "Rich fixture: $(Get-Content -Raw $richOutput)"
     Write-Host "Launching xa11y-test-app..."
     $testApp = Start-Process -FilePath (Join-Path $targetBinDir "xa11y-test-app.exe") -ArgumentList "--headless" -PassThru -WindowStyle Hidden
 
@@ -120,6 +124,7 @@ try {
         Stop-Process -Id $richFixture.Id -Force -ErrorAction SilentlyContinue
         Wait-Process -Id $richFixture.Id -Timeout 5 -ErrorAction SilentlyContinue
     }
+    if ($null -ne $richOutput) { Remove-Item $richOutput -ErrorAction SilentlyContinue }
 }
 
 Write-Host "=== Integration tests finished (exit code: $testExit) ==="

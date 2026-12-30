@@ -43,7 +43,8 @@ $long = $window.FindName('Long')
 $long.Text = (('line' + "`r`n") * 1000) + 'needle ' + [char]::ConvertFromUtf32(0x1f600) + ' tail'
 $window.Add_ContentRendered({
     $edit.Select(6, 2)
-    [void](Connect-UiaProvider $window)
+    [Console]::WriteLine("uia_connect_ms=$(Connect-UiaProvider $window)")
+    [Console]::Out.Flush()
     # The harness creates this event and waits on it.
     if ($env:XA11Y_WINDOWS_RICH_READY_EVENT) {
         $ready = [Threading.EventWaitHandle]::OpenExisting($env:XA11Y_WINDOWS_RICH_READY_EVENT)
