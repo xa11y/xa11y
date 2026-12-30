@@ -68,21 +68,17 @@ fn select_backend_from(
             _ if env.display => DesktopBackend::X11,
             _ if capability == "input simulation" => DesktopBackend::Wayland,
             _ => {
-                return Err(Error::Unsupported {
-                    feature: format!(
-                        "{capability}: no usable desktop endpoint; set WAYLAND_DISPLAY or DISPLAY, \
+                return Err(Error::unsupported(format!(
+                    "{capability}: no usable desktop endpoint; set WAYLAND_DISPLAY or DISPLAY, \
                          or set {override_var}=wayland|x11 explicitly"
-                    ),
-                });
+                )));
             }
         },
         "x11" => {
             if !env.display {
-                return Err(Error::Unsupported {
-                    feature: format!(
-                        "{capability}: {override_var}=x11 requires DISPLAY to name an X server"
-                    ),
-                });
+                return Err(Error::unsupported(format!(
+                    "{capability}: {override_var}=x11 requires DISPLAY to name an X server"
+                )));
             }
             DesktopBackend::X11
         }
@@ -93,11 +89,9 @@ fn select_backend_from(
         }
         "wayland" => {
             if !env.wayland_display {
-                return Err(Error::Unsupported {
-                    feature: format!(
+                return Err(Error::unsupported(format!(
                         "{capability}: {override_var}=wayland requires WAYLAND_DISPLAY to name a compositor"
-                    ),
-                });
+                    )));
             }
             DesktopBackend::Wayland
         }

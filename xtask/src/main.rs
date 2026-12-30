@@ -5,6 +5,7 @@ use std::process::{Command, ExitCode};
 mod api;
 mod binding_api;
 mod capabilities_doc;
+mod compat;
 mod parity;
 mod rustdoc_api;
 mod versions;
@@ -52,6 +53,9 @@ COMMANDS:
     sync-capabilities [--check]  Render the xa11y-core capability table into the platform-details page
     check-macos-ffi     Verify xa11y-macos/src/ax.rs only uses safe_* CF/AX wrappers
     check-windows-dpi   Verify coordinate-bearing Win32/UIA calls go through xa11y-windows/src/coords.rs
+    check-public-api [--bless]  Compare the Rust API with bindings/public-api/ (needs cargo-public-api)
+    check-semver        Compare the Rust API with the last release (needs cargo-semver-checks)
+    check-release-level LEVEL  Refuse a non-major release of recorded breaking changes
     check-mcp-stdout    Verify xa11y/src/mcp writes nothing to stdout but protocol
     check-workspace-pins   Verify intra-workspace deps keep their `=` version pins
     check-versions [--expect X.Y.Z]  Verify every release version field (crates, bindings, lockfiles) agrees
@@ -108,6 +112,15 @@ fn main() -> ExitCode {
         "check-workspace-pins" => do_check_workspace_pins(),
         "check-versions" => do_check_versions(rest),
         "check-bindings-parity" => parity::check(&project_root()),
+        "check-public-api" => {
+            heading("Public API snapshot");
+            compat::check_public_api(&project_root(), rest)
+        }
+        "check-semver" => {
+            heading("Compatibility with the last release");
+            compat::check_semver(&project_root())
+        }
+        "check-release-level" => compat::check_release_level(&project_root(), rest),
         "check" => do_check(),
         "help" | "--help" | "-h" => {
             print!("{HELP}");

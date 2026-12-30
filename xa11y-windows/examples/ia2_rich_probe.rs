@@ -437,7 +437,7 @@ fn main() {
                 Some(1),
                 None,
             ) {
-                Err(Error::Unsupported { feature }) if feature.contains("depth 32") => break,
+                Err(Error::Unsupported { feature, .. }) if feature.contains("depth 32") => break,
                 Ok(matches) if matches.is_empty() && std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }

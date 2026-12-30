@@ -163,15 +163,6 @@ impl App {
         self.data.states.focused
     }
 
-    /// Whether this application is the foreground application.
-    ///
-    /// @deprecated Use {@link App.isForeground}. "focused" refers to element
-    /// keyboard focus elsewhere in the API.
-    #[napi(getter)]
-    pub fn focused(&self) -> bool {
-        self.data.states.focused
-    }
-
     /// Create a `Locator` scoped to this application's accessibility tree.
     ///
     /// The locator re-resolves `selector` on every operation, so it always

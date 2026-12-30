@@ -112,11 +112,6 @@ def test_app_is_foreground_matches_element_shape(mock_app):
         mock_app.is_foreground = True
 
 
-def test_app_focused_is_deprecated_alias(mock_app):
-    # `focused` is retained only as a deprecated alias for `is_foreground`; it
-    # must return the same value and emit a DeprecationWarning pointing at the
-    # access site.
-    with pytest.warns(DeprecationWarning):
-        value = mock_app.focused
-    assert value == mock_app.is_foreground
-    assert value is True
+def test_app_has_no_focused(mock_app):
+    # Removed in 1.0: "focused" means element keyboard focus everywhere else.
+    assert not hasattr(mock_app, "focused")

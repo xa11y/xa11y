@@ -3634,7 +3634,9 @@ pub(crate) fn describe_failure(tool: &str, err: &CliError) -> (String, Value) {
         // The range and the text's current length as fields, so a caller
         // holding a stale range sees how long the text is now without
         // parsing the message (tenet 6).
-        CliError::Xa11y(crate::Error::ElementStale { reason, element }) => {
+        CliError::Xa11y(crate::Error::ElementStale {
+            reason, element, ..
+        }) => {
             structured.insert("stale_reason".into(), json!(reason.to_snake_case()));
             structured.insert("element".into(), json!(element));
         }
@@ -5048,15 +5050,14 @@ mod tests {
 
     #[test]
     fn a_diagnosis_reaches_the_structured_payload() {
-        let err = CliError::Xa11y(crate::Error::SelectorNotMatched {
-            selector: "button[name=\"Ok\"]".into(),
-            diagnosis: Some(Box::new(
+        let err = CliError::Xa11y(
+            crate::Error::selector_not_matched("button[name=\"Ok\"]").diagnose(
                 crate::Diagnosis::new()
                     .condition("visible")
                     .last_observed("selector never matched")
                     .candidates(vec!["button \"OK\"".to_string()]),
-            )),
-        });
+            ),
+        );
         let (text, structured) = describe_failure("find", &err);
         assert!(text.contains("button"), "{text}");
         assert_eq!(structured["kind"], "no_match");

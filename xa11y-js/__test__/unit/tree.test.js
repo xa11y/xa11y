@@ -132,7 +132,7 @@ test('App.dump() matches Element.dump() on the app root', async () => {
   assert.equal(fromApp, fromElement);
 });
 
-// ── App.isForeground / App.focused ─────────────────────────────────────────
+// ── App.isForeground ─────────────────────────────────────────────────────────
 
 test('App.isForeground is true for the mock foreground app', () => {
   // The mock reports its root as the foreground app and `_makeTestApp`
@@ -142,10 +142,8 @@ test('App.isForeground is true for the mock foreground app', () => {
   assert.equal(app.isForeground, true);
 });
 
-test('App.focused is a deprecated alias equal to isForeground', () => {
-  const app = mockApp();
-  assert.equal(app.focused, app.isForeground);
-  assert.equal(app.focused, true);
+test('App.focused is gone: "focused" means element keyboard focus', () => {
+  assert.equal('focused' in mockApp(), false);
 });
 
 // ── Locator.tree() / Locator.dump() ────────────────────────────────────────

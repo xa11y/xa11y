@@ -33,7 +33,7 @@ use crate::api::{ApiSurface, ApiType, Member, TypeKind};
 ///
 /// When rustdoc bumps the format, add the new version here after checking
 /// that the fields this module reads (`index`, `inner.{module,use,struct,
-/// enum,trait,impl,function}`, `visibility`, `docs`) still mean the same
+/// enum,variant,trait,impl,function}`, `visibility`, `docs`, `attrs`) still mean the same
 /// thing. Failing closed is deliberate: a silently mis-parsed API surface
 /// would report "all mirrored" for an API it never actually read.
 pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[60, 61, 62];
@@ -94,6 +94,19 @@ fn docs_present(item: &Value) -> bool {
     item.get("docs")
         .and_then(|d| d.as_str())
         .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn is_non_exhaustive(item: &Value) -> bool {
+    item.get("attrs")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("non_exhaustive")))
+}
+
+/// Is this a variant with named fields (`Timeout { elapsed, .. }`)?
+fn has_named_fields(variant: &Value) -> bool {
+    variant
+        .pointer("/inner/variant/kind/struct")
+        .is_some_and(|s| s.is_object())
 }
 
 /// The single key of an item's `inner` object (`"struct"`, `"function"`, …).
@@ -263,7 +276,10 @@ fn members_of(index: &serde_json::Map<String, Value>, type_id: u64) -> (TypeKind
         for vid in variant_ids {
             if let Some(v) = index.get(&vid.to_string()) {
                 if let Some(name) = v.get("name").and_then(|n| n.as_str()) {
-                    members.push(Member::field(name, docs_present(v)));
+                    let mut member = Member::field(name, docs_present(v));
+                    member.closed_variant =
+                        is_non_exhaustive(item) && has_named_fields(v) && !is_non_exhaustive(v);
+                    members.push(member);
                 }
             }
         }

@@ -1,0 +1,138 @@
+pub mod xa11y
+pub use xa11y::Anchor
+pub use xa11y::Annotated
+pub use xa11y::AnnouncementInfo
+pub use xa11y::AnnouncementOrigin
+pub use xa11y::App
+pub use xa11y::AutoScrollOutcome
+pub use xa11y::CancelToken
+pub use xa11y::Capabilities
+pub use xa11y::Capability
+pub use xa11y::Capture
+pub use xa11y::CaptureError
+pub use xa11y::CaptureOptions
+pub use xa11y::CaptureRegion
+pub use xa11y::CaptureStats
+pub use xa11y::CaptureStep
+pub use xa11y::CapturedNode
+pub use xa11y::CapturedRelation
+pub use xa11y::CapturedText
+pub use xa11y::CellInfo
+pub use xa11y::CellKind
+pub use xa11y::ClickOptions
+pub use xa11y::ClickTarget
+pub use xa11y::CollectionInfo
+pub use xa11y::Color
+pub use xa11y::Count
+pub use xa11y::DEFAULT_EVENT_BUFFER
+pub use xa11y::DEFAULT_TIMEOUT_ENV_VAR
+pub use xa11y::Delivery
+pub use xa11y::Diagnosis
+pub use xa11y::DragOptions
+pub use xa11y::Element
+pub use xa11y::ElementData
+pub use xa11y::ElementState
+pub use xa11y::Error
+pub use xa11y::Event
+pub use xa11y::EventKind
+pub use xa11y::FindOptions
+pub use xa11y::HeaderKind
+pub use xa11y::HiddenReason
+pub use xa11y::InputProvider
+pub use xa11y::InputSim
+pub use xa11y::IntoPoint
+pub use xa11y::Key
+pub use xa11y::Keyboard
+pub use xa11y::Landmark
+pub use xa11y::LegendEntry
+pub use xa11y::LiveRegionInfo
+pub use xa11y::Locator
+pub use xa11y::Mouse
+pub use xa11y::MouseButton
+pub use xa11y::NativeObject
+pub use xa11y::NodeIdentity
+pub use xa11y::Omission
+pub use xa11y::OmissionReason
+pub use xa11y::Platform
+pub use xa11y::Point
+pub use xa11y::PointerTargetDiagnosis
+pub use xa11y::Politeness
+pub use xa11y::RawPlatformData
+pub use xa11y::Rect
+pub use xa11y::Relation
+pub use xa11y::RelationKind
+pub use xa11y::RelationTarget
+pub use xa11y::Result
+pub use xa11y::Role
+pub use xa11y::RowInfo
+pub use xa11y::Screenshot
+pub use xa11y::ScreenshotProvider
+pub use xa11y::ScrollDelta
+pub use xa11y::ShellSurface
+pub use xa11y::ShellSurfaceKind
+pub use xa11y::StaleReason
+pub use xa11y::StateFlag
+pub use xa11y::StateSet
+pub use xa11y::SubscribeOptions
+pub use xa11y::Subscription
+pub use xa11y::SubscriptionIter
+pub use xa11y::Support
+pub use xa11y::TableInfo
+pub use xa11y::Text
+pub use xa11y::TextAttributes
+pub use xa11y::TextChange
+pub use xa11y::TextChangeKind
+pub use xa11y::TextLines
+pub use xa11y::TextRange
+pub use xa11y::TextRun
+pub use xa11y::TextRuns
+pub use xa11y::TextScript
+pub use xa11y::TextUnit
+pub use xa11y::Toggled
+pub use xa11y::TreeNode
+pub use xa11y::Truncation
+pub use xa11y::anchor_point
+pub use xa11y::capture
+pub use xa11y::default_timeout
+pub use xa11y::identity
+pub use xa11y::input
+pub use xa11y::is_bidi_control
+pub use xa11y::point_for
+pub use xa11y::screenshot
+pub use xa11y::semantics
+pub use xa11y::set_default_timeout
+pub use xa11y::strip_bidi
+pub use xa11y::strip_bidi_opt
+pub use xa11y::table
+pub use xa11y::text_api
+pub const xa11y::MAX_ANNOTATIONS: usize
+pub trait xa11y::AppExt: core::marker::Sized
+pub fn xa11y::AppExt::by_name(&str, core::time::Duration) -> xa11y_core::error::Result<Self>
+pub fn xa11y::AppExt::by_pid(u32, core::time::Duration) -> xa11y_core::error::Result<Self>
+pub fn xa11y::AppExt::find<F>(core::time::Duration, F) -> xa11y_core::error::Result<Self> where F: core::ops::function::Fn(&xa11y_core::element::ElementData) -> bool
+pub fn xa11y::AppExt::foreground(core::time::Duration) -> xa11y_core::error::Result<Self>
+pub fn xa11y::AppExt::list() -> xa11y_core::error::Result<alloc::vec::Vec<Self>>
+pub fn xa11y::AppExt::try_find<F>(core::time::Duration, F) -> xa11y_core::error::Result<Self> where F: core::ops::function::Fn(&xa11y_core::element::ElementData) -> xa11y_core::error::Result<bool>
+impl xa11y::AppExt for xa11y_core::app::App
+pub fn xa11y_core::app::App::by_name(&str, core::time::Duration) -> xa11y_core::error::Result<Self>
+pub fn xa11y_core::app::App::by_pid(u32, core::time::Duration) -> xa11y_core::error::Result<Self>
+pub fn xa11y_core::app::App::find<F>(core::time::Duration, F) -> xa11y_core::error::Result<Self> where F: core::ops::function::Fn(&xa11y_core::element::ElementData) -> bool
+pub fn xa11y_core::app::App::foreground(core::time::Duration) -> xa11y_core::error::Result<Self>
+pub fn xa11y_core::app::App::list() -> xa11y_core::error::Result<alloc::vec::Vec<Self>>
+pub fn xa11y_core::app::App::try_find<F>(core::time::Duration, F) -> xa11y_core::error::Result<Self> where F: core::ops::function::Fn(&xa11y_core::element::ElementData) -> xa11y_core::error::Result<bool>
+pub trait xa11y::ShellSurfaceExt: core::marker::Sized
+pub fn xa11y::ShellSurfaceExt::by_kind(xa11y_core::shell::ShellSurfaceKind, core::time::Duration) -> xa11y_core::error::Result<Self>
+pub fn xa11y::ShellSurfaceExt::list() -> xa11y_core::error::Result<alloc::vec::Vec<Self>>
+impl xa11y::ShellSurfaceExt for xa11y_core::shell::ShellSurface
+pub fn xa11y_core::shell::ShellSurface::by_kind(xa11y_core::shell::ShellSurfaceKind, core::time::Duration) -> xa11y_core::error::Result<Self>
+pub fn xa11y_core::shell::ShellSurface::list() -> xa11y_core::error::Result<alloc::vec::Vec<Self>>
+pub fn xa11y::capabilities() -> xa11y_core::error::Result<xa11y_core::capabilities::Capabilities>
+pub fn xa11y::capabilities_for_backend(core::option::Option<xa11y_core::capabilities::Platform>, core::option::Option<&str>, core::option::Option<&str>) -> xa11y_core::error::Result<xa11y_core::capabilities::Capabilities>
+pub fn xa11y::capabilities_with(core::option::Option<xa11y_core::capabilities::Platform>, core::option::Option<&str>) -> xa11y_core::error::Result<xa11y_core::capabilities::Capabilities>
+pub fn xa11y::input_sim() -> xa11y_core::error::Result<xa11y_core::input::InputSim>
+pub fn xa11y::provider_for_backend(&str) -> xa11y_core::error::Result<alloc::rcs::arc::Arc<dyn xa11y_core::provider::Provider>>
+pub fn xa11y::screenshot() -> xa11y_core::error::Result<xa11y_core::screenshot::Screenshot>
+pub fn xa11y::screenshot_annotated(core::option::Option<xa11y_core::element::Rect>, &[xa11y_core::locator::Locator]) -> xa11y_core::error::Result<xa11y_core::screenshot::legend::Annotated>
+pub fn xa11y::screenshot_annotated_region(core::option::Option<xa11y_core::screenshot::region::CaptureRegion>, &[xa11y_core::locator::Locator]) -> xa11y_core::error::Result<xa11y_core::screenshot::legend::Annotated>
+pub fn xa11y::screenshot_element(&xa11y_core::element::Element) -> xa11y_core::error::Result<xa11y_core::screenshot::Screenshot>
+pub fn xa11y::screenshot_region(impl core::convert::Into<xa11y_core::screenshot::region::CaptureRegion>) -> xa11y_core::error::Result<xa11y_core::screenshot::Screenshot>

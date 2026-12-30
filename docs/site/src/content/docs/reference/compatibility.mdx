@@ -1,0 +1,62 @@
+---
+title: Compatibility
+description: What a xa11y version number promises from 1.0 on, and which changes can arrive in a patch, minor, or major release.
+pageType: reference
+---
+
+{/* DIATAXIS: reference — a factual description of the machinery, structured for
+    lookup rather than for reading through. Neutral and complete. No task
+    narratives, no rationale, no teaching. */}
+
+From 1.0, xa11y follows [Semantic Versioning](https://semver.org). The Rust crate, the Python and JavaScript packages, the CLI, and the MCP server share one version number. A breaking change to any of them needs a new major version.
+
+## The rule
+
+A change is **breaking** when it stops correct code from getting the right result. That includes code that no longer compiles.
+
+A change that replaces a wrong result with a right one is a fix, even when code had come to depend on the wrong result. The release notes describe each one.
+
+## What each release can contain
+
+| Change | Release |
+| --- | --- |
+| Remove or rename a public function, method, property, or type | Major |
+| Remove or rename an exception class, an error code, a role, or an event kind | Major |
+| Remove or change selector syntax | Major |
+| Remove or rename a CLI flag or command, an MCP tool, or a field in their JSON output | Major |
+| Change what an action does, a default value, or a unit | Major |
+| Refuse a call that used to work correctly | Major |
+| Add a function, a type, an optional parameter, or a field on a result | Minor |
+| Add a role, an event kind, an error, a key, or any other value to an open set | Minor |
+| Report a property, a state, or an event on a platform that did not report it | Minor |
+| Deprecate something | Minor |
+| Raise the minimum Rust, Python, or Node.js version, or drop an operating system release | Minor |
+| Correct a role, a state, a name, or a value that was reported wrongly | Minor or patch |
+| Refuse a call that used to do the wrong thing silently | Minor or patch |
+| Fix a crash, a hang, or a leak | Patch |
+| Make something faster | Patch |
+
+A deprecated item keeps working until the next major version.
+
+## Values you should expect to grow
+
+Roles, event kinds, and error types are open sets. A minor release can add to them.
+
+| Language | How to handle a new value |
+| --- | --- |
+| Rust | Open sets are `#[non_exhaustive]` enums, so a `match` needs a `_` arm. An `Error` variant with fields needs a trailing `..` in its pattern. |
+| Python | `except XA11yError` catches exceptions added later. |
+| JavaScript | `instanceof XA11yError` matches errors added later. |
+
+## What is not covered
+
+| Item | Status |
+| --- | --- |
+| The contents of `raw` | Passed through from the platform. Keys and values follow the operating system and the toolkit. |
+| The text of an error message, `dump()` output, and CLI output not printed as JSON | Written for people. Use the structured fields. |
+| Which element comes first when a selector matches several | Usually document order. It can change when an application or a query strategy does. |
+| The accessibility tree of an application | Set by that application and its toolkit. |
+| `xa11y-core`, `xa11y-linux`, `xa11y-macos`, `xa11y-windows` | Published so that `xa11y` can depend on them. Use the same items through `xa11y`. |
+| Your own `Provider`, `InputProvider`, or `ScreenshotProvider` | These traits gain required methods in minor releases. |
+| Rust items marked `#[doc(hidden)]` | Internal. |
+| `pytest-xa11y` and `strands-xa11y` | Versioned separately. |

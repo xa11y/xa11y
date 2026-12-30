@@ -23,6 +23,14 @@ exclude = [
 ]
 resolver = "2"
 
+# Set when a breaking change lands, to the version it breaks from. It tells
+# `cargo xtask check-semver` the break is intended and makes the publish
+# workflow refuse anything but a major release. It expires by itself: once that
+# release bumps the version, it no longer matches. See "Compatibility" in
+# AGENTS.md.
+[workspace.metadata.compat]
+allow-breaking-since = "0.17.2"
+
 [workspace.package]
 version = "0.17.2"
 edition = "2021"

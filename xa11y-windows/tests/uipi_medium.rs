@@ -106,7 +106,7 @@ fn child(result_file: &str) {
         .expect("input backend")
         .pointer_move(centre)
     {
-        Err(Error::PermissionDenied { instructions }) => format!("refused: {instructions}"),
+        Err(Error::PermissionDenied { instructions, .. }) => format!("refused: {instructions}"),
         Ok(()) => "sent".to_string(),
         Err(e) => format!("error: {e}"),
     };

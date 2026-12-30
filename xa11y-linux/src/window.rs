@@ -129,9 +129,9 @@ impl WindowManager {
         match &self.backend {
             WindowBackend::X11(backend) => backend.client_origin(pid, title),
             WindowBackend::Sway(_) => Ok(None),
-            WindowBackend::Unavailable(reason) => Err(Error::Unsupported {
-                feature: format!("X11 client origin: {reason}"),
-            }),
+            WindowBackend::Unavailable(reason) => {
+                Err(Error::unsupported(format!("X11 client origin: {reason}")))
+            }
         }
     }
 
@@ -163,9 +163,9 @@ impl WindowManager {
     pub(crate) fn minimize(&self, element: &ElementData) -> Result<()> {
         match &self.backend {
             WindowBackend::X11(backend) => backend.minimize(element),
-            WindowBackend::Sway(_) => Err(Error::Unsupported {
-                feature: "minimize: Sway has no minimized window state".to_string(),
-            }),
+            WindowBackend::Sway(_) => Err(Error::unsupported(
+                "minimize: Sway has no minimized window state",
+            )),
             WindowBackend::Unavailable(reason) => Err(window_unavailable(reason)),
         }
     }
@@ -173,10 +173,9 @@ impl WindowManager {
     pub(crate) fn maximize(&self, element: &ElementData) -> Result<()> {
         match &self.backend {
             WindowBackend::X11(backend) => backend.maximize(element),
-            WindowBackend::Sway(_) => Err(Error::Unsupported {
-                feature: "maximize: Sway has no maximized state distinct from fullscreen"
-                    .to_string(),
-            }),
+            WindowBackend::Sway(_) => Err(Error::unsupported(
+                "maximize: Sway has no maximized state distinct from fullscreen",
+            )),
             WindowBackend::Unavailable(reason) => Err(window_unavailable(reason)),
         }
     }
@@ -223,9 +222,7 @@ impl WindowManager {
 }
 
 fn window_unavailable(reason: &str) -> Error {
-    Error::Unsupported {
-        feature: format!("native Linux window management: {reason}"),
-    }
+    Error::unsupported(format!("native Linux window management: {reason}"))
 }
 
 const SWAY_IPC_MAGIC: &[u8; 6] = b"i3-ipc";
@@ -276,11 +273,9 @@ fn sway_server_identity(stream: &UnixStream) -> Result<ServerIdentity> {
 
 fn process_start(pid: u32) -> Result<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|error| {
-        Error::Unsupported {
-            feature: format!(
-                "native window identity: process {pid} is no longer available: {error}"
-            ),
-        }
+        Error::unsupported(format!(
+            "native window identity: process {pid} is no longer available: {error}"
+        ))
     })?;
     let (_, fields) = stat.rsplit_once(") ").ok_or_else(|| {
         Error::platform(
@@ -301,11 +296,9 @@ fn process_start(pid: u32) -> Result<u64> {
 }
 
 fn lost_identity(backend: &str, handle: u64) -> Error {
-    Error::Unsupported {
-        feature: format!(
-            "native {backend} window identity was lost for accessibility handle {handle}"
-        ),
-    }
+    Error::unsupported(format!(
+        "native {backend} window identity was lost for accessibility handle {handle}"
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -320,26 +313,25 @@ struct SwayCandidate {
 
 impl SwayWindowBackend {
     fn new() -> Result<Self> {
-        let protocol_version =
-            advertised_wlr_foreign_toplevel_version()?.ok_or_else(|| Error::Unsupported {
-                feature: "native Wayland window management: compositor does not advertise \
-                          zwlr_foreign_toplevel_manager_v1"
-                    .to_string(),
-            })?;
+        let protocol_version = advertised_wlr_foreign_toplevel_version()?.ok_or_else(|| {
+            Error::unsupported(
+                "native Wayland window management: compositor does not advertise \
+                          zwlr_foreign_toplevel_manager_v1",
+            )
+        })?;
         let socket = std::env::var_os("SWAYSOCK")
             .map(PathBuf::from)
-            .ok_or_else(|| Error::Unsupported {
-                feature: "native Wayland window management: the initial supported compositor is \
-                          Sway and SWAYSOCK is not set"
-                    .to_string(),
+            .ok_or_else(|| {
+                Error::unsupported(
+                    "native Wayland window management: the initial supported compositor is \
+                          Sway and SWAYSOCK is not set",
+                )
             })?;
         if !socket.exists() {
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "native Wayland window management: SWAYSOCK {} does not exist",
-                    socket.display()
-                ),
-            });
+            return Err(Error::unsupported(format!(
+                "native Wayland window management: SWAYSOCK {} does not exist",
+                socket.display()
+            )));
         }
         Ok(Self {
             socket,
@@ -350,10 +342,9 @@ impl SwayWindowBackend {
 
     fn facts(&self, element: &ElementData) -> Result<WindowFacts> {
         if self.protocol_version == 0 {
-            return Err(Error::Unsupported {
-                feature: "native Wayland window management: invalid wlr foreign-toplevel protocol version 0"
-                    .to_string(),
-            });
+            return Err(Error::unsupported(
+                "native Wayland window management: invalid wlr foreign-toplevel protocol version 0",
+            ));
         }
         let target = self.bind(element)?;
         let mut actions = vec!["activate", "enter_fullscreen", "restore", "close"];
@@ -393,9 +384,9 @@ impl SwayWindowBackend {
     fn move_to(&self, element: &ElementData, x: i32, y: i32) -> Result<()> {
         let target = self.resolve(element)?;
         if !target.floating {
-            return Err(Error::Unsupported {
-                feature: "move_to: Sway only positions floating windows".to_string(),
-            });
+            return Err(Error::unsupported(
+                "move_to: Sway only positions floating windows",
+            ));
         }
         self.command(element, target.id, &format!("move position {x} {y}"))
     }
@@ -403,9 +394,9 @@ impl SwayWindowBackend {
     fn resize_to(&self, element: &ElementData, width: u32, height: u32) -> Result<()> {
         let target = self.resolve(element)?;
         if !target.floating {
-            return Err(Error::Unsupported {
-                feature: "resize_to: Sway only sizes floating windows".to_string(),
-            });
+            return Err(Error::unsupported(
+                "resize_to: Sway only sizes floating windows",
+            ));
         }
         self.command(
             element,
@@ -466,8 +457,8 @@ impl SwayWindowBackend {
         {
             return self.resolve(element);
         }
-        let pid = element.pid.ok_or_else(|| Error::Unsupported {
-            feature: "native Wayland window identity: AT-SPI target has no process id".to_string(),
+        let pid = element.pid.ok_or_else(|| {
+            Error::unsupported("native Wayland window identity: AT-SPI target has no process id")
         })?;
         let (tree, server_identity) = self.request(SWAY_IPC_GET_TREE, &[], None)?;
         let mut candidates = Vec::new();
@@ -539,10 +530,9 @@ impl SwayWindowBackend {
         stream.set_write_timeout(timeout).map_err(sway_io)?;
         let server_identity = sway_server_identity(&stream)?;
         if expected.is_some_and(|identity| identity != server_identity) {
-            return Err(Error::Unsupported {
-                feature: "native Wayland window identity: Sway compositor session changed"
-                    .to_string(),
-            });
+            return Err(Error::unsupported(
+                "native Wayland window identity: Sway compositor session changed",
+            ));
         }
         let length = u32::try_from(payload.len())
             .map_err(|_| Error::invalid_action_data("Sway IPC request is too large"))?;
@@ -662,11 +652,9 @@ fn choose_sway_candidate(
         return Ok(candidates[0].clone());
     }
     if candidates.is_empty() {
-        return Err(Error::Unsupported {
-            feature: format!(
-                "native Wayland window identity: no Sway toplevel has process id {pid}"
-            ),
-        });
+        return Err(Error::unsupported(format!(
+            "native Wayland window identity: no Sway toplevel has process id {pid}"
+        )));
     }
     if let Some(expected) = bounds {
         let by_bounds: Vec<&SwayCandidate> = candidates
@@ -679,7 +667,7 @@ fn choose_sway_candidate(
             .collect();
         if by_bounds.len() == 1 {
             if title.is_some_and(|title| by_bounds[0].title.as_deref() != Some(title)) {
-                return Err(Error::Unsupported { feature: format!("native Wayland window identity is ambiguous: process {pid} has conflicting title and geometry") });
+                return Err(Error::unsupported(format!("native Wayland window identity is ambiguous: process {pid} has conflicting title and geometry")));
             }
             return Ok(by_bounds[0].clone());
         }
@@ -702,12 +690,10 @@ fn choose_sway_candidate(
             return Ok(by_title[0].clone());
         }
     }
-    Err(Error::Unsupported {
-        feature: format!(
-            "native Wayland window identity is ambiguous: process {pid} owns {} Sway toplevels",
-            candidates.len()
-        ),
-    })
+    Err(Error::unsupported(format!(
+        "native Wayland window identity is ambiguous: process {pid} owns {} Sway toplevels",
+        candidates.len()
+    )))
 }
 
 fn bound_sway_candidate(
@@ -1005,9 +991,9 @@ impl X11WindowBackend {
         if self.supports(atom) {
             Ok(())
         } else {
-            Err(Error::Unsupported {
-                feature: format!("{feature}: the X11 window manager does not advertise it"),
-            })
+            Err(Error::unsupported(format!(
+                "{feature}: the X11 window manager does not advertise it"
+            )))
         }
     }
 
@@ -1021,21 +1007,19 @@ impl X11WindowBackend {
             return self.resolve(conn, element);
         }
         self.drain_destroy_events(conn)?;
-        let pid = element.pid.ok_or_else(|| Error::Unsupported {
-            feature: "native X11 window identity: AT-SPI target has no process id".to_string(),
+        let pid = element.pid.ok_or_else(|| {
+            Error::unsupported("native X11 window identity: AT-SPI target has no process id")
         })?;
         let clients = self.top_level_windows(conn)?;
         if clients.is_empty() {
-            return Err(Error::Unsupported {
-                feature: if self.has_window_manager {
-                    "native X11 window identity: the window manager exposes no _NET_CLIENT_LIST"
-                        .to_string()
-                } else {
-                    "native X11 window identity: no window manager is running and the root \
+            return Err(Error::unsupported(if self.has_window_manager {
+                "native X11 window identity: the window manager exposes no _NET_CLIENT_LIST"
+                    .to_string()
+            } else {
+                "native X11 window identity: no window manager is running and the root \
                      window has no mapped top-level children"
-                        .to_string()
-                },
-            });
+                    .to_string()
+            }));
         }
         // Subscribe before reading candidate properties. A destruction after
         // this point is observable even when the XID is immediately reused.
@@ -1176,13 +1160,11 @@ impl X11WindowBackend {
         } else {
             "no window manager is running, so nothing provides _NET_CLOSE_WINDOW"
         };
-        Error::Unsupported {
-            feature: format!(
-                "close: no X11 close mechanism is available: {manager}, and client window \
+        Error::unsupported(format!(
+            "close: no X11 close mechanism is available: {manager}, and client window \
                  {window:#x} does not list WM_DELETE_WINDOW in WM_PROTOCOLS (xa11y does not \
                  force-close with XKillClient)"
-            ),
-        }
+        ))
     }
 
     /// Select [`client_event_mask`] on each of `windows`. A selection
@@ -1674,9 +1656,9 @@ impl X11WindowBackend {
 
     fn minimize(&self, element: &ElementData) -> Result<()> {
         if !self.has_window_manager {
-            return Err(Error::Unsupported {
-                feature: "minimize: no ICCCM/EWMH window manager is active".to_string(),
-            });
+            return Err(Error::unsupported(
+                "minimize: no ICCCM/EWMH window manager is active",
+            ));
         }
         // Keep the entry verbs distinct and absolute. Some window managers
         // preserve EWMH fullscreen/maximized atoms while iconifying, which
@@ -1715,11 +1697,9 @@ impl X11WindowBackend {
         if !self.supports_state(self.atoms.net_wm_state_max_horz)
             || !self.supports_state(self.atoms.net_wm_state_max_vert)
         {
-            return Err(Error::Unsupported {
-                feature:
-                    "maximize: the X11 window manager does not advertise both maximized states"
-                        .to_string(),
-            });
+            return Err(Error::unsupported(
+                "maximize: the X11 window manager does not advertise both maximized states",
+            ));
         }
         let mut sent = Sent::default();
         sent.step(self.change_state(element, STATE_REMOVE, self.atoms.net_wm_state_fullscreen, 0))?;
@@ -1733,10 +1713,9 @@ impl X11WindowBackend {
 
     fn enter_fullscreen(&self, element: &ElementData) -> Result<()> {
         if !self.supports_state(self.atoms.net_wm_state_fullscreen) {
-            return Err(Error::Unsupported {
-                feature: "enter_fullscreen: the X11 window manager does not advertise fullscreen"
-                    .to_string(),
-            });
+            return Err(Error::unsupported(
+                "enter_fullscreen: the X11 window manager does not advertise fullscreen",
+            ));
         }
         let mut sent = Sent::default();
         sent.step(self.change_state(
@@ -1954,25 +1933,21 @@ fn choose_candidate(
             .zip(only.bounds)
             .is_some_and(|(expected, actual)| rect_near(actual, expected, 2));
         if title_conflicts && !bounds_agree {
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "native X11 window identity: the only top-level window of process {pid} \
+            return Err(Error::unsupported(format!(
+                "native X11 window identity: the only top-level window of process {pid} \
                      is {:#x} titled {:?}, which matches neither the title {:?} nor the \
                      geometry of the target (the target's own window may be unmapped)",
-                    only.window,
-                    only.title.as_deref().unwrap_or_default(),
-                    title.unwrap_or_default(),
-                ),
-            });
+                only.window,
+                only.title.as_deref().unwrap_or_default(),
+                title.unwrap_or_default(),
+            )));
         }
         return Ok(only.window);
     }
     if candidates.is_empty() {
-        return Err(Error::Unsupported {
-            feature: format!(
-                "native X11 window identity: no top-level client window has process id {pid}"
-            ),
-        });
+        return Err(Error::unsupported(format!(
+            "native X11 window identity: no top-level client window has process id {pid}"
+        )));
     }
 
     if let Some(expected) = bounds {
@@ -1986,7 +1961,7 @@ fn choose_candidate(
             .collect();
         if by_bounds.len() == 1 {
             if title.is_some_and(|title| by_bounds[0].title.as_deref() != Some(title)) {
-                return Err(Error::Unsupported { feature: format!("native X11 window identity is ambiguous: process {pid} has conflicting title and geometry") });
+                return Err(Error::unsupported(format!("native X11 window identity is ambiguous: process {pid} has conflicting title and geometry")));
             }
             return Ok(by_bounds[0].window);
         }
@@ -2015,12 +1990,10 @@ fn choose_candidate(
         }
     }
 
-    Err(Error::Unsupported {
-        feature: format!(
-            "native X11 window identity is ambiguous: process {pid} owns {} candidate windows",
-            candidates.len()
-        ),
-    })
+    Err(Error::unsupported(format!(
+        "native X11 window identity is ambiguous: process {pid} owns {} candidate windows",
+        candidates.len()
+    )))
 }
 
 fn rect_near(actual: Rect, expected: Rect, tolerance: i32) -> bool {

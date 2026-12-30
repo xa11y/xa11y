@@ -201,9 +201,9 @@ impl LinuxScreenshot {
             .deserialize()
             .map_err(|e| Error::platform(-1, format!("portal Response deserialize: {e}")))?;
         if response != 0 {
-            return Err(Error::PermissionDenied {
-                instructions: format!("xdg-desktop-portal Screenshot denied (response={response})"),
-            });
+            return Err(Error::permission_denied(format!(
+                "xdg-desktop-portal Screenshot denied (response={response})"
+            )));
         }
         let uri_val = results
             .get("uri")

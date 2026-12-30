@@ -393,13 +393,11 @@ impl WindowsProvider {
                 .get(&handle)
                 .map(|identity| identity.pid.to_string())
                 .unwrap_or_else(|| "unknown".to_string());
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "handle {handle} is a synthesized Application node (pid {pid}) with no \
+            return Err(Error::unsupported(format!(
+                "handle {handle} is a synthesized Application node (pid {pid}) with no \
                      live UIA element; enumerate the process's windows via `App::windows` \
                      and act on a window child"
-                ),
-            });
+            )));
         }
         self.handle_cache
             .lock()
@@ -2123,20 +2121,16 @@ fn runtime_id_error(
     use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
 
     if code == E_ACCESSDENIED {
-        return Error::PermissionDenied {
-            instructions: format!("{message}. Check access to the target process."),
-        };
+        return Error::permission_denied(format!("{message}. Check access to the target process."));
     }
     if code == E_FAIL {
         if let Some((pid, caller, target)) = higher_target() {
-            return Error::PermissionDenied {
-                instructions: format!(
+            return Error::permission_denied(format!(
                     "{message}. Target pid {pid} runs at {} integrity and this process at {} integrity. \
                      Run both at the same integrity level or skip this target.",
                     integrity_name(target),
                     integrity_name(caller),
-                ),
-            };
+                ));
         }
     }
     Error::platform(i64::from(code.0), message)
@@ -4884,10 +4878,7 @@ fn format_hwnd(hwnd: HWND) -> String {
 /// (tenet 1), exactly as the `activate` path below does.
 fn pattern_acquisition_error(err: &windows::core::Error, verb: &str, role: Role) -> Error {
     if is_pattern_absent(err) {
-        Error::ActionNotSupported {
-            action: verb.to_string(),
-            role,
-        }
+        Error::action_not_supported(verb.to_string(), role)
     } else {
         Error::platform(
             err.code().0 as i64,
@@ -4937,10 +4928,7 @@ fn ensure_top_level_window_target(
     if is_top_level_window_control(element)? {
         Ok(())
     } else {
-        Err(Error::ActionNotSupported {
-            action: action.to_string(),
-            role,
-        })
+        Err(Error::action_not_supported(action.to_string(), role))
     }
 }
 
@@ -5033,15 +5021,13 @@ fn value_offset_of_prefix(value: &str, prefix: &str) -> Result<usize> {
     if value.starts_with(prefix) {
         Ok(prefix.chars().count())
     } else {
-        Err(Error::Unsupported {
-            feature: format!(
-                "type_text at the caret: the control's TextPattern text before the caret \
+        Err(Error::unsupported(format!(
+            "type_text at the caret: the control's TextPattern text before the caret \
                  ({} UTF-16 units) is not a prefix of its ValuePattern value ({} UTF-16 \
                  units), so the caret has no position in the value; nothing was written",
-                xa11y_core::text_api::utf16_len(prefix),
-                xa11y_core::text_api::utf16_len(value),
-            ),
-        })
+            xa11y_core::text_api::utf16_len(prefix),
+            xa11y_core::text_api::utf16_len(value),
+        )))
     }
 }
 
@@ -5396,12 +5382,10 @@ impl Provider for WindowsProvider {
             other => other,
         })?;
         if rid.is_empty() {
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "identity of {}: its UIA provider reports no RuntimeId",
-                    xa11y_core::error::stale_subject(element)
-                ),
-            });
+            return Err(Error::unsupported(format!(
+                "identity of {}: its UIA provider reports no RuntimeId",
+                xa11y_core::error::stale_subject(element)
+            )));
         }
         // The pid alone can be reused; its creation time names the process
         // instance. A process that cannot be opened keeps `None`, which still
@@ -5550,13 +5534,12 @@ impl Provider for WindowsProvider {
     // connects, so there is no switch to set.
     fn enable_web_accessibility(&self, _app: &ElementData) -> Result<()> {
         uia_gate("enable_web_accessibility")?;
-        Err(Error::Unsupported {
-            feature: "enable_web_accessibility on Windows: Chromium and Electron build \
+        Err(Error::unsupported(
+            "enable_web_accessibility on Windows: Chromium and Electron build \
                 their web accessibility tree on their own when a UI Automation client \
                 connects, so there is no switch to set. If web content is still missing, \
-                relaunch the app with `--force-renderer-accessibility`."
-                .to_string(),
-        })
+                relaunch the app with `--force-renderer-accessibility`.",
+        ))
     }
 
     /// Enumerate the Windows shell surfaces by classifying the UIA desktop
@@ -6735,10 +6718,7 @@ impl Provider for WindowsProvider {
                 return Ok(());
             }
         }
-        Err(Error::ActionNotSupported {
-            action: "press".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("press", element.role))
     }
 
     fn focus(&self, element: &ElementData) -> Result<()> {
@@ -6779,10 +6759,7 @@ impl Provider for WindowsProvider {
             })?;
             return Ok(());
         }
-        Err(Error::ActionNotSupported {
-            action: "toggle".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("toggle", element.role))
     }
 
     fn select(&self, element: &ElementData) -> Result<()> {
@@ -6803,10 +6780,7 @@ impl Provider for WindowsProvider {
             })?;
             return Ok(());
         }
-        Err(Error::ActionNotSupported {
-            action: "select".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("select", element.role))
     }
 
     fn expand(&self, element: &ElementData) -> Result<()> {
@@ -6822,10 +6796,7 @@ impl Provider for WindowsProvider {
                 .map_err(|e| Error::platform(e.code().0 as i64, format!("Expand failed: {}", e)))?;
             return Ok(());
         }
-        Err(Error::ActionNotSupported {
-            action: "expand".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("expand", element.role))
     }
 
     fn collapse(&self, element: &ElementData) -> Result<()> {
@@ -6842,10 +6813,7 @@ impl Provider for WindowsProvider {
             })?;
             return Ok(());
         }
-        Err(Error::ActionNotSupported {
-            action: "collapse".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("collapse", element.role))
     }
 
     fn show_menu(&self, element: &ElementData) -> Result<()> {
@@ -6862,10 +6830,7 @@ impl Provider for WindowsProvider {
         // action list starts claiming a verb that silently does nothing
         // (tenet 3). The tray-icon context menu stays an explicit `InputSim`
         // right-click composition.
-        Err(Error::ActionNotSupported {
-            action: "show_menu".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("show_menu", element.role))
     }
 
     fn increment(&self, element: &ElementData) -> Result<()> {
@@ -6898,10 +6863,7 @@ impl Provider for WindowsProvider {
                 .map_err(|e| Error::platform(e.code().0 as i64, "Increment failed"))?;
             return Ok(());
         }
-        Err(Error::ActionNotSupported {
-            action: "increment".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("increment", element.role))
     }
 
     fn decrement(&self, element: &ElementData) -> Result<()> {
@@ -6934,10 +6896,7 @@ impl Provider for WindowsProvider {
                 .map_err(|e| Error::platform(e.code().0 as i64, "Decrement failed"))?;
             return Ok(());
         }
-        Err(Error::ActionNotSupported {
-            action: "decrement".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("decrement", element.role))
     }
 
     fn scroll_into_view(&self, element: &ElementData) -> Result<()> {
@@ -7045,10 +7004,7 @@ impl Provider for WindowsProvider {
             )
         })? != TRUE
         {
-            return Err(Error::ActionNotSupported {
-                action: "minimize".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("minimize", element.role));
         }
         unsafe { pattern.SetWindowVisualState(WindowVisualState_Minimized) }.map_err(|e| {
             Error::platform(
@@ -7076,10 +7032,7 @@ impl Provider for WindowsProvider {
             )
         })? != TRUE
         {
-            return Err(Error::ActionNotSupported {
-                action: "maximize".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("maximize", element.role));
         }
         unsafe { pattern.SetWindowVisualState(WindowVisualState_Maximized) }.map_err(|e| {
             Error::platform(
@@ -7104,13 +7057,11 @@ impl Provider for WindowsProvider {
         // sizing the HWND by hand is not an accessibility call (tenet 2), so
         // the verb is platform-unsupported on a real window — the same split
         // the Linux backend makes (tenet 1: no silent fallback).
-        Err(Error::Unsupported {
-            feature: format!(
-                "enter_fullscreen on {}: UIA has no API to enter fullscreen \
+        Err(Error::unsupported(format!(
+            "enter_fullscreen on {}: UIA has no API to enter fullscreen \
                  (WindowVisualState has no fullscreen value)",
-                element.role.to_snake_case()
-            ),
-        })
+            element.role.to_snake_case()
+        )))
     }
 
     fn restore(&self, element: &ElementData) -> Result<()> {
@@ -7137,10 +7088,7 @@ impl Provider for WindowsProvider {
             )
         })? == TRUE;
         if !can_minimize && !can_maximize {
-            return Err(Error::ActionNotSupported {
-                action: "restore".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("restore", element.role));
         }
         unsafe { pattern.SetWindowVisualState(WindowVisualState_Normal) }.map_err(|e| {
             Error::platform(
@@ -7186,10 +7134,7 @@ impl Provider for WindowsProvider {
             )
         })? != TRUE
         {
-            return Err(Error::ActionNotSupported {
-                action: "move_to".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("move_to", element.role));
         }
         // Windows desktop coordinates match TransformPattern's pixels.
         crate::coords::transform_move(dpi, &pattern, f64::from(x), f64::from(y)).map_err(|e| {
@@ -7219,10 +7164,7 @@ impl Provider for WindowsProvider {
             )
         })? != TRUE
         {
-            return Err(Error::ActionNotSupported {
-                action: "resize_to".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("resize_to", element.role));
         }
         // Width and height use the same physical desktop units as bounds.
         crate::coords::transform_resize(dpi, &pattern, f64::from(width), f64::from(height))
@@ -7261,10 +7203,7 @@ impl Provider for WindowsProvider {
             UIA_RangeValuePatternId,
             "RangeValuePattern",
         )?
-        .ok_or_else(|| Error::ActionNotSupported {
-            action: "set_numeric_value".to_string(),
-            role: element.role,
-        })?;
+        .ok_or_else(|| Error::action_not_supported("set_numeric_value", element.role))?;
         unsafe { pattern.SetValue(value) }.map_err(|e| {
             Error::platform(
                 e.code().0 as i64,
@@ -7352,10 +7291,9 @@ impl Provider for WindowsProvider {
         uia_gate("set_text_selection")?;
         // Name the action the caller asked for, not the text read under it.
         let doc = self.document(element).map_err(|e| match e {
-            Error::ActionNotSupported { role, .. } => Error::ActionNotSupported {
-                action: "set_text_selection".to_string(),
-                role,
-            },
+            Error::ActionNotSupported { role, .. } => {
+                Error::action_not_supported("set_text_selection", role)
+            }
             e => e,
         })?;
         let range = rich::range(&doc, xa11y_core::text_api::TextRange { start, end })?;
@@ -7408,12 +7346,10 @@ impl Provider for WindowsProvider {
                     kind,
                     K::LabelledBy | K::Details | K::Controls | K::FlowsTo | K::FlowsFrom
                 ) {
-                    return Err(Error::Unsupported {
-                        feature: format!(
-                            "relation {kind} on UIA: UIA reports labelled_by (LabeledBy), details \
+                    return Err(Error::unsupported(format!(
+                        "relation {kind} on UIA: UIA reports labelled_by (LabeledBy), details \
                              (DescribedBy), controls (ControllerFor), flows_to and flows_from only"
-                        ),
-                    });
+                    )));
                 }
             }
             let dpi = crate::dpi::DpiScope::enter()?;
@@ -7445,11 +7381,11 @@ impl Provider for WindowsProvider {
                     }
                     K::FlowsFrom => {
                         let element2: IUIAutomationElement2 = windows::core::Interface::cast(&uia)
-                            .map_err(|err| Error::Unsupported {
-                                feature: format!(
+                            .map_err(|err| {
+                                Error::unsupported(format!(
                                     "relation flows_from: this UIA element has no \
                                      IUIAutomationElement2 ({err})"
-                                ),
+                                ))
                             })?;
                         let array = uia_call(|| unsafe { element2.CurrentFlowsFrom() })?;
                         self.rich_elements(&dpi, &array)?
@@ -7568,9 +7504,9 @@ impl Provider for WindowsProvider {
             match variant_i32(&active) {
                 Some(n) if n == ActiveEnd_Start.0 => Ok(Some(offsets.start)),
                 Some(n) if n == ActiveEnd_End.0 => Ok(Some(offsets.end)),
-                _ => Err(Error::Unsupported {
-                    feature: "UIA provider reports no active end for its text selection".into(),
-                }),
+                _ => Err(Error::unsupported(
+                    "UIA provider reports no active end for its text selection",
+                )),
             }
         })
     }
@@ -7613,15 +7549,12 @@ impl Provider for WindowsProvider {
                     end,
                     length,
                     message,
+                    ..
                 } = error
                 {
-                    Error::InvalidTextRange {
-                        start,
-                        end,
-                        // A capped prefix is not the document's length.
-                        length: length.filter(|n| max < 0 || *n < max as u32),
-                        message,
-                    }
+                    // A capped prefix is not the document's length.
+                    let length = length.filter(|n| max < 0 || *n < max as u32);
+                    Error::invalid_text_range(start, end, length, message)
                 } else {
                     error
                 }
@@ -7697,6 +7630,13 @@ impl Provider for WindowsProvider {
                 TextUnit::Word => TextUnit_Word,
                 TextUnit::Line => TextUnit_Line,
                 TextUnit::Paragraph => TextUnit_Paragraph,
+                // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+                // before this can ship.
+                _ => {
+                    return Err(Error::unsupported(format!(
+                        "text unit {unit:?} on this platform"
+                    )))
+                }
             };
             let mut r = rich::offsets(
                 &doc,
@@ -7799,10 +7739,10 @@ impl Provider for WindowsProvider {
                 "perform_action(\"resize_to\") requires dimensions; call \
                            resize_to(width, height)",
             )),
-            _ => Err(Error::ActionNotSupported {
-                action: action.to_string(),
-                role: element.role,
-            }),
+            _ => Err(Error::action_not_supported(
+                action.to_string(),
+                element.role,
+            )),
         }
     }
 
@@ -10110,13 +10050,11 @@ impl WindowsProvider {
             match self.automation.cast::<IUIAutomation5>() {
                 Ok(automation5) => Some(automation5),
                 Err(e) if plan.announcement_requested => {
-                    return Err(Error::Unsupported {
-                        feature: format!(
-                            "announcement events on this system: UIA Notification events \
+                    return Err(Error::unsupported(format!(
+                        "announcement events on this system: UIA Notification events \
                              need IUIAutomation5 (Windows 10 version 1709 or later), which \
                              the UI Automation client does not implement ({e})"
-                        ),
-                    });
+                    )));
                 }
                 Err(_) => None,
             }
@@ -10329,7 +10267,7 @@ mod tests {
             "GetRuntimeId for element handle 702: 0x80004005".into(),
             || Some((42, 0x2000, 0x3000)),
         );
-        let Error::PermissionDenied { instructions } = err else {
+        let Error::PermissionDenied { instructions, .. } = err else {
             panic!("expected a permission error");
         };
         for detail in ["handle 702", "0x80004005", "pid 42", "medium", "high"] {
@@ -10716,7 +10654,10 @@ mod tests {
             })
             .collect();
         let err = hung_windows_error("the desktop to respond".into(), &windows);
-        let Error::Timeout { elapsed, diagnosis } = &err else {
+        let Error::Timeout {
+            elapsed, diagnosis, ..
+        } = &err
+        else {
             panic!("expected Timeout, got {err:?}");
         };
         assert_eq!(*elapsed, OS_HUNG_THRESHOLD);
@@ -10751,7 +10692,10 @@ mod tests {
         let timed_out = Error::platform(i64::from(UIA_E_TIMEOUT as i32), "FindAll");
         let took = Duration::from_millis(2_031);
         let err = uia_timeout_as_timeout(timed_out, took, || "the desktop".into());
-        let Error::Timeout { elapsed, diagnosis } = &err else {
+        let Error::Timeout {
+            elapsed, diagnosis, ..
+        } = &err
+        else {
             panic!("expected Timeout, got {err:?}");
         };
         // The wait that happened, not a constant (#599).
@@ -11601,7 +11545,7 @@ mod tests {
             .get_cached(handle)
             .expect_err("a synthetic handle must never resolve to a live element");
         assert!(
-            matches!(&err, Error::Unsupported { feature } if feature.contains("pid 42")),
+            matches!(&err, Error::Unsupported { feature, .. } if feature.contains("pid 42")),
             "error must name the synthesized node's pid and the remedy, got {err:?}"
         );
     }

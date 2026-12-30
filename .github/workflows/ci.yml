@@ -852,6 +852,34 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo xtask check-bindings-parity
 
+      # Compatibility with the last release (see "Compatibility" in AGENTS.md).
+      # Both tools are pinned by xtask/src/compat.rs, which refuses any other
+      # version, so the cache key hashes that file.
+      - name: Cache API compatibility tools
+        if: ${{ !cancelled() }}
+        id: cache-compat-tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/cargo-semver-checks
+            ~/.cargo/bin/cargo-public-api
+          key: compat-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/compat.rs') }}
+
+      - name: Install API compatibility tools
+        if: ${{ !cancelled() && steps.cache-compat-tools.outputs.cache-hit != 'true' }}
+        run: |
+          pin() { sed -n "s/^const $1: &str = \"\(.*\)\";/\1/p" xtask/src/compat.rs; }
+          cargo install cargo-semver-checks --locked --force --version "$(pin SEMVER_CHECKS_VERSION)"
+          cargo install cargo-public-api --locked --force --version "$(pin PUBLIC_API_VERSION)"
+
+      - name: Check the public API snapshot
+        if: ${{ !cancelled() }}
+        run: cargo xtask check-public-api
+
+      - name: Check compatibility with the last release
+        if: ${{ !cancelled() }}
+        run: cargo xtask check-semver
+
       - name: Check test coverage matrix
         if: ${{ !cancelled() }}
         run: python tests/matrix_check.py

@@ -103,19 +103,17 @@ pub fn check_target(hwnd: HWND, input: &str) -> Result<()> {
         return Ok(());
     };
     if blocked_by_uipi(sender.level, sender.ui_access, target) {
-        return Err(Error::PermissionDenied {
-            instructions: format!(
-                "Windows UIPI discards {input} sent from this process ({} integrity) to \
+        return Err(Error::permission_denied(format!(
+            "Windows UIPI discards {input} sent from this process ({} integrity) to \
                  HWND {:#x} \"{}\" (pid {pid}, {} integrity), and SendInput would still \
                  report success. Run the automation at the target's integrity level or \
                  higher (for an elevated app, run it elevated), or target a non-elevated \
                  window.",
-                integrity_name(sender.level),
-                hwnd.0 as usize,
-                window_text(hwnd),
-                integrity_name(target),
-            ),
-        });
+            integrity_name(sender.level),
+            hwnd.0 as usize,
+            window_text(hwnd),
+            integrity_name(target),
+        )));
     }
     Ok(())
 }

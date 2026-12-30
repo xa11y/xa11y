@@ -226,12 +226,8 @@ impl WindowsProvider {
         id: UIA_PATTERN_ID,
         action: &str,
     ) -> Result<T> {
-        current_pattern(&self.get_cached(e.handle)?, id, action)?.ok_or_else(|| {
-            Error::ActionNotSupported {
-                action: action.into(),
-                role: e.role,
-            }
-        })
+        current_pattern(&self.get_cached(e.handle)?, id, action)?
+            .ok_or_else(|| Error::action_not_supported(action, e.role))
     }
 
     pub(super) fn rich_element(
@@ -314,9 +310,8 @@ fn seek_endpoint(
     let mut upper = None;
     let mut next = i64::from(estimate.max(1));
     loop {
-        let step = i32::try_from(next - current).map_err(|_| Error::Unsupported {
-            feature: "UIA text movement exceeds i32::MAX characters".into(),
-        })?;
+        let step = i32::try_from(next - current)
+            .map_err(|_| Error::unsupported("UIA text movement exceeds i32::MAX characters"))?;
         let (moved, reached) = advance(step)?;
         current += i64::from(moved);
         if reached == target {
@@ -347,11 +342,9 @@ fn seek_endpoint(
 }
 
 fn unreachable_endpoint(target: u32, reached: u32) -> Error {
-    Error::Unsupported {
-        feature: format!(
-            "UIA provider cannot represent UTF-16 endpoint {target} (reached {reached})"
-        ),
-    }
+    Error::unsupported(format!(
+        "UIA provider cannot represent UTF-16 endpoint {target} (reached {reached})"
+    ))
 }
 
 pub(super) fn range(
@@ -410,10 +403,8 @@ fn point(
     })?;
     if target > offset {
         let scalars = |n| xa11y_core::text_api::utf16_to_char_offset(text, n);
-        let count =
-            i32::try_from(scalars(target)? - scalars(offset)?).map_err(|_| Error::Unsupported {
-                feature: "UIA text offsets exceeding i32::MAX characters".into(),
-            })?;
+        let count = i32::try_from(scalars(target)? - scalars(offset)?)
+            .map_err(|_| Error::unsupported("UIA text offsets exceeding i32::MAX characters"))?;
         seek_endpoint(target, count, |step| {
             let moved = uia_call(|| unsafe {
                 p.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, step)
@@ -442,12 +433,12 @@ pub(super) fn format_sample(
     // one: the end of the text is refused, as on Linux and macOS.
     let length = utf16_len(&text);
     if offset >= length {
-        return Err(Error::InvalidTextRange {
-            start: offset,
-            end: offset,
-            length: Some(length),
-            message: "no text at or after this offset".to_string(),
-        });
+        return Err(Error::invalid_text_range(
+            offset,
+            offset,
+            Some(length),
+            "no text at or after this offset",
+        ));
     }
     // Refuses an offset that splits a surrogate pair.
     slice_utf16(

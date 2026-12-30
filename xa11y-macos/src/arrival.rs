@@ -138,12 +138,12 @@ fn cached<T: Clone>(
 
 /// The process-wide arrival monitor, started on first use.
 pub(crate) fn arrivals() -> Result<Arc<Arrivals>> {
-    cached(&ARRIVALS, start).map_err(|reason| Error::PermissionDenied {
-        instructions: format!(
+    cached(&ARRIVALS, start).map_err(|reason| {
+        Error::permission_denied(format!(
             "xa11y cannot see posted input arrive ({reason}). Grant Accessibility to this \
              process in System Settings > Privacy & Security > Accessibility; without it \
              macOS also drops the input that it posts"
-        ),
+        ))
     })
 }
 

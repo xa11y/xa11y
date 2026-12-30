@@ -126,8 +126,8 @@ impl<'de> Deserialize<'de> for Count {
 /// `snake_case` string, guarded by `[[types.variant_coverage]]`.
 #[allow(
     clippy::exhaustive_enums,
-    reason = "Capability enum: backends translate each variant into a \
-              platform header query, so growth must break the build."
+    reason = "Closed domain: a table has two axes, so a header labels a \
+              column or a row."
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

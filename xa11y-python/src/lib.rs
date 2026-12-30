@@ -132,6 +132,15 @@ fn attach_pointer_target(err: PyErr, diagnosis: Option<&xa11y::Diagnosis>) -> Py
     err
 }
 
+/// `err` with the diagnosis it was matched with put back, so its `Display`
+/// renders the suffix.
+fn with_diagnosis(err: xa11y::Error, diagnosis: Option<Box<xa11y::Diagnosis>>) -> xa11y::Error {
+    match diagnosis {
+        Some(d) => err.diagnose(*d),
+        None => err,
+    }
+}
+
 /// Convert a core error into the matching Python exception, with the
 /// structured `delivery` attribute set on every one of them: whether the
 /// failed action may already have taken effect (`"not_delivered"` is safe to
@@ -202,28 +211,31 @@ fn stale_reason_name(reason: xa11y::StaleReason) -> &'static str {
 
 fn map_to_py_err(e: xa11y::Error) -> PyErr {
     match e {
-        xa11y::Error::PermissionDenied { instructions } => {
+        xa11y::Error::PermissionDenied { instructions, .. } => {
             PermissionDeniedError::new_err(instructions)
         }
-        xa11y::Error::AccessibilityNotEnabled { app, instructions } => {
-            AccessibilityNotEnabledError::new_err(format!(
-                "Accessibility not enabled for {app}: {instructions}"
-            ))
-        }
+        xa11y::Error::AccessibilityNotEnabled {
+            app, instructions, ..
+        } => AccessibilityNotEnabledError::new_err(format!(
+            "Accessibility not enabled for {app}: {instructions}"
+        )),
         xa11y::Error::SelectorNotMatched {
             selector,
             diagnosis,
+            ..
         } => {
             // Reassemble so Display renders the diagnosis suffix into the
             // message; the same fields are exposed as attributes below.
-            let err = xa11y::Error::SelectorNotMatched {
-                selector: selector.clone(),
+            let err = with_diagnosis(
+                xa11y::Error::selector_not_matched(selector.clone()),
                 diagnosis,
-            };
+            );
             let py_err = SelectorNotMatchedError::new_err(err.to_string());
             attach_diagnosis_attrs(py_err, Some(selector), None, err.diagnosis())
         }
-        xa11y::Error::ElementStale { reason, element } => {
+        xa11y::Error::ElementStale {
+            reason, element, ..
+        } => {
             let message = xa11y::Error::stale(reason, element.clone()).to_string();
             // `selector` carries what core says went stale, as it did when
             // `ElementStale { selector }` raised a plain
@@ -253,14 +265,16 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
                 }
             })
         }
-        xa11y::Error::ActionNotSupported { action, role } => {
+        xa11y::Error::ActionNotSupported { action, role, .. } => {
             ActionNotSupportedError::new_err(format!("{action} not supported on {role}"))
         }
         xa11y::Error::TextValueNotSupported => {
             ActionNotSupportedError::new_err("Text value not supported for this element")
         }
-        xa11y::Error::Timeout { elapsed, diagnosis } => {
-            let err = xa11y::Error::Timeout { elapsed, diagnosis };
+        xa11y::Error::Timeout {
+            elapsed, diagnosis, ..
+        } => {
+            let err = with_diagnosis(xa11y::Error::timeout(elapsed), diagnosis);
             let py_err = TimeoutError::new_err(err.to_string());
             let selector = err.diagnosis().and_then(|d| d.selector.clone());
             attach_diagnosis_attrs(
@@ -270,21 +284,17 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
                 err.diagnosis(),
             )
         }
-        xa11y::Error::InvalidSelector { selector, message } => {
-            InvalidSelectorError::new_err(format!("Invalid selector '{selector}': {message}"))
-        }
+        xa11y::Error::InvalidSelector {
+            selector, message, ..
+        } => InvalidSelectorError::new_err(format!("Invalid selector '{selector}': {message}")),
         xa11y::Error::InvalidTextRange {
             start,
             end,
             length,
             message,
+            ..
         } => {
-            let err = xa11y::Error::InvalidTextRange {
-                start,
-                end,
-                length,
-                message,
-            };
+            let err = xa11y::Error::invalid_text_range(start, end, length, message);
             // A subclass of InvalidActionDataError, so it carries that
             // class's `pointer_target` too (always `None` here).
             let py_err =
@@ -300,10 +310,12 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
             });
             py_err
         }
-        xa11y::Error::InvalidActionData { message, diagnosis } => {
+        xa11y::Error::InvalidActionData {
+            message, diagnosis, ..
+        } => {
             // Reassemble so Display renders the diagnosis suffix (an
             // off-display pointer target's geometry) into the message.
-            let err = xa11y::Error::InvalidActionData { message, diagnosis };
+            let err = with_diagnosis(xa11y::Error::invalid_action_data(message), diagnosis);
             attach_pointer_target(
                 InvalidActionDataError::new_err(err.to_string()),
                 err.diagnosis(),
@@ -312,7 +324,7 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
         // Config errors are value errors (e.g. an unparsable
         // XA11Y_DEFAULT_TIMEOUT), matching the ValueError raised for an
         // invalid per-call timeout argument.
-        xa11y::Error::InvalidConfig { message } => {
+        xa11y::Error::InvalidConfig { message, .. } => {
             PyValueError::new_err(format!("Invalid configuration: {message}"))
         }
         xa11y::Error::Platform { code, message, .. } => {
@@ -321,7 +333,7 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
         xa11y::Error::NoElementBounds => {
             PyValueError::new_err("Element has no bounds; cannot compute a screen point")
         }
-        xa11y::Error::Unsupported { feature } => {
+        xa11y::Error::Unsupported { feature, .. } => {
             ActionNotSupportedError::new_err(format!("Unsupported: {feature}"))
         }
         // `xa11y::Error` is `#[non_exhaustive]`, so the compiler no longer
@@ -2183,22 +2195,6 @@ impl App {
     #[getter]
     fn is_foreground(&self) -> bool {
         self.inner_data.states.focused
-    }
-
-    /// Deprecated alias for :attr:`is_foreground` — "focused" refers to element
-    /// keyboard focus elsewhere in the API.
-    #[getter]
-    fn focused(&self, py: Python<'_>) -> PyResult<bool> {
-        // Emit a real DeprecationWarning pointing at the caller's access site.
-        // stacklevel 2 skips the (frame-less) native getter so the warning
-        // lands on the user's `app.focused` line rather than pyo3 internals.
-        PyErr::warn(
-            py,
-            &py.get_type::<PyDeprecationWarning>(),
-            pyo3::ffi::c_str!("App.focused is a deprecated alias for App.is_foreground; 'focused' refers to element keyboard focus elsewhere in the API"),
-            2,
-        )?;
-        Ok(self.inner_data.states.focused)
     }
 
     /// Create a Locator scoped to this application's accessibility tree.

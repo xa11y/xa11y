@@ -71,6 +71,7 @@ mod tests {
                 Err(Error::ElementStale {
                     reason: StaleReason::Removed,
                     element,
+                    ..
                 }) => assert!(element.contains("Item 1"), "{what}: {element}"),
                 other => {
                     panic!("{what} on a removed node: expected stale (removed), got {other:?}")

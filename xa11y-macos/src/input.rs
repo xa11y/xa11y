@@ -346,25 +346,17 @@ fn quartz_display_rect(bounds: CGRect) -> Result<Rect> {
     })
 }
 
-fn button_mask(button: MouseButton) -> u8 {
-    match button {
-        MouseButton::Left => 1,
-        MouseButton::Right => 2,
-        MouseButton::Middle => 4,
-    }
-}
-
 impl MacOSInputProvider {
     // Callers hold pointer_lock through native events and capture-state updates.
     fn move_pointer(&self, to: Point) -> Result<()> {
         let held = self.held_buttons.load(Ordering::SeqCst);
         // Captured moves need the native dragged event, just like pointer_drag.
         // For an ordinary mouse-moved event the button argument is ignored.
-        let (kind, button) = if held & button_mask(MouseButton::Left) != 0 {
+        let (kind, button) = if held & MouseButton::Left.held_bit() != 0 {
             (K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_MOUSE_BUTTON_LEFT)
-        } else if held & button_mask(MouseButton::Right) != 0 {
+        } else if held & MouseButton::Right.held_bit() != 0 {
             (K_CG_EVENT_RIGHT_MOUSE_DRAGGED, K_CG_MOUSE_BUTTON_RIGHT)
-        } else if held & button_mask(MouseButton::Middle) != 0 {
+        } else if held & MouseButton::Middle.held_bit() != 0 {
             (K_CG_EVENT_OTHER_MOUSE_DRAGGED, K_CG_MOUSE_BUTTON_CENTER)
         } else {
             (K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT)
@@ -377,7 +369,7 @@ impl MacOSInputProvider {
         let ev = self.button_event(button, true)?;
         self.post(ev)?;
         self.held_buttons
-            .fetch_or(button_mask(button), Ordering::SeqCst);
+            .fetch_or(button.held_bit(), Ordering::SeqCst);
         Ok(())
     }
 
@@ -385,23 +377,23 @@ impl MacOSInputProvider {
         let ev = self.button_event(button, false)?;
         self.post(ev)?;
         self.held_buttons
-            .fetch_and(!button_mask(button), Ordering::SeqCst);
+            .fetch_and(!button.held_bit(), Ordering::SeqCst);
         Ok(())
     }
 
     fn press_pointer_at(&self, button: MouseButton, at: Point) -> Result<()> {
-        let event = self.mouse_event(cg_button_down(button), at, cg_button(button))?;
+        let event = self.mouse_event(cg_button_down(button)?, at, cg_button(button)?)?;
         self.post(event)?;
         self.held_buttons
-            .fetch_or(button_mask(button), Ordering::SeqCst);
+            .fetch_or(button.held_bit(), Ordering::SeqCst);
         Ok(())
     }
 
     fn release_pointer_at(&self, button: MouseButton, at: Point) -> Result<()> {
-        let event = self.mouse_event(cg_button_up(button), at, cg_button(button))?;
+        let event = self.mouse_event(cg_button_up(button)?, at, cg_button(button)?)?;
         self.post(event)?;
         self.held_buttons
-            .fetch_and(!button_mask(button), Ordering::SeqCst);
+            .fetch_and(!button.held_bit(), Ordering::SeqCst);
         Ok(())
     }
 
@@ -501,6 +493,12 @@ impl MacOSInputProvider {
     }
 
     fn button_event(&self, button: MouseButton, down: bool) -> Result<CGEventRef> {
+        let number = cg_button(button)?;
+        let kind = if down {
+            cg_button_down(button)?
+        } else {
+            cg_button_up(button)?
+        };
         // Button-only primitives act at the current native pointer position.
         // In particular a captured release must not teleport to (0, 0), nor
         // depend on a display-geometry preflight succeeding.
@@ -515,14 +513,8 @@ impl MacOSInputProvider {
         // SAFETY: current is a live event; the location is copied before release.
         let at = unsafe { CGEventGetLocation(current) };
         unsafe { CFRelease(current as CFTypeRef) };
-        let kind = if down {
-            cg_button_down(button)
-        } else {
-            cg_button_up(button)
-        };
         // SAFETY: at is in Quartz global coordinates, exactly as CGEvent expects.
-        let event =
-            unsafe { CGEventCreateMouseEvent(std::ptr::null_mut(), kind, at, cg_button(button)) };
+        let event = unsafe { CGEventCreateMouseEvent(std::ptr::null_mut(), kind, at, number) };
         if event.is_null() {
             return Err(Error::platform(
                 -1,
@@ -597,36 +589,64 @@ fn key_code_flags(event: CGEventRef) -> Result<u64> {
     }
 }
 
-fn cg_button(b: MouseButton) -> u32 {
-    match b {
+fn cg_button(b: MouseButton) -> Result<u32> {
+    Ok(match b {
         MouseButton::Left => K_CG_MOUSE_BUTTON_LEFT,
         MouseButton::Right => K_CG_MOUSE_BUTTON_RIGHT,
         MouseButton::Middle => K_CG_MOUSE_BUTTON_CENTER,
-    }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "mouse button {b:?} on this platform"
+            )))
+        }
+    })
 }
 
-fn cg_button_down(b: MouseButton) -> u32 {
-    match b {
+fn cg_button_down(b: MouseButton) -> Result<u32> {
+    Ok(match b {
         MouseButton::Left => K_CG_EVENT_LEFT_MOUSE_DOWN,
         MouseButton::Right => K_CG_EVENT_RIGHT_MOUSE_DOWN,
         MouseButton::Middle => K_CG_EVENT_OTHER_MOUSE_DOWN,
-    }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "mouse button {b:?} on this platform"
+            )))
+        }
+    })
 }
 
-fn cg_button_up(b: MouseButton) -> u32 {
-    match b {
+fn cg_button_up(b: MouseButton) -> Result<u32> {
+    Ok(match b {
         MouseButton::Left => K_CG_EVENT_LEFT_MOUSE_UP,
         MouseButton::Right => K_CG_EVENT_RIGHT_MOUSE_UP,
         MouseButton::Middle => K_CG_EVENT_OTHER_MOUSE_UP,
-    }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "mouse button {b:?} on this platform"
+            )))
+        }
+    })
 }
 
-fn cg_button_dragged(b: MouseButton) -> u32 {
-    match b {
+fn cg_button_dragged(b: MouseButton) -> Result<u32> {
+    Ok(match b {
         MouseButton::Left => K_CG_EVENT_LEFT_MOUSE_DRAGGED,
         MouseButton::Right => K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
         MouseButton::Middle => K_CG_EVENT_OTHER_MOUSE_DRAGGED,
-    }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "mouse button {b:?} on this platform"
+            )))
+        }
+    })
 }
 
 /// Virtual key code for a [`Key`]. Codes are the standard HIToolbox
@@ -683,6 +703,9 @@ fn vk_for(key: &Key) -> Result<u16> {
             }
         },
         Key::Char(c) => vk_for_char(*c)?,
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => return Err(Error::unsupported(format!("key {key:?} on this platform"))),
     };
     Ok(vk)
 }
@@ -741,12 +764,10 @@ fn vk_for_char(c: char) -> Result<u16> {
         '-' => 0x1B,
         '=' => 0x18,
         _ => {
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "Key::Char('{c}') has no HIToolbox virtual-key mapping; \
+            return Err(Error::unsupported(format!(
+                "Key::Char('{c}') has no HIToolbox virtual-key mapping; \
                      use Keyboard::type_text for arbitrary characters"
-                ),
-            });
+            )));
         }
     };
     Ok(vk)
@@ -803,6 +824,13 @@ impl InputProvider for MacOSInputProvider {
         if count == 0 {
             return Ok(());
         }
+        // Resolved before the pointer moves, so a button with no mapping
+        // leaves nothing half-delivered.
+        let (down_type, up_type, number) = (
+            cg_button_down(button)?,
+            cg_button_up(button)?,
+            cg_button(button)?,
+        );
         self.validate_pointer_target(at)?;
         let clicked = (|| {
             self.move_pointer(at)?;
@@ -811,25 +839,25 @@ impl InputProvider for MacOSInputProvider {
             // with increasing click-state so AppKit/Cocoa recognises multi-clicks
             // regardless of the OS double-click timing window.
             for i in 1..=count {
-                let down = self.mouse_event(cg_button_down(button), at, cg_button(button))?;
+                let down = self.mouse_event(down_type, at, number)?;
                 // SAFETY: down is a valid CGEventRef.
                 unsafe {
                     CGEventSetIntegerValueField(down, K_CG_MOUSE_EVENT_CLICK_STATE, i as i64);
                 }
                 self.post(down)?;
                 self.held_buttons
-                    .fetch_or(button_mask(button), Ordering::SeqCst);
-                let up = self.mouse_event(cg_button_up(button), at, cg_button(button))?;
+                    .fetch_or(button.held_bit(), Ordering::SeqCst);
+                let up = self.mouse_event(up_type, at, number)?;
                 unsafe {
                     CGEventSetIntegerValueField(up, K_CG_MOUSE_EVENT_CLICK_STATE, i as i64);
                 }
                 self.post(up)?;
                 self.held_buttons
-                    .fetch_and(!button_mask(button), Ordering::SeqCst);
+                    .fetch_and(!button.held_bit(), Ordering::SeqCst);
             }
             Ok(())
         })();
-        if clicked.is_err() && self.held_buttons.load(Ordering::SeqCst) & button_mask(button) != 0 {
+        if clicked.is_err() && self.held_buttons.load(Ordering::SeqCst) & button.held_bit() != 0 {
             let released = self.release_pointer_at(button, at);
             clicked.and(released)
         } else {
@@ -1015,6 +1043,8 @@ impl InputProvider for MacOSInputProvider {
             .pointer_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let dragged_ty = cg_button_dragged(button)?;
+        let cg_btn = cg_button(button)?;
         self.validate_pointer_target(from)?;
         self.validate_pointer_target(to)?;
         // Drag-and-drop source views on macOS filter for
@@ -1035,8 +1065,6 @@ impl InputProvider for MacOSInputProvider {
         std::thread::sleep(DRAG_HOLD_AFTER_DOWN);
         let step_ms = STEP.as_millis().max(1);
         let steps = (duration.as_millis() / step_ms).max(1) as i32;
-        let dragged_ty = cg_button_dragged(button);
-        let cg_btn = cg_button(button);
         let mut last_posted = from;
         let moved = (|| {
             for i in 1..=steps {

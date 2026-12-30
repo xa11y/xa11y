@@ -92,15 +92,10 @@ impl std::fmt::Display for TextRange {
 
 /// A unit of text for [`Text::range_at`].
 ///
-/// Exhaustive: each backend maps every variant to a platform boundary type,
-/// so a new unit must fail their build rather than reach them as a runtime
-/// error.
-#[allow(
-    clippy::exhaustive_enums,
-    reason = "Capability enum: every backend translates each variant into a \
-              platform boundary type (AT-SPI granularity, UIA TextUnit, AX \
-              parameterized attribute), so growth must break the build."
-)]
+/// `#[non_exhaustive]`: platforms define more units than these (sentence,
+/// page, format run). `[[types.variant_coverage]]` holds every backend to
+/// naming each one.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextUnit {

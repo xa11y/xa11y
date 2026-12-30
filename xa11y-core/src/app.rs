@@ -383,7 +383,7 @@ impl App {
         }
         // `tag_focus = false`: a name lookup doesn't need foreground state, so
         // it skips the per-tick focus query (apps from `by_name` therefore
-        // report `focused() == false` — use `list`/`find` to query foreground
+        // report `is_foreground() == false` — use `list`/`find` to query foreground
         // status).
         Self::find_matching(
             provider,
@@ -499,7 +499,7 @@ impl App {
         // Collapse platform registrations by pid: a public App consistently
         // represents a process on every backend.
         let mut datas = dedup_processes(provider.list_apps()?);
-        // Mark the foreground app (one focus query) so `App::focused` is
+        // Mark the foreground app (one focus query) so `App::is_foreground` is
         // populated across the returned list without an extra call per app.
         tag_focused(&provider, &mut datas)?;
         Ok(datas
@@ -855,14 +855,6 @@ impl App {
     /// by the [`active`](crate::element::StateSet::active) state.
     pub fn is_foreground(&self) -> bool {
         self.data.states.focused
-    }
-
-    /// Deprecated alias for [`is_foreground`](Self::is_foreground).
-    #[deprecated(
-        note = "renamed to `is_foreground`; `focused` refers to element keyboard focus elsewhere in the API"
-    )]
-    pub fn focused(&self) -> bool {
-        self.is_foreground()
     }
 
     /// Get the provider reference.
@@ -2493,7 +2485,7 @@ mod tests {
     #[test]
     fn foreground_with_resolves_and_tags_the_foreground_app() {
         // The mock reports its application root (pid 1234) as the foreground
-        // app; `foreground_with` must return it and mark it `focused()`.
+        // app; `foreground_with` must return it and mark it `is_foreground()`.
         let provider: Arc<dyn Provider> = build_provider();
         let app = App::foreground_with(provider, Duration::ZERO)
             .expect("the mock's foreground app must resolve");
@@ -2502,18 +2494,6 @@ mod tests {
             app.is_foreground(),
             "the app returned by foreground_with must always be is_foreground()"
         );
-    }
-
-    #[test]
-    #[allow(deprecated)]
-    fn focused_is_deprecated_alias_for_is_foreground() {
-        // `focused()` is retained only as a deprecated alias; it must return
-        // exactly what `is_foreground()` returns.
-        let provider: Arc<dyn Provider> = build_provider();
-        let apps = App::list_with(provider).expect("list must succeed");
-        assert_eq!(apps.len(), 1);
-        assert_eq!(apps[0].focused(), apps[0].is_foreground());
-        assert!(apps[0].focused());
     }
 
     #[test]

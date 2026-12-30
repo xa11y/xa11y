@@ -193,7 +193,7 @@ impl UinputState {
             Ok(None) => format!("keysym 0x{keysym:04x} not in xkb keymap"),
             Err(undecided) => undecided,
         };
-        Err(Error::Unsupported { feature })
+        Err(Error::unsupported(feature))
     }
 }
 
@@ -295,7 +295,7 @@ impl WaylandInputBackend {
     }
 
     pub(crate) fn pointer_down(&self, button: MouseButton) -> Result<()> {
-        let key = button_key(button);
+        let key = button_key(button)?;
         let mut s = self.lock();
         emit(
             &mut s.device,
@@ -304,7 +304,7 @@ impl WaylandInputBackend {
     }
 
     pub(crate) fn pointer_up(&self, button: MouseButton) -> Result<()> {
-        let key = button_key(button);
+        let key = button_key(button)?;
         let mut s = self.lock();
         emit(
             &mut s.device,
@@ -317,7 +317,7 @@ impl WaylandInputBackend {
             return Ok(());
         }
         let (x, y) = self.map(at)?;
-        let key = button_key(button);
+        let key = button_key(button)?;
         let mut s = self.lock();
         let press = InputEvent::new(EventType::KEY.0, key.0, 1);
         let release = InputEvent::new(EventType::KEY.0, key.0, 0);
@@ -444,9 +444,9 @@ fn typing_frames(
         }
     });
     if let Some(reason) = differs.into_inner() {
-        return Err(Error::Unsupported {
-            feature: format!("typing text: {reason}; nothing was typed"),
-        });
+        return Err(Error::unsupported(format!(
+            "typing text: {reason}; nothing was typed"
+        )));
     }
     Ok(plan?
         .into_iter()
@@ -466,31 +466,36 @@ fn emit(dev: &mut VirtualDevice, events: &[InputEvent]) -> Result<()> {
     dev.emit(events).map_err(map_io)
 }
 
-fn button_key(b: MouseButton) -> KeyCode {
-    match b {
+fn button_key(b: MouseButton) -> Result<KeyCode> {
+    Ok(match b {
         MouseButton::Left => KeyCode::BTN_LEFT,
         MouseButton::Right => KeyCode::BTN_RIGHT,
         MouseButton::Middle => KeyCode::BTN_MIDDLE,
-    }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "mouse button {b:?} on this platform"
+            )))
+        }
+    })
 }
 
 fn map_open_err(e: std::io::Error) -> Error {
     use std::io::ErrorKind;
     match e.kind() {
-        ErrorKind::PermissionDenied => Error::PermissionDenied {
-            instructions: "open /dev/uinput: permission denied. Wayland input simulation \
+        ErrorKind::PermissionDenied => Error::permission_denied(
+            "open /dev/uinput: permission denied. Wayland input simulation \
                            writes to /dev/uinput, which needs either membership in the `input` \
                            group (sudo usermod -aG input $USER, then log in again) or a udev \
                            rule granting the user access, e.g. \
                            KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", \
-                           OPTIONS+=\"static_node=uinput\"."
-                .into(),
-        },
-        ErrorKind::NotFound => Error::Unsupported {
-            feature: "/dev/uinput not present — kernel uinput module not loaded \
-                      (try `sudo modprobe uinput`)"
-                .into(),
-        },
+                           OPTIONS+=\"static_node=uinput\".",
+        ),
+        ErrorKind::NotFound => Error::unsupported(
+            "/dev/uinput not present — kernel uinput module not loaded \
+                      (try `sudo modprobe uinput`)",
+        ),
         _ => Error::platform(
             e.raw_os_error().unwrap_or(-1) as i64,
             format!("uinput open: {e}"),
@@ -524,12 +529,10 @@ fn screen_dimension(name: &str, value: Option<std::ffi::OsString>) -> Result<Opt
     let text = value.to_string_lossy();
     match text.trim().parse::<u32>() {
         Ok(n) if n > 0 && i32::try_from(n).is_ok() => Ok(Some(n)),
-        _ => Err(Error::InvalidConfig {
-            message: format!(
-                "{name}={text:?} is not a positive integer number of logical pixels; \
+        _ => Err(Error::invalid_config(format!(
+            "{name}={text:?} is not a positive integer number of logical pixels; \
                  unset it to read the screen size from the compositor"
-            ),
-        }),
+        ))),
     }
 }
 
@@ -553,12 +556,10 @@ fn extent_override(
             format!("{SCREEN_WIDTH_VAR}/{SCREEN_HEIGHT_VAR} override ({width}x{height})"),
         )
         .map(Some),
-        (Some(_), None) | (None, Some(_)) => Err(Error::InvalidConfig {
-            message: format!(
-                "{SCREEN_WIDTH_VAR} and {SCREEN_HEIGHT_VAR} override the screen size together; \
+        (Some(_), None) | (None, Some(_)) => Err(Error::invalid_config(format!(
+            "{SCREEN_WIDTH_VAR} and {SCREEN_HEIGHT_VAR} override the screen size together; \
                  set both or neither"
-            ),
-        }),
+        ))),
     }
 }
 
@@ -1015,9 +1016,18 @@ mod tests {
 
     #[test]
     fn button_key_uses_input_event_codes() {
-        assert_eq!(button_key(MouseButton::Left), KeyCode::BTN_LEFT);
-        assert_eq!(button_key(MouseButton::Right), KeyCode::BTN_RIGHT);
-        assert_eq!(button_key(MouseButton::Middle), KeyCode::BTN_MIDDLE);
+        assert_eq!(
+            button_key(MouseButton::Left).expect("mapped"),
+            KeyCode::BTN_LEFT
+        );
+        assert_eq!(
+            button_key(MouseButton::Right).expect("mapped"),
+            KeyCode::BTN_RIGHT
+        );
+        assert_eq!(
+            button_key(MouseButton::Middle).expect("mapped"),
+            KeyCode::BTN_MIDDLE
+        );
     }
 
     #[test]

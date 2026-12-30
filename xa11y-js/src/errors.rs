@@ -98,10 +98,12 @@ fn stale_reason_name(reason: xa11y::StaleReason) -> &'static str {
 /// code that the JS wrapper parses out.
 pub fn map_err(e: xa11y::Error) -> Error {
     let (code, msg) = match &e {
-        xa11y::Error::PermissionDenied { instructions } => {
+        xa11y::Error::PermissionDenied { instructions, .. } => {
             (codes::PERMISSION_DENIED, instructions.clone())
         }
-        xa11y::Error::AccessibilityNotEnabled { app, instructions } => (
+        xa11y::Error::AccessibilityNotEnabled {
+            app, instructions, ..
+        } => (
             codes::ACCESSIBILITY_NOT_ENABLED,
             format!("Accessibility not enabled for {app}: {instructions}"),
         ),
@@ -110,7 +112,7 @@ pub fn map_err(e: xa11y::Error) -> Error {
         // access.
         xa11y::Error::SelectorNotMatched { .. } => (codes::SELECTOR_NOT_MATCHED, e.to_string()),
         xa11y::Error::ElementStale { .. } => (codes::ELEMENT_STALE, e.to_string()),
-        xa11y::Error::ActionNotSupported { action, role } => (
+        xa11y::Error::ActionNotSupported { action, role, .. } => (
             codes::ACTION_NOT_SUPPORTED,
             format!("{action} not supported on {role}"),
         ),
@@ -119,7 +121,9 @@ pub fn map_err(e: xa11y::Error) -> Error {
             "Text value not supported for this element".to_string(),
         ),
         xa11y::Error::Timeout { .. } => (codes::TIMEOUT, e.to_string()),
-        xa11y::Error::InvalidSelector { selector, message } => (
+        xa11y::Error::InvalidSelector {
+            selector, message, ..
+        } => (
             codes::INVALID_SELECTOR,
             format!("Invalid selector '{selector}': {message}"),
         ),
@@ -129,7 +133,7 @@ pub fn map_err(e: xa11y::Error) -> Error {
         // Core Display renders the range and length into the message; the
         // payload below carries them as structured fields.
         xa11y::Error::InvalidTextRange { .. } => (codes::INVALID_TEXT_RANGE, e.to_string()),
-        xa11y::Error::InvalidConfig { message } => (
+        xa11y::Error::InvalidConfig { message, .. } => (
             codes::INVALID_CONFIG,
             format!("Invalid configuration: {message}"),
         ),
@@ -141,7 +145,7 @@ pub fn map_err(e: xa11y::Error) -> Error {
             codes::NO_ELEMENT_BOUNDS,
             "Element has no bounds; cannot compute a screen point".to_string(),
         ),
-        xa11y::Error::Unsupported { feature } => {
+        xa11y::Error::Unsupported { feature, .. } => {
             (codes::UNSUPPORTED, format!("Unsupported: {feature}"))
         }
         // See `codes::UNKNOWN`: variant coverage is enforced by
@@ -159,7 +163,9 @@ pub fn map_err(e: xa11y::Error) -> Error {
             None,
             e.diagnosis(),
         )),
-        xa11y::Error::ElementStale { reason, element } => {
+        xa11y::Error::ElementStale {
+            reason, element, ..
+        } => {
             // `selector` carries what core says went stale, as Python's does:
             // ElementStaleError extends SelectorNotMatchedError, and through
             // 0.15 this failure was a plain SelectorNotMatched whose selector

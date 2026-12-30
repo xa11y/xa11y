@@ -46,6 +46,10 @@ pub struct Member {
     /// Whether the member carries a doc comment. Only meaningful for core;
     /// bindings are checked for presence, not docs.
     pub documented: bool,
+    /// A struct variant of a `#[non_exhaustive]` enum that is not itself
+    /// `#[non_exhaustive]`: it cannot gain a field without breaking callers.
+    /// Only the core extractor sets this.
+    pub closed_variant: bool,
 }
 
 impl Member {
@@ -54,6 +58,7 @@ impl Member {
             name: name.into(),
             is_field: false,
             documented,
+            closed_variant: false,
         }
     }
 
@@ -62,6 +67,7 @@ impl Member {
             name: name.into(),
             is_field: true,
             documented,
+            closed_variant: false,
         }
     }
 }

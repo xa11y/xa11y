@@ -13,7 +13,7 @@ mod tests {
             // Disconnected RDP sessions / non-interactive CI jobs can't capture
             // the desktop; the backend surfaces that as Unsupported. Skip
             // rather than fail — the construction path is still exercised.
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 return;
             }
@@ -52,7 +52,7 @@ mod tests {
 
         let shot = match xa11y::screenshot_element(&button) {
             Ok(s) => s,
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 return;
             }
@@ -113,7 +113,7 @@ mod tests {
         // gets pixels back at the reported scale.
         let shot = match xa11y::screenshot_region(bounds) {
             Ok(s) => s,
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 return;
             }
@@ -156,7 +156,7 @@ mod tests {
     ) -> Option<xa11y::Annotated> {
         match xa11y::screenshot_annotated(region, groups) {
             Ok(a) => Some(a),
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 None
             }
@@ -260,7 +260,7 @@ mod tests {
         };
         let plain = match xa11y::screenshot() {
             Ok(s) => s,
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 return;
             }

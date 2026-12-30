@@ -114,6 +114,9 @@ pub(crate) fn key_to_keysym(key: &Key) -> Result<u32> {
             XK_F1 + (*n as u32 - 1)
         }
         Key::Char(c) => char_keysym(*c),
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => return Err(Error::unsupported(format!("key {key:?} on this platform"))),
     };
     Ok(keysym)
 }
@@ -166,23 +169,23 @@ pub(crate) fn plan_keystrokes<K: Copy>(
             '\t' => XK_TAB,
             _ => char_keysym(c),
         };
-        let (keycode, needs_shift) = lookup(keysym).ok_or_else(|| Error::Unsupported {
-            feature: format!(
+        let (keycode, needs_shift) = lookup(keysym).ok_or_else(|| {
+            Error::unsupported(format!(
                 "typing character {c:?} (U+{:04X}, keysym 0x{keysym:04x}) at index {index} of \
                  the text: it has no keycode in the current {layout}; nothing was typed",
                 c as u32
-            ),
+            ))
         })?;
         let held = if needs_shift {
             let shift_kc = match shift {
                 Some(kc) => kc,
                 None => {
-                    let (kc, _) = lookup(XK_SHIFT_L).ok_or_else(|| Error::Unsupported {
-                        feature: format!(
+                    let (kc, _) = lookup(XK_SHIFT_L).ok_or_else(|| {
+                        Error::unsupported(format!(
                             "typing character {c:?} at index {index} of the text needs Shift, \
                              but Shift_L has no keycode in the current {layout}; nothing was \
                              typed"
-                        ),
+                        ))
                     })?;
                     shift = Some(kc);
                     kc
@@ -362,8 +365,10 @@ impl X11InputBackend {
     fn key_event(&self, keysym: u32, press: bool) -> Result<()> {
         let (keycode, _shift) = {
             let map = self.keymap.read().unwrap_or_else(|e| e.into_inner());
-            map.lookup(keysym).ok_or_else(|| Error::Unsupported {
-                feature: format!("keysym 0x{keysym:04x} has no keycode in the current X layout"),
+            map.lookup(keysym).ok_or_else(|| {
+                Error::unsupported(format!(
+                    "keysym 0x{keysym:04x} has no keycode in the current X layout"
+                ))
             })?
         };
         let type_ = if press {
@@ -389,19 +394,19 @@ impl X11InputBackend {
     }
 
     fn pointer_down(&self, button: MouseButton) -> Result<()> {
-        self.button_event(button_number(button), true)
+        self.button_event(button_number(button)?, true)
     }
 
     fn pointer_up(&self, button: MouseButton) -> Result<()> {
-        self.button_event(button_number(button), false)
+        self.button_event(button_number(button)?, false)
     }
 
     fn pointer_click(&self, at: Point, button: MouseButton, count: u32) -> Result<()> {
         if count == 0 {
             return Ok(());
         }
+        let btn = button_number(button)?;
         self.pointer_move(at)?;
-        let btn = button_number(button);
         for i in 0..count {
             if i > 0 {
                 std::thread::sleep(MULTI_CLICK_GAP);
@@ -547,11 +552,9 @@ impl LinuxInputProvider {
                 // XTest's wire coordinates are signed 16-bit. Do not silently
                 // clamp an on-display point to a different target.
                 if i16::try_from(checked.x).is_err() || i16::try_from(checked.y).is_err() {
-                    return Err(Error::Unsupported {
-                        feature:
-                            "XTest cannot address this display point with signed 16-bit coordinates"
-                                .into(),
-                    });
+                    return Err(Error::unsupported(
+                        "XTest cannot address this display point with signed 16-bit coordinates",
+                    ));
                 }
                 Ok(())
             }
@@ -575,7 +578,7 @@ impl LinuxInputProvider {
             InputBackend::Wayland(w) => w.pointer_down(button),
         }?;
         self.held_buttons
-            .fetch_or(button_mask(button), Ordering::SeqCst);
+            .fetch_or(button.held_bit(), Ordering::SeqCst);
         Ok(())
     }
 
@@ -585,7 +588,7 @@ impl LinuxInputProvider {
             InputBackend::Wayland(w) => w.pointer_up(button),
         }?;
         self.held_buttons
-            .fetch_and(!button_mask(button), Ordering::SeqCst);
+            .fetch_and(!button.held_bit(), Ordering::SeqCst);
         Ok(())
     }
 }
@@ -666,12 +669,12 @@ impl InputProvider for LinuxInputProvider {
             // A native failure can follow a partial button-down. Always try
             // release, retaining capture state if release itself fails.
             self.held_buttons
-                .fetch_or(button_mask(button), Ordering::SeqCst);
+                .fetch_or(button.held_bit(), Ordering::SeqCst);
             let released = self.release_pointer(button);
             clicked.and(released)
         } else {
             self.held_buttons
-                .fetch_and(!button_mask(button), Ordering::SeqCst);
+                .fetch_and(!button.held_bit(), Ordering::SeqCst);
             clicked
         }
     }
@@ -753,14 +756,6 @@ impl InputProvider for LinuxInputProvider {
     }
 }
 
-fn button_mask(button: MouseButton) -> u8 {
-    match button {
-        MouseButton::Left => 1,
-        MouseButton::Right => 2,
-        MouseButton::Middle => 4,
-    }
-}
-
 /// X11 display regions and the rule that produced them.
 struct X11Displays {
     regions: Vec<Rect>,
@@ -816,12 +811,19 @@ fn clamp_coord(v: i32) -> i16 {
     v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }
 
-fn button_number(button: MouseButton) -> u8 {
-    match button {
+fn button_number(button: MouseButton) -> Result<u8> {
+    Ok(match button {
         MouseButton::Left => 1,
         MouseButton::Middle => 2,
         MouseButton::Right => 3,
-    }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "mouse button {button:?} on this platform"
+            )))
+        }
+    })
 }
 
 #[cfg(test)]
@@ -885,7 +887,7 @@ mod tests {
         let map = keymap(true);
         let err = plan_keystrokes("ab\u{65e5}ba", "X keyboard layout", |k| map.lookup(k))
             .expect_err("an unmapped character must fail the whole plan");
-        let Error::Unsupported { feature } = err else {
+        let Error::Unsupported { feature, .. } = err else {
             panic!("expected Unsupported, got {err:?}");
         };
         assert!(feature.contains('\u{65e5}'), "{feature}");

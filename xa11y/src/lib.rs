@@ -148,9 +148,8 @@ pub fn capabilities_for_backend(
         Some(p) => Capabilities::for_platform(p, os_version)?,
         None => match os_version {
             Some(v) => Capabilities::for_platform(
-                Platform::current().ok_or_else(|| Error::Unsupported {
-                    feature: "capabilities on this operating system".into(),
-                })?,
+                Platform::current()
+                    .ok_or_else(|| Error::unsupported("capabilities on this operating system"))?,
                 Some(v),
             )?,
             None => Capabilities::current()?,
@@ -669,9 +668,9 @@ fn require_scoped(locator: &Locator, base: &str) -> Result<()> {
     if locator.root().is_some() {
         return Ok(());
     }
-    Err(Error::InvalidSelector {
-        selector: base.to_string(),
-        message: format!(
+    Err(Error::invalid_selector(
+        base.to_string(),
+        format!(
             "annotation groups must be scoped to an application: a rootless locator is \
              resolved once per application and the results concatenated, so the `:nth(n)` \
              every legend entry carries would count within one application while the legend \
@@ -679,7 +678,7 @@ fn require_scoped(locator: &Locator, base: &str) -> Result<()> {
              element than the box beside it. Scope the group, e.g. \
              `app.locator({base:?})`"
         ),
-    })
+    ))
 }
 
 /// Validate `base` as an annotation selector and return how its matches are
@@ -693,15 +692,15 @@ fn require_scoped(locator: &Locator, base: &str) -> Result<()> {
 fn numbering_scheme(base: &str) -> Result<Option<usize>> {
     let group = SelectorGroup::parse(base)?;
     if group.clauses.len() > 1 {
-        return Err(Error::InvalidSelector {
-            selector: base.to_string(),
-            message: format!(
+        return Err(Error::invalid_selector(
+            base.to_string(),
+            format!(
                 "annotation selectors cannot be comma-separated alternations: every legend \
                  entry names one element as `<selector>:nth(n)`, and `{base}:nth(n)` would \
                  bind to the last clause alone. Pass one annotation group per clause — each \
                  then also gets its own colour"
             ),
-        });
+        ));
     }
 
     // A trailing `:nth(k)` has already collapsed the match set to that one
@@ -869,12 +868,10 @@ pub fn provider_for_backend(backend: &str) -> Result<Arc<dyn Provider>> {
 fn create_provider_for_backend(source: &str) -> Result<Box<dyn Provider>> {
     #[cfg(not(target_os = "windows"))]
     if source != "native" {
-        return Err(Error::Unsupported {
-            feature: format!(
-                "accessibility source {source:?} is unavailable on {}; use native",
-                std::env::consts::OS
-            ),
-        });
+        return Err(Error::unsupported(format!(
+            "accessibility source {source:?} is unavailable on {}; use native",
+            std::env::consts::OS
+        )));
     }
 
     #[cfg(target_os = "macos")]
@@ -1332,9 +1329,7 @@ mod annotated_tests {
     }
 
     fn unsupported_in_fixture() -> Error {
-        Error::Unsupported {
-            feature: "TwoAppProvider is a read-only tree fixture".to_string(),
-        }
+        Error::unsupported("TwoAppProvider is a read-only tree fixture")
     }
 
     fn names(elements: &[Element]) -> Vec<String> {
@@ -1399,7 +1394,9 @@ mod annotated_tests {
         let err = entry_numbering("button, text_field", 2)
             .expect_err("an alternation cannot produce a round-tripping :nth");
         match err {
-            Error::InvalidSelector { selector, message } => {
+            Error::InvalidSelector {
+                selector, message, ..
+            } => {
                 assert_eq!(selector, "button, text_field");
                 assert!(
                     message.contains("one annotation group per clause"),
@@ -1576,7 +1573,9 @@ mod annotated_tests {
         let err = resolve_groups(&[Locator::new(provider, None, "button")])
             .expect_err("a rootless group cannot produce a round-tripping selector");
         match err {
-            Error::InvalidSelector { selector, message } => {
+            Error::InvalidSelector {
+                selector, message, ..
+            } => {
                 assert_eq!(selector, "button");
                 assert!(
                     message.contains("scoped to an application"),
@@ -1831,9 +1830,7 @@ mod cached_error_tests {
         let mut init = || {
             attempts += 1;
             if attempts == 1 {
-                Err(Error::PermissionDenied {
-                    instructions: "grant Accessibility".to_string(),
-                })
+                Err(Error::permission_denied("grant Accessibility"))
             } else {
                 Ok(42)
             }
@@ -1860,9 +1857,7 @@ mod cached_error_tests {
     fn a_construction_error_keeps_its_variant() {
         let cell: Mutex<Option<()>> = Mutex::new(None);
         let err = cached(&cell, || {
-            Err(Error::PermissionDenied {
-                instructions: "grant Accessibility".to_string(),
-            })
+            Err(Error::permission_denied("grant Accessibility"))
         })
         .expect_err("the cached construction error must come back out");
         assert!(

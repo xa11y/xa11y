@@ -358,14 +358,6 @@ export declare class App {
    */
   get isForeground(): boolean;
 
-  /**
-   * Whether this application is the foreground application.
-   *
-   * @deprecated Use {@link App.isForeground}. "focused" refers to element
-   * keyboard focus elsewhere in the API.
-   */
-  get focused(): boolean;
-
   /** Create a `Locator` scoped to this application's accessibility tree. */
   locator(selector: string): Locator;
   /** Get direct children (typically windows) of this application. */

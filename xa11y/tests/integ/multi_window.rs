@@ -443,7 +443,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                Error::ActionNotSupported { ref action, role: Role::Application } if action == "close"
+                Error::ActionNotSupported { ref action, role: Role::Application, .. } if action == "close"
             ),
             "expected ActionNotSupported naming the Application role, got {err:?}"
         );

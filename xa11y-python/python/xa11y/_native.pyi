@@ -932,15 +932,6 @@ class App:
         application directly, then pick the exact foreground window from its
         ``windows()``.
         """
-    @property
-    def focused(self) -> bool:
-        """Deprecated alias for :attr:`is_foreground`.
-
-        .. deprecated::
-            Use :attr:`is_foreground`. "focused" refers to element keyboard
-            focus elsewhere in the API; accessing this property emits a
-            :class:`DeprecationWarning`.
-        """
     @staticmethod
     def by_name(name: str, *, timeout: float | None = None, backend: str | None = None) -> App:
         """Find an application by exact name.

@@ -240,23 +240,28 @@ impl IntoPoint for &Element {
 
 /// A mouse button.
 ///
-/// Deliberately **exhaustive**, for the same reason as [`Key`]: every variant
-/// has to be mapped to an X11 button number, an evdev code, a CoreGraphics
-/// event type, and a `MOUSEEVENTF_*` flag pair. Adding a side button (X1/X2)
-/// is real work in four backends — Windows alone expresses them through
-/// `MOUSEEVENTF_XDOWN` plus a `mouseData` field rather than a distinct flag —
-/// and the build should say so.
-#[allow(
-    clippy::exhaustive_enums,
-    reason = "Capability enum: each variant must be mapped by every input \
-              backend, so adding one has to break their builds. See Key."
-)]
+/// `#[non_exhaustive]` because mice have more buttons than these three (X1 and
+/// X2, for a start). Every backend maps every variant; see [`Key`] for the
+/// guard that keeps it so.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MouseButton {
     #[default]
     Left,
     Right,
     Middle,
+}
+
+impl MouseButton {
+    /// This button's bit in a backend's held-button mask.
+    #[doc(hidden)]
+    pub fn held_bit(self) -> u8 {
+        match self {
+            MouseButton::Left => 1,
+            MouseButton::Right => 2,
+            MouseButton::Middle => 4,
+        }
+    }
 }
 
 /// Direction and magnitude of a scroll event, in platform "ticks" (typically
@@ -328,20 +333,14 @@ impl ScrollDelta {
 ///
 /// # Extensibility
 ///
-/// Deliberately **exhaustive**. This enum names platform capabilities: every
-/// variant has to be translated to a keysym, a virtual-key code, and an evdev
-/// keycode by four separate input backends. Growth here *should* be breaking,
-/// because the compile error in each backend is the only thing that forces a
-/// per-platform decision. `#[non_exhaustive]` would turn "nobody mapped this
-/// key" into a runtime `Error::Unsupported` from a library whose type system
-/// advertises the key — a worse outcome than a build failure at the point the
-/// variant is added.
-#[allow(
-    clippy::exhaustive_enums,
-    reason = "Capability enum: each variant must be mapped by every input \
-              backend, so adding one has to break their builds. See the \
-              Extensibility note above."
-)]
+/// `#[non_exhaustive]`: keyboards have more keys than this list, so one can be
+/// added in a minor release. Every variant still has to be translated to a
+/// keysym, a virtual-key code and an evdev keycode, and the compiler no longer
+/// insists on it once a backend's `match` needs a `_` arm. `cargo xtask
+/// check-bindings-parity` does instead: the backends' key maps are listed
+/// under `[[types.variant_coverage]]` in `bindings/parity_allowlist.toml`, and
+/// a variant one of them does not name fails the check.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Key {
     /// A printable character (lowercase, no shifted symbols). Backends
@@ -1626,13 +1625,10 @@ impl Keyboard<'_> {
 
 /// Explicit target for [`Mouse::click_with`]: either a raw point or an
 /// element to anchor against.
-#[allow(
-    clippy::exhaustive_enums,
-    reason = "Closed domain: a click lands at a screen position, which the \
-              caller either states outright or derives from an element's \
-              bounds. Locator is deliberately not a third variant — see the \
-              IntoPoint docs on why resolving stays explicit."
-)]
+///
+/// `Locator` is deliberately not a third variant — see the [`IntoPoint`] docs
+/// on why resolving stays explicit.
+#[non_exhaustive]
 pub enum ClickTarget<'a> {
     Point(Point),
     Element(&'a Element),

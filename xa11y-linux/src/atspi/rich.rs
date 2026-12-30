@@ -510,11 +510,9 @@ impl TextSource for LiveText<'_> {
             .call_method("GetStringAtOffset", &(offset, granularity))
             .map_err(|e| {
                 if is_absent_member(&e) {
-                    Error::Unsupported {
-                        feature: format!(
-                            "Text.GetStringAtOffset is not implemented by this toolkit: {e}"
-                        ),
-                    }
+                    Error::unsupported(format!(
+                        "Text.GetStringAtOffset is not implemented by this toolkit: {e}"
+                    ))
                 } else {
                     self.failed("Text.GetStringAtOffset", e)
                 }
@@ -534,11 +532,9 @@ impl TextSource for LiveText<'_> {
             .call_method("GetAttributeRun", &(offset, true))
             .map_err(|e| {
                 if is_absent_member(&e) {
-                    Error::Unsupported {
-                        feature: format!(
-                            "Text.GetAttributeRun is not implemented by this toolkit: {e}"
-                        ),
-                    }
+                    Error::unsupported(format!(
+                        "Text.GetAttributeRun is not implemented by this toolkit: {e}"
+                    ))
                 } else {
                     self.failed("Text.GetAttributeRun", e)
                 }
@@ -590,12 +586,7 @@ impl Prefix {
                 end,
                 message,
                 ..
-            } => Error::InvalidTextRange {
-                start,
-                end,
-                length: self.length(),
-                message,
-            },
+            } => Error::invalid_text_range(start, end, self.length(), message),
             other => other,
         }
     }
@@ -609,22 +600,31 @@ fn non_negative(n: i32, what: &str) -> Result<u32> {
 
 /// A UTF-16 offset as the platform's 32-bit offset.
 fn to_i32(n: u32, length: Option<u32>) -> Result<i32> {
-    i32::try_from(n).map_err(|_| Error::InvalidTextRange {
-        start: n,
-        end: n,
-        length,
-        message: "offset does not fit the platform's 32-bit offset".to_string(),
+    i32::try_from(n).map_err(|_| {
+        Error::invalid_text_range(
+            n,
+            n,
+            length,
+            "offset does not fit the platform's 32-bit offset",
+        )
     })
 }
 
 /// `ATSPI_TEXT_GRANULARITY_*` for a unit `GetStringAtOffset` answers.
-fn granularity(unit: TextUnit) -> u32 {
-    match unit {
+fn granularity(unit: TextUnit) -> Result<u32> {
+    Ok(match unit {
         TextUnit::Character => 0,
         TextUnit::Word => 1,
         TextUnit::Line => 3,
         TextUnit::Paragraph => 4,
-    }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "text unit {unit:?} on this platform"
+            )))
+        }
+    })
 }
 
 impl<S: TextSource> TextAccess<S> {
@@ -693,12 +693,12 @@ impl<S: TextSource> TextAccess<S> {
         let split = self.splits_pair(range.start, len)?
             || (range.end != range.start && self.splits_pair(range.end, len)?);
         if split {
-            return Err(Error::InvalidTextRange {
-                start: range.start,
-                end: range.end,
-                length: Some(len),
-                message: "range splits a surrogate pair".to_string(),
-            });
+            return Err(Error::invalid_text_range(
+                range.start,
+                range.end,
+                Some(len),
+                "range splits a surrogate pair",
+            ));
         }
         Ok(())
     }
@@ -778,18 +778,16 @@ impl<S: TextSource> TextAccess<S> {
     /// The native range `GetStringAtOffset` reports for `unit` at native
     /// offset `native`.
     fn native_unit_at(&self, native: i32, unit: TextUnit) -> Result<(i32, i32)> {
-        let (start, end) = self.source.string_at_offset(native, granularity(unit))?;
+        let (start, end) = self.source.string_at_offset(native, granularity(unit)?)?;
         // `(-1, -1)` for an in-bounds offset is a toolkit with no notion of
         // this unit: GTK 3's text view answers it for paragraphs.
         if start < 0 || end < 0 {
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "Text.GetStringAtOffset({native}, {}) returned ({start}, {end}): this \
+            return Err(Error::unsupported(format!(
+                "Text.GetStringAtOffset({native}, {}) returned ({start}, {end}): this \
                      toolkit does not report {} boundaries",
-                    unit.to_snake_case(),
-                    unit.to_snake_case()
-                ),
-            });
+                unit.to_snake_case(),
+                unit.to_snake_case()
+            )));
         }
         Ok((start, end))
     }
@@ -837,7 +835,8 @@ impl<S: TextSource> TextAccess<S> {
                 };
                 match unit {
                     TextUnit::Line | TextUnit::Paragraph => self.terminated16(range, len),
-                    TextUnit::Word | TextUnit::Character => Ok(range),
+                    // `native_unit_at` refused a unit with no granularity.
+                    _ => Ok(range),
                 }
             }
             OffsetUnit::CodePoints => {
@@ -896,7 +895,7 @@ impl<S: TextSource> TextAccess<S> {
                         let units: Vec<u16> = text.encode_utf16().collect();
                         include_line_terminator(&units, range)
                     }
-                    TextUnit::Word | TextUnit::Character => range,
+                    _ => range,
                 })
             }
         }
@@ -958,17 +957,11 @@ impl<S: TextSource> TextAccess<S> {
     /// the end of the text, for both toolkits alike: Qt's UTF-16 offsets
     /// would otherwise pass a split pair through.
     fn run_at(&self, offset: u32) -> Result<TextRun> {
-        let past_end = |length: Option<u32>| Error::InvalidTextRange {
-            start: offset,
-            end: offset,
-            length,
-            message: "no text at or after this offset".to_string(),
+        let past_end = |length: Option<u32>| {
+            Error::invalid_text_range(offset, offset, length, "no text at or after this offset")
         };
-        let splits = |length: Option<u32>| Error::InvalidTextRange {
-            start: offset,
-            end: offset,
-            length,
-            message: "offset splits a surrogate pair".to_string(),
+        let splits = |length: Option<u32>| {
+            Error::invalid_text_range(offset, offset, length, "offset splits a surrogate pair")
         };
         let (native, prefix) = match self.unit {
             OffsetUnit::Utf16 => {
@@ -1261,10 +1254,10 @@ impl LinuxProvider {
         if has {
             Ok(aref)
         } else {
-            Err(Error::ActionNotSupported {
-                action: action.to_string(),
-                role: element.role,
-            })
+            Err(Error::action_not_supported(
+                action.to_string(),
+                element.role,
+            ))
         }
     }
 
@@ -1323,12 +1316,10 @@ impl LinuxProvider {
         // A negative count is "unknown" (virtualized content): there is no
         // range to probe, and an empty answer would read as "no headers".
         if n < 0 {
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "{method} on a table whose {count_prop} is unknown ({n}); read the headers \
+            return Err(Error::unsupported(format!(
+                "{method} on a table whose {count_prop} is unknown ({n}); read the headers \
                      of individual cells with column_header_cells / row_header_cells"
-                ),
-            });
+            )));
         }
         // One probe per row or column, with no cap: a large table is not
         // an unsupported one. Each probe is bounded by the caller's open
