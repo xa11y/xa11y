@@ -31,17 +31,22 @@ $f = New-Object Windows.Forms.Form; $f.Text = 'frozen'; $f.Show(); [Windows.Form
 while ($true) { [Threading.Thread]::Sleep(4000); [Windows.Forms.Application]::DoEvents() }
 '@
 Set-Content frozen.ps1 $frozen
-function Probe($label, $n) { & $exe $label $fx $n | ForEach-Object { "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) $_" } }
-Probe cold 1
+$new = "$PWD\test-apps\wpf\query-scroll.ps1"
+# A new client process per attach, as in the test; alternate the fixtures.
+function Pair($label, $n) { 1..$n | ForEach-Object { foreach ($v in @(@('old',$fx), @('new',$new))) { & $exe "$label-$($v[0])" $v[1] 1 | ForEach-Object { "$([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) $_" } } } }
+Pair cold-idle 3
 $s = Start-Process powershell.exe -ArgumentList '-NoProfile','-File','sampler.ps1' -PassThru -WindowStyle Hidden -RedirectStandardOutput samples.txt
-Start-Sleep 5
-Probe warm 10
-$spin = 1..([Environment]::ProcessorCount * 3) | ForEach-Object { Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','while(1){}' -PassThru -WindowStyle Hidden }
-Start-Sleep 3
-Probe cpu 12
-$spin | Stop-Process -Force
-$z = Start-Process powershell.exe -ArgumentList '-NoProfile','-MTA','-File','frozen.ps1' -PassThru -WindowStyle Hidden
 Start-Sleep 4
-Probe frozen-other 6
-$z, $s | Stop-Process -Force
-Get-Content samples.txt | Select-Object -First 250
+$z = Start-Process powershell.exe -ArgumentList '-NoProfile','-MTA','-File','frozen.ps1' -PassThru
+Start-Sleep 5
+Pair frozen 6
+$z | Stop-Process -Force
+foreach ($k in 3, 6, 10) {
+  $spin = 1..([Environment]::ProcessorCount * $k) | ForEach-Object { Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','while(1){}' -PassThru -WindowStyle Hidden }
+  Start-Sleep 5
+  Pair "cpu$k" 4
+  $spin | Stop-Process -Force
+  Start-Sleep 2
+}
+$s | Stop-Process -Force
+Get-Content samples.txt | Select-Object -First 200
