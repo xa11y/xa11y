@@ -1,0 +1,18 @@
+name: WPF attach experiment (temporary)
+on:
+  push:
+    branches: [claude/fix-wpf-attach-timeout]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build -p xa11y --example wpf_attach_probe
+      - run: ./.github/experiment/run.ps1
