@@ -31,7 +31,7 @@ wheel with xa11y's version. A static line plus `strands-xa11y-v*` tags is what
 
 ## Release gate: the xa11y bound
 
-The declared dependency is `xa11y>=0.13.0,<0.18.0` — a bounded minor range,
+The declared dependency is `xa11y>=0.13.0,<2.0.0` — bounded below the next major,
 not the bare floor `pytest-xa11y` declares. The difference is deliberate.
 
 This package reads xa11y by string, not by import: `_errors.py` keys its
@@ -39,14 +39,15 @@ guidance off exception *class names* and reads diagnosis fields with
 `getattr(exc, field, None)`. A renamed exception or a dropped diagnosis
 attribute does not raise anything. It degrades the tool result the model
 sees — the guidance stops matching, the near misses stop appearing — while
-every call still succeeds. Pre-1.0 those names can move in a minor release,
-so the metadata says which minors this package has actually been run against.
+every call still succeeds. From 1.0 those names move only in a major release
+(see [Compatibility](https://xa11y.dev/reference/compatibility/)), so the
+ceiling is the next one.
 
 The publish workflow fails if that bound is ever reduced to a bare floor. Keep
 that check: the workflow is `workflow_dispatch`, anyone can run it, and the
 test suite swaps in a fake xa11y, so it would pass against any version at all.
 
-**When widening the bound to a new xa11y minor**, run the surface check
+**When widening the bound to a new xa11y major**, run the surface check
 against that version first (see below), then raise the ceiling.
 
 ## The surface check

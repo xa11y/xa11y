@@ -50,21 +50,13 @@ classifiers = [
 dependencies = [
     "strands-agents>=1.0.0",
     "pydantic>=2.0.0",
-    # Pre-1.0: the accessibility surface is still moving, so the ceiling is a
-    # real bound rather than open-ended. It deliberately admits every minor
-    # from the floor up to the one this tree builds — xa11y 0.14.0 is breaking
-    # for Rust consumers (a required `Provider` method, a changed
-    # `ScreenshotProvider` signature, `#[non_exhaustive]`) but purely additive
-    # on the Python surface this package reads, so excluding it would only make
-    # `pip install strands-xa11y` refuse to co-install an xa11y it works with.
-    # 0.16.0 is the same: its breaking changes (relations as objects,
-    # `Capabilities.contains`, a sync `Element.text()`) are outside what this
-    # package reads, and the exception names and diagnosis attributes it keys
-    # off are unchanged. 0.17.0 only widens screenshot geometry from int to
-    # float, which still accepts the integer regions this package passes.
-    # `check_real_surface.py` holds this line against the version actually
-    # built from the tree.
-    "xa11y>=0.13.0,<0.18.0",
+    # The ceiling is the next major: from 1.0, xa11y renames an exception or
+    # drops a diagnosis attribute only in one, and this package reads both by
+    # string, so such a change would degrade its results without raising. The
+    # floor still admits the 0.x minors, whose breaking changes were outside
+    # what this package reads. `check_real_surface.py` holds this line against
+    # the version actually built from the tree.
+    "xa11y>=0.13.0,<2.0.0",
 ]
 
 [project.optional-dependencies]
