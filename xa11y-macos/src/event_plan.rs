@@ -1,124 +1,206 @@
-//! Native AX registrations needed by each requested normalised event kind.
+//! What each native AX notification can emit, and so which notifications a
+//! subscription must register for the event kinds it asked for.
 //!
-//! Keep the table tied to the exhaustive notification dispatch in `ax.rs`.
-//! Registering more than needed is wasteful; registering less loses events.
-//! The many-to-many cases (value changes and destruction) are intentionally
-//! conservative until the callback knows the target's role.
+//! [`Notification::emissions`] is the only mapping from a notification to
+//! event kinds. Registration, the check that skips an unwanted target
+//! snapshot, and the callback in `ax.rs` all read it, so a filtered
+//! subscription cannot disagree with an unfiltered one about what is
+//! delivered.
+//!
+//! Kept free of AX types so the mapping is unit-tested on every platform.
 
+use xa11y_core::{EventKind, StateFlag};
+
+/// Declare the notifications once: the enum, `ALL` (in registration order)
+/// and the AX names all come from this list.
+macro_rules! notifications {
+    ($($variant:ident => $name:literal,)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Notification {
+            $($variant,)+
+        }
+
+        impl Notification {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            pub(crate) fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+        }
+    };
+}
+
+notifications! {
+    Focus => "AXFocusedUIElementChanged",
+    Value => "AXValueChanged",
+    Title => "AXTitleChanged",
+    Busy => "AXElementBusyChanged",
+    WindowCreated => "AXWindowCreated",
+    Destroyed => "AXUIElementDestroyed",
+    FocusedWindow => "AXFocusedWindowChanged",
+    Miniaturized => "AXWindowMiniaturized",
+    Deminiaturized => "AXWindowDeminiaturized",
+    SelectedText => "AXSelectedTextChanged",
+    SelectedRows => "AXSelectedRowsChanged",
+    SelectedCells => "AXSelectedCellsChanged",
+    SelectedChildren => "AXSelectedChildrenChanged",
+    MenuOpened => "AXMenuOpened",
+    MenuClosed => "AXMenuClosed",
+    Announcement => "AXAnnouncementRequested",
+    LiveRegion => "AXLiveRegionChanged",
+}
+
+/// The raw roles that change what a notification emits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Notification {
-    Focus,
-    Value,
-    Title,
-    Busy,
-    WindowCreated,
-    Destroyed,
-    FocusedWindow,
-    Miniaturized,
-    Deminiaturized,
-    SelectedText,
-    SelectedRows,
-    SelectedCells,
-    SelectedChildren,
-    MenuOpened,
-    MenuClosed,
-    Announcement,
-    LiveRegion,
+pub(crate) enum RoleClass {
+    /// A checkbox or radio button, whose value is its checked state.
+    Toggle,
+    /// An editable text element, whose value is its text.
+    Text,
+    /// A static text, which its value can name.
+    StaticText,
+    Window,
+    /// Every other role, including one that could not be read.
+    Other,
+}
+
+impl RoleClass {
+    const ALL: [Self; 5] = [
+        Self::Toggle,
+        Self::Text,
+        Self::StaticText,
+        Self::Window,
+        Self::Other,
+    ];
+
+    pub(crate) fn of(raw_role: &str) -> Self {
+        match raw_role {
+            "AXCheckBox" | "AXRadioButton" => Self::Toggle,
+            "AXTextField" | "AXTextArea" | "AXSearchField" => Self::Text,
+            "AXStaticText" => Self::StaticText,
+            "AXWindow" => Self::Window,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// One event a notification can emit.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Emission {
+    /// Always this event.
+    Always(EventKind),
+    /// `StateChanged` for a flag whose new value the callback must read.
+    State(StateFlag),
+    /// `NameChanged`, unless the target's name comes from its title.
+    NameUnlessTitled,
+}
+
+impl Emission {
+    /// The snake_case name of the kind this emits.
+    pub(crate) fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Always(kind) => kind.to_snake_case(),
+            // Every StateChanged has the same name, whatever its payload.
+            Self::State(flag) => EventKind::StateChanged {
+                flag: *flag,
+                value: false,
+            }
+            .to_snake_case(),
+            Self::NameUnlessTitled => EventKind::NameChanged.to_snake_case(),
+        }
+    }
 }
 
 impl Notification {
-    pub(crate) const ALL: [Self; 17] = [
-        Self::Focus,
-        Self::Value,
-        Self::Title,
-        Self::Busy,
-        Self::WindowCreated,
-        Self::Destroyed,
-        Self::FocusedWindow,
-        Self::Miniaturized,
-        Self::Deminiaturized,
-        Self::SelectedText,
-        Self::SelectedRows,
-        Self::SelectedCells,
-        Self::SelectedChildren,
-        Self::MenuOpened,
-        Self::MenuClosed,
-        Self::Announcement,
-        Self::LiveRegion,
-    ];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Focus => "AXFocusedUIElementChanged",
-            Self::Value => "AXValueChanged",
-            Self::Title => "AXTitleChanged",
-            Self::Busy => "AXElementBusyChanged",
-            Self::WindowCreated => "AXWindowCreated",
-            Self::Destroyed => "AXUIElementDestroyed",
-            Self::FocusedWindow => "AXFocusedWindowChanged",
-            Self::Miniaturized => "AXWindowMiniaturized",
-            Self::Deminiaturized => "AXWindowDeminiaturized",
-            Self::SelectedText => "AXSelectedTextChanged",
-            Self::SelectedRows => "AXSelectedRowsChanged",
-            Self::SelectedCells => "AXSelectedCellsChanged",
-            Self::SelectedChildren => "AXSelectedChildrenChanged",
-            Self::MenuOpened => "AXMenuOpened",
-            Self::MenuClosed => "AXMenuClosed",
-            Self::Announcement => "AXAnnouncementRequested",
-            Self::LiveRegion => "AXLiveRegionChanged",
-        }
-    }
-
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|n| n.name() == name)
+        Self::ALL.iter().copied().find(|n| n.name() == name)
     }
 
-    fn kinds(self) -> &'static [&'static str] {
+    /// Everything this notification emits for a target of `role`, in
+    /// delivery order.
+    pub(crate) fn emissions(self, role: RoleClass) -> &'static [Emission] {
+        use Emission::{Always, NameUnlessTitled, State};
         match self {
-            Self::Focus => &["focus_changed"],
-            Self::Value => &[
-                "value_changed",
-                "state_changed",
-                "text_changed",
-                "name_changed",
-            ],
-            Self::Title => &["name_changed"],
-            Self::Busy | Self::Miniaturized | Self::Deminiaturized => &["state_changed"],
-            Self::WindowCreated => &["window_opened"],
-            Self::Destroyed => &["window_closed", "structure_changed"],
-            Self::FocusedWindow => &["window_activated"],
-            Self::SelectedText => &["text_selection_changed"],
-            Self::SelectedRows | Self::SelectedCells | Self::SelectedChildren => {
-                &["selection_changed"]
-            }
-            Self::MenuOpened => &["menu_opened"],
-            Self::MenuClosed => &["menu_closed"],
-            Self::Announcement | Self::LiveRegion => &["announcement"],
-        }
-    }
-
-    pub(crate) fn needs_role(self) -> bool {
-        matches!(self, Self::Value | Self::Destroyed)
-    }
-
-    /// The subset possible for a raw role, before reading its snapshot. A
-    /// static text's NameChanged still needs the full snapshot to check
-    /// whether its accessible name is title-derived. An unknown role on a
-    /// destroyed element continues to mean StructureChanged, as before.
-    fn possible_kinds(self, role: &str) -> &'static [&'static str] {
-        match self {
+            Self::Focus => &[Always(EventKind::FocusChanged)],
             Self::Value => match role {
-                "AXCheckBox" | "AXRadioButton" => &["value_changed", "state_changed"],
-                "AXTextField" | "AXTextArea" | "AXSearchField" => {
-                    &["value_changed", "text_changed"]
-                }
-                "AXStaticText" => &["value_changed", "name_changed"],
-                _ => &["value_changed"],
+                // Checkbox and radio toggles fire AXValueChanged, so they
+                // also emit StateChanged for consumers that filter on state.
+                RoleClass::Toggle => &[Always(EventKind::ValueChanged), State(StateFlag::Checked)],
+                RoleClass::Text => &[
+                    Always(EventKind::ValueChanged),
+                    Always(EventKind::TextChanged),
+                ],
+                // A static text with no (non-empty) AXTitle is named by its
+                // non-empty AXValue, else by its AXDescription (see
+                // `accessible_name`). Either way a value change is also a
+                // name change: the name is the new value, or it moves between
+                // the value and the description as the value empties or
+                // fills. The Linux (AT-SPI `accessible-name`) and Windows
+                // (UIA NameProperty) backends emit NameChanged for the same
+                // label update. A static text that carries an AXTitle keeps a
+                // title-derived name, so there a value change really is only
+                // a value change.
+                //
+                // AX has no notification for an AXDescription change, so a
+                // static text named by its description raises no NameChanged
+                // when the description alone changes (documented under the
+                // macOS events in platform-details.mdx).
+                RoleClass::StaticText => &[Always(EventKind::ValueChanged), NameUnlessTitled],
+                // Sliders, spinners, progress bars, etc.: just ValueChanged.
+                RoleClass::Window | RoleClass::Other => &[Always(EventKind::ValueChanged)],
             },
-            Self::Destroyed if role == "AXWindow" => &["window_closed"],
-            Self::Destroyed => &["structure_changed"],
-            _ => self.kinds(),
+            Self::Title => &[Always(EventKind::NameChanged)],
+            Self::Busy => &[State(StateFlag::Busy)],
+            Self::WindowCreated => &[Always(EventKind::WindowOpened)],
+            Self::Destroyed => match role {
+                RoleClass::Window => &[Always(EventKind::WindowClosed)],
+                _ => &[Always(EventKind::StructureChanged)],
+            },
+            Self::FocusedWindow => &[Always(EventKind::WindowActivated)],
+            // Minimize/restore are a window *state* change, not an activation
+            // change: a background window can be miniaturized and
+            // deminiaturized without ever becoming the key window, so emitting
+            // WindowDeactivated/WindowActivated here would report focus
+            // transitions that never happened. AXFocusedWindowChanged above is
+            // the only real activation signal. StateChanged{Minimized} is
+            // still what makes the public StateFlag::Minimized observable on
+            // macOS.
+            Self::Miniaturized => &[Always(EventKind::StateChanged {
+                flag: StateFlag::Minimized,
+                value: true,
+            })],
+            Self::Deminiaturized => &[Always(EventKind::StateChanged {
+                flag: StateFlag::Minimized,
+                value: false,
+            })],
+            // The caret moved or the text selection changed: its own kind, as
+            // on Linux and Windows, not the container-selection one below.
+            Self::SelectedText => &[Always(EventKind::TextSelectionChanged)],
+            Self::SelectedRows | Self::SelectedCells | Self::SelectedChildren => {
+                &[Always(EventKind::SelectionChanged)]
+            }
+            Self::MenuOpened => &[Always(EventKind::MenuOpened)],
+            Self::MenuClosed => &[Always(EventKind::MenuClosed)],
+            Self::Announcement | Self::LiveRegion => &[Always(EventKind::Announcement)],
         }
+    }
+
+    /// Whether the target's role changes what this emits, so the callback
+    /// must read it first.
+    pub(crate) fn needs_role(self) -> bool {
+        RoleClass::ALL
+            .iter()
+            .any(|role| self.emissions(*role) != self.emissions(RoleClass::Other))
+    }
+
+    /// Every kind this can emit, whatever the target's role.
+    fn kinds(self) -> impl Iterator<Item = &'static str> {
+        RoleClass::ALL
+            .into_iter()
+            .flat_map(move |role| self.emissions(role))
+            .map(Emission::kind_name)
     }
 }
 
@@ -134,16 +216,17 @@ impl NotificationPlan {
     /// or unsupported-only requests (the public core rejects unsupported
     /// requests before calling the provider).
     pub(crate) fn for_kinds(kinds: Option<&[&str]>) -> Self {
+        let emitted = |kind: &str| {
+            Notification::ALL
+                .iter()
+                .any(|n| n.kinds().any(|k| k == kind))
+        };
         let requested = kinds
             .filter(|kinds| {
-                !kinds.is_empty()
-                    && kinds.iter().all(|kind| {
-                        *kind == "window_deactivated"
-                            || Notification::ALL.iter().any(|n| n.kinds().contains(kind))
-                    })
-                    && Notification::ALL
+                kinds.iter().any(|kind| emitted(kind))
+                    && kinds
                         .iter()
-                        .any(|n| n.kinds().iter().any(|k| kinds.contains(k)))
+                        .all(|kind| *kind == "window_deactivated" || emitted(kind))
             })
             .map(|kinds| kinds.iter().map(|kind| (*kind).to_owned()).collect());
         Self { requested }
@@ -157,17 +240,24 @@ impl NotificationPlan {
 
     pub(crate) fn notifications(&self) -> Vec<&'static str> {
         Notification::ALL
-            .into_iter()
-            .filter(|n| n.kinds().iter().any(|k| self.wants(k)))
-            .map(Notification::name)
+            .iter()
+            .filter(|n| n.kinds().any(|k| self.wants(k)))
+            .map(|n| n.name())
             .collect()
     }
 
-    pub(crate) fn needs_snapshot(&self, notification: Notification, role: &str) -> bool {
+    /// The events to deliver for `notification` on a target of `role`. Empty
+    /// means the callback has nothing to deliver and need not read further.
+    pub(crate) fn emissions(
+        &self,
+        notification: Notification,
+        role: RoleClass,
+    ) -> Vec<&'static Emission> {
         notification
-            .possible_kinds(role)
+            .emissions(role)
             .iter()
-            .any(|k| self.wants(k))
+            .filter(|e| self.wants(e.kind_name()))
+            .collect()
     }
 }
 
@@ -188,7 +278,7 @@ mod tests {
         sorted.dedup();
         assert_eq!(all.len(), sorted.len());
         for n in Notification::ALL {
-            assert_eq!(Notification::from_name(n.name()), Some(n));
+            assert_eq!(Notification::from_name(n.name()), Some(*n));
         }
         assert_eq!(Notification::from_name("unknown"), None);
         assert_eq!(plan(&["future_kind"]).notifications(), all);
@@ -253,30 +343,109 @@ mod tests {
     fn only_the_two_role_dependent_notifications_need_an_extra_role_read() {
         assert_eq!(
             Notification::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|n| n.needs_role())
                 .collect::<Vec<_>>(),
             [Notification::Value, Notification::Destroyed]
         );
     }
 
+    fn delivers(plan: &NotificationPlan, notification: Notification, role: &str) -> bool {
+        !plan.emissions(notification, RoleClass::of(role)).is_empty()
+    }
+
     #[test]
     fn role_dependent_callbacks_skip_only_when_no_requested_kind_is_possible() {
         for role in ["AXCheckBox", "AXRadioButton"] {
-            assert!(plan(&["state_changed"]).needs_snapshot(Notification::Value, role));
-            assert!(!plan(&["text_changed"]).needs_snapshot(Notification::Value, role));
+            assert!(delivers(
+                &plan(&["state_changed"]),
+                Notification::Value,
+                role
+            ));
+            assert!(!delivers(
+                &plan(&["text_changed"]),
+                Notification::Value,
+                role
+            ));
         }
         for role in ["AXTextField", "AXTextArea", "AXSearchField"] {
-            assert!(plan(&["text_changed"]).needs_snapshot(Notification::Value, role));
-            assert!(!plan(&["state_changed"]).needs_snapshot(Notification::Value, role));
+            assert!(delivers(
+                &plan(&["text_changed"]),
+                Notification::Value,
+                role
+            ));
+            assert!(!delivers(
+                &plan(&["state_changed"]),
+                Notification::Value,
+                role
+            ));
         }
-        assert!(plan(&["name_changed"]).needs_snapshot(Notification::Value, "AXStaticText"));
-        assert!(!plan(&["name_changed"]).needs_snapshot(Notification::Value, "AXSlider"));
-        assert!(plan(&["value_changed"]).needs_snapshot(Notification::Value, ""));
-        assert!(!plan(&["window_closed"]).needs_snapshot(Notification::Destroyed, "AXButton"));
-        assert!(plan(&["window_closed"]).needs_snapshot(Notification::Destroyed, "AXWindow"));
-        assert!(plan(&["structure_changed"]).needs_snapshot(Notification::Destroyed, ""));
-        assert!(!plan(&["structure_changed"]).needs_snapshot(Notification::Destroyed, "AXWindow"));
-        assert!(NotificationPlan::for_kinds(None).needs_snapshot(Notification::Value, ""));
+        assert!(delivers(
+            &plan(&["name_changed"]),
+            Notification::Value,
+            "AXStaticText"
+        ));
+        assert!(!delivers(
+            &plan(&["name_changed"]),
+            Notification::Value,
+            "AXSlider"
+        ));
+        assert!(delivers(&plan(&["value_changed"]), Notification::Value, ""));
+        assert!(!delivers(
+            &plan(&["window_closed"]),
+            Notification::Destroyed,
+            "AXButton"
+        ));
+        assert!(delivers(
+            &plan(&["window_closed"]),
+            Notification::Destroyed,
+            "AXWindow"
+        ));
+        assert!(delivers(
+            &plan(&["structure_changed"]),
+            Notification::Destroyed,
+            ""
+        ));
+        assert!(!delivers(
+            &plan(&["structure_changed"]),
+            Notification::Destroyed,
+            "AXWindow"
+        ));
+        assert!(delivers(
+            &NotificationPlan::for_kinds(None),
+            Notification::Value,
+            ""
+        ));
+    }
+
+    #[test]
+    fn a_filtered_plan_delivers_the_matching_part_of_an_unfiltered_one() {
+        let all = NotificationPlan::for_kinds(None);
+        for kind in xa11y_core::event_provider::event_kind_names() {
+            // AX never sends it, and core refuses it before subscribing.
+            if *kind == "window_deactivated" {
+                continue;
+            }
+            let filtered = plan(&[kind]);
+            for n in Notification::ALL {
+                for role in RoleClass::ALL {
+                    let expected: Vec<_> = all
+                        .emissions(*n, role)
+                        .into_iter()
+                        .filter(|e| e.kind_name() == *kind)
+                        .collect();
+                    assert_eq!(
+                        filtered.emissions(*n, role),
+                        expected,
+                        "{kind} {n:?} {role:?}"
+                    );
+                    assert!(
+                        expected.is_empty() || filtered.notifications().contains(&n.name()),
+                        "{kind} is not registered for {n:?}"
+                    );
+                }
+            }
+        }
     }
 }

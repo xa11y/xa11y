@@ -1,6 +1,6 @@
 //! macOS AXUIElement-based accessibility provider.
 
-use crate::event_plan::{Notification, NotificationPlan};
+use crate::event_plan::{Emission, Notification, NotificationPlan, RoleClass};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -7785,13 +7785,16 @@ fn handle_ax_notification(
 
     // Only value changes and destruction need a role before dispatch. The
     // full target read below still supplies the ordinary snapshot.
-    let raw_role = if native.needs_role() && !element.is_null() {
-        ax_string(element, "AXRole").unwrap_or_default()
+    let role = if native.needs_role() && !element.is_null() {
+        RoleClass::of(&ax_string(element, "AXRole").unwrap_or_default())
     } else {
-        String::new()
+        RoleClass::Other
     };
 
-    if !ctx.plan.needs_snapshot(native, &raw_role) {
+    // What to emit is decided in `event_plan`; this callback only fills in
+    // the payloads that need a read.
+    let emissions = ctx.plan.emissions(native, role);
+    if emissions.is_empty() {
         return;
     }
 
@@ -7816,123 +7819,35 @@ fn handle_ax_notification(
         }
     };
 
-    // Alias for notification dispatch logic below.
-    let role_str = raw_role.as_str();
-
-    // Determine which event kind(s) to emit. Some notifications produce more
-    // than one event (e.g. AXValueChanged on a checkbox also emits StateChanged).
-    let kinds: Vec<EventKind> = match native {
-        Notification::Focus => vec![EventKind::FocusChanged],
-
-        Notification::Value => {
-            // Checkbox and radio toggles fire AXValueChanged — also emit
-            // StateChanged { Checked } so consumers can filter on state.
-            let mut ks = vec![EventKind::ValueChanged];
-            match role_str {
-                "AXCheckBox" | "AXRadioButton" => {
+    let announcement = ax_announcement(notif_str.as_str(), info, target.as_ref());
+    for emission in emissions {
+        let kind = match emission {
+            Emission::Always(kind) => kind.clone(),
+            Emission::State(flag) => EventKind::StateChanged {
+                flag: *flag,
+                value: match flag {
                     // Source of truth is the target snapshot, which already
                     // resolves the AXValue across CFBoolean / CFNumber shapes
                     // (AccessKit's macOS bridge uses CFBoolean for checkbox
                     // values, not CFNumber — ax_number_f64 would miss it).
-                    let checked = target
+                    StateFlag::Checked => target
                         .as_ref()
                         .and_then(|t| t.states.checked)
-                        .map(|c| matches!(c, Toggled::On))
-                        .unwrap_or(false);
-                    ks.push(EventKind::StateChanged {
-                        flag: StateFlag::Checked,
-                        value: checked,
-                    });
+                        .is_some_and(|c| matches!(c, Toggled::On)),
+                    StateFlag::Busy => ax_bool(element, "AXElementBusy").unwrap_or(false),
+                    other => {
+                        eprintln!("no AX read for the {other:?} state; event dropped");
+                        continue;
+                    }
+                },
+            },
+            Emission::NameUnlessTitled => {
+                if has_title_derived_name(target.as_ref()) {
+                    continue;
                 }
-                // Text fields: also emit TextChanged so consumers can filter
-                // specifically on text content changes.
-                "AXTextField" | "AXTextArea" | "AXSearchField" => {
-                    ks.push(EventKind::TextChanged);
-                }
-                // A static text with no (non-empty) AXTitle is named by its
-                // non-empty AXValue, else by its AXDescription (see
-                // `accessible_name`). Either way a value change is also a
-                // name change: the name is the new value, or it moves between
-                // the value and the description as the value empties or
-                // fills. The Linux (AT-SPI `accessible-name`) and Windows
-                // (UIA NameProperty) backends emit NameChanged for the same
-                // label update. A static text that carries an AXTitle keeps a
-                // title-derived name, so there a value change really is only
-                // a value change.
-                //
-                // AX has no notification for an AXDescription change, so a
-                // static text named by its description raises no NameChanged
-                // when the description alone changes (documented under the
-                // macOS events in platform-details.mdx).
-                "AXStaticText" if !has_title_derived_name(target.as_ref()) => {
-                    ks.push(EventKind::NameChanged);
-                }
-                // Sliders, spinners, progress bars, etc.: just ValueChanged.
-                _ => {}
+                EventKind::NameChanged
             }
-            ks
-        }
-
-        Notification::Title => vec![EventKind::NameChanged],
-
-        Notification::Busy => {
-            let busy = ax_bool(element, "AXElementBusy").unwrap_or(false);
-            vec![EventKind::StateChanged {
-                flag: StateFlag::Busy,
-                value: busy,
-            }]
-        }
-
-        Notification::WindowCreated => vec![EventKind::WindowOpened],
-
-        Notification::Destroyed => {
-            // Determine whether the destroyed element was a window.
-            if matches!(role_str, "AXWindow") {
-                vec![EventKind::WindowClosed]
-            } else {
-                vec![EventKind::StructureChanged]
-            }
-        }
-
-        Notification::FocusedWindow => vec![EventKind::WindowActivated],
-
-        // Minimize/restore are a window *state* change, not an activation
-        // change: a background window can be miniaturized and deminiaturized
-        // without ever becoming the key window, so emitting
-        // WindowDeactivated/WindowActivated here would report focus
-        // transitions that never happened. AXFocusedWindowChanged above is
-        // the only real activation signal. StateChanged{Minimized} is still
-        // what makes the public StateFlag::Minimized observable on macOS.
-        Notification::Miniaturized => vec![EventKind::StateChanged {
-            flag: StateFlag::Minimized,
-            value: true,
-        }],
-        Notification::Deminiaturized => vec![EventKind::StateChanged {
-            flag: StateFlag::Minimized,
-            value: false,
-        }],
-
-        // The caret moved or the text selection changed: its own kind, as on
-        // Linux and Windows, not the container-selection one below.
-        Notification::SelectedText => vec![EventKind::TextSelectionChanged],
-
-        Notification::SelectedRows
-        | Notification::SelectedCells
-        | Notification::SelectedChildren => {
-            vec![EventKind::SelectionChanged]
-        }
-
-        Notification::MenuOpened => vec![EventKind::MenuOpened],
-        Notification::MenuClosed => vec![EventKind::MenuClosed],
-
-        Notification::Announcement | Notification::LiveRegion => vec![EventKind::Announcement],
-    };
-
-    let announcement = ax_announcement(notif_str.as_str(), info, target.as_ref());
-    for kind in kinds {
-        if !ctx.plan.wants(kind.to_snake_case()) {
-            continue;
-        }
+        };
         let event: Event = EventParts {
             announcement: (kind == EventKind::Announcement)
                 .then(|| announcement.clone())
