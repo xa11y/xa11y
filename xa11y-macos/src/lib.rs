@@ -15,6 +15,8 @@
 mod arrival;
 #[cfg(target_os = "macos")]
 mod ax;
+#[cfg(any(target_os = "macos", test))]
+mod event_plan;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]

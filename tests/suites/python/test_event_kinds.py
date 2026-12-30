@@ -89,3 +89,58 @@ def test_a_subscription_for_other_kinds_receives_no_announcement(app, app_config
                 assert event.event_type == xa11y.EventType.FOCUS_CHANGED, (
                     f"a focus_changed subscription delivered {event.event_type}"
                 )
+
+
+def test_cocoa_value_notifications_keep_filtered_checkbox_state_and_slider_value(
+    app, app_name, app_config
+):
+    """One AXValueChanged source serves value and state subscriptions.
+
+    A slider change arrives on the value stream only. A checkbox change then
+    arrives on both, and the state stream carries its new checked value. The
+    slider moves first, so the checkbox events prove its own notification has
+    already been handled. This uses two live subscriptions on the real Cocoa
+    app, not a mocked event source.
+    """
+    import sys
+
+    if sys.platform != "darwin" or app_name != "cocoa":
+        pytest.skip("pins AppKit AXValueChanged dispatch")
+
+    checkbox_name = app_config["checkbox_checked_name"]
+    slider = app.locator(app_config["slider_selector"])
+    checkbox = app.locator(f'check_box[name="{checkbox_name}"]')
+    now_checked = checkbox.element().checked != "on"
+    seen_states = []
+
+    def is_value_of(name):
+        return lambda e: (
+            e.event_type == xa11y.EventType.VALUE_CHANGED
+            and e.target is not None
+            and e.target.name == name
+        )
+
+    def is_checkbox_state(event):
+        seen_states.append(event)
+        return event.target is not None and event.target.name == checkbox_name
+
+    with (
+        app.subscribe(kinds=["state_changed"]) as states,
+        app.subscribe(kinds=["value_changed"]) as values,
+    ):
+        slider.increment()
+        try:
+            values.wait_for(is_value_of("Volume"), timeout=5.0)
+            checkbox.toggle()
+            try:
+                state = states.wait_for(is_checkbox_state, timeout=5.0)
+                values.wait_for(is_value_of(checkbox_name), timeout=5.0)
+            finally:
+                checkbox.toggle()
+        finally:
+            slider.decrement()
+
+    assert state.app_pid == app.pid
+    assert (state.state_flag, state.state_value) == ("checked", now_checked)
+    assert all(e.event_type == xa11y.EventType.STATE_CHANGED for e in seen_states)
+    assert not [e for e in seen_states if e.target is not None and e.target.name == "Volume"]
