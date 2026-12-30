@@ -33,6 +33,7 @@ $testExit = 1
 $trayFixture = $null
 $testApp = $null
 $richFixture = $null
+$richReady = $null
 try {
     # 2. Launch the background fixture before the test app. PowerShell can
     # briefly become the foreground process as it initializes WinForms; the
@@ -43,6 +44,11 @@ try {
     $trayFixture = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-File", ".\test-apps\windows-tray\app.ps1" -PassThru -WindowStyle Hidden
 
     Write-Host "Launching native rich fixture..."
+    # The fixture sets this once its window is painted and its UIA provider is
+    # connected. A window handle alone appears before either.
+    $env:XA11Y_WINDOWS_RICH_READY_EVENT = "xa11y-rich-ready-$PID"
+    $richReady = [System.Threading.EventWaitHandle]::new(
+        $false, [System.Threading.EventResetMode]::ManualReset, $env:XA11Y_WINDOWS_RICH_READY_EVENT)
     $richStartup = [System.Diagnostics.Stopwatch]::StartNew()
     $richFixture = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-STA", "-File", ".\test-apps\rich\windows.ps1" -PassThru -WindowStyle Hidden
     $env:XA11Y_WINDOWS_RICH_PID = "$($richFixture.Id)"
@@ -50,13 +56,11 @@ try {
     # Hidden hides the console, not the fixture's native window.
     $richTimeoutSeconds = 60
     do {
-        $richFixture.Refresh()
+        if ($richReady.WaitOne(100)) { break }
         if ($richFixture.HasExited) { throw "Rich fixture exited before its window was ready" }
-        if ($richFixture.MainWindowHandle -ne [IntPtr]::Zero) { break }
         if ($richStartup.Elapsed.TotalSeconds -ge $richTimeoutSeconds) {
             throw "Timed out waiting for rich fixture window after ${richTimeoutSeconds}s (PID $($richFixture.Id))"
         }
-        Start-Sleep -Milliseconds 100
     } while ($true)
     Write-Host ("Rich fixture window ready after {0:F2}s" -f $richStartup.Elapsed.TotalSeconds)
     Write-Host "Launching xa11y-test-app..."
@@ -103,6 +107,7 @@ try {
 } finally {
     # 4. Cleanup
     Write-Host "Cleaning up..."
+    if ($null -ne $richReady) { $richReady.Dispose() }
     if ($null -ne $testApp) {
         Stop-Process -Id $testApp.Id -Force -ErrorAction SilentlyContinue
         Wait-Process -Id $testApp.Id -Timeout 5 -ErrorAction SilentlyContinue
