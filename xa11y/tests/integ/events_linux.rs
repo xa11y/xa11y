@@ -336,6 +336,64 @@ mod tests {
         assert!(matches!(err, Error::Unsupported { .. }), "{err}");
     }
 
+    /// Each filtered subscription receives its own kinds from the app's real
+    /// signals, acted on as soon as `subscribe` returns, and a dialog opened
+    /// after `subscribe` still reports its close when only `window_closed`
+    /// was asked for.
+    #[test]
+    #[ignore]
+    fn filtered_subscriptions_deliver_their_kinds_linux() {
+        use std::time::Duration;
+        let app = h::app_root();
+        ensure_checkbox_linux(&app, false);
+        let only = |kind: &str| {
+            app.subscribe_with(&SubscribeOptions::new().kinds([kind]))
+                .expect("subscribe")
+        };
+
+        let states = only("state_changed");
+        app.locator("check_box").press().expect("press check_box");
+        states
+            .wait_for(
+                |e| {
+                    matches!(
+                        e.kind,
+                        EventKind::StateChanged {
+                            flag: StateFlag::Checked,
+                            value: true
+                        }
+                    ) && e.target.as_ref().is_some_and(|t| t.role == Role::CheckBox)
+                },
+                Duration::from_secs(5),
+            )
+            .expect("StateChanged{Checked} on a state_changed subscription");
+        drop(states);
+        ensure_checkbox_linux(&app, false);
+
+        let opened = only("window_opened");
+        let closed = only("window_closed");
+        let mut dialog = DialogCleanup;
+        app.locator(r#"button[name="Open Dialog"]"#)
+            .press()
+            .expect("press Open Dialog");
+        let event = opened
+            .recv(Duration::from_secs(5))
+            .expect("WindowOpened on a window_opened subscription");
+        assert_eq!(event.kind, EventKind::WindowOpened);
+        app.locator(r#"button[name="Close Dialog"]"#)
+            .press()
+            .expect("press Close Dialog");
+        dialog.wait_closed();
+        let event = closed
+            .recv(Duration::from_secs(5))
+            .expect("WindowClosed on a window_closed subscription");
+        assert_eq!(event.kind, EventKind::WindowClosed);
+        assert_eq!(
+            event.target.expect("target").name.as_deref(),
+            Some("xa11y Test Dialog")
+        );
+    }
+
     /// StateChanged{Checked}: pressing the checkbox fires
     /// Object:StateChanged(checked, new_value), which the Linux backend
     /// maps to StateChanged{Checked}. AccessKit doesn't expose a distinct

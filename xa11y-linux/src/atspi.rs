@@ -4916,11 +4916,19 @@ impl Provider for LinuxProvider {
     }
 
     fn subscribe(&self, element: &ElementData) -> Result<Subscription> {
+        self.subscribe_kinds(element, None)
+    }
+
+    fn subscribe_kinds(
+        &self,
+        element: &ElementData,
+        kinds: Option<&[&str]>,
+    ) -> Result<Subscription> {
         let pid = element
             .pid
             .ok_or(Error::platform(-1, "Element has no PID for subscribe"))?;
         let app_name = element.name.clone().unwrap_or_default();
-        crate::events::subscribe_for_pid(self, pid, app_name)
+        crate::events::subscribe_for_pid(self, pid, app_name, kinds)
     }
 }
 
