@@ -20,6 +20,7 @@
 //! by `sender`. A dedicated background thread iterates the message stream
 //! and fans received signals out to an mpsc channel.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,18 +64,65 @@ pub(crate) const EVENT_INTERFACES: &[&str] = &[
 /// emitted on the four AT-SPI event interfaces (scoped by the app's D-Bus
 /// sender name). Drops and re-subscribes are clean: the cancel closure
 /// removes every match rule before the thread joins.
+///
+/// `kinds` are the event kinds asked for, as `Provider::subscribe_kinds`
+/// receives them (see [`WantedKinds`]).
 pub(crate) fn subscribe_for_pid(
     provider: &LinuxProvider,
     pid: u32,
     app_name: String,
+    kinds: Option<&[&str]>,
 ) -> Result<Subscription> {
-    subscribe_with(provider, pid, app_name, LinuxProvider::connect_a11y_bus)
+    subscribe_with(
+        provider,
+        pid,
+        app_name,
+        kinds,
+        LinuxProvider::connect_a11y_bus,
+    )
+}
+
+/// The event kinds a subscription asked for, by
+/// [`EventKind::to_snake_case`]; every kind when it named none.
+///
+/// This decides only which signals are worth reading their source for. The
+/// match rules and the registry registration stay the same for every
+/// subscription, and core filters delivery by kind as well.
+struct WantedKinds(Option<Vec<String>>);
+
+impl WantedKinds {
+    fn new(kinds: Option<&[&str]>) -> Self {
+        Self(kinds.map(|kinds| kinds.iter().map(|k| (*k).to_owned()).collect()))
+    }
+
+    fn wants(&self, kind: &EventKind) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|kinds| kinds.iter().any(|k| k == kind.to_snake_case()))
+    }
+
+    /// Whether the open windows must be tracked. Either kind needs both
+    /// transitions: `WindowClosed` fires only for a window known to be open,
+    /// and `WindowOpened` only for one known not to be.
+    fn tracks_windows(&self) -> bool {
+        self.wants(&EventKind::WindowOpened) || self.wants(&EventKind::WindowClosed)
+    }
+
+    /// Whether the dispatcher acts on a signal mapped to `kind`: it is
+    /// wanted, or it moves the tracked windows.
+    fn handles(&self, kind: &EventKind) -> bool {
+        match kind {
+            EventKind::WindowOpened | EventKind::WindowClosed => self.tracks_windows(),
+            other => self.wants(other),
+        }
+    }
 }
 
 pub(crate) fn subscribe_with(
     provider: &LinuxProvider,
     pid: u32,
     app_name: String,
+    kinds: Option<&[&str]>,
     connect: impl Fn() -> Result<Connection>,
 ) -> Result<Subscription> {
     let sender_buses: Vec<String> = provider
@@ -133,7 +181,8 @@ pub(crate) fn subscribe_with(
         // form the registry declares for `DeregisterEvent`, and the registry
         // also drops them when the connection closes.
         let registered = register_events(&conn, &sender_buses)?;
-        match build_event_context(provider, &reads, &sender_buses, pid, app_name) {
+        let wanted = WantedKinds::new(kinds);
+        match build_event_context(provider, &reads, &sender_buses, pid, app_name, wanted) {
             Ok(ctx) => Ok((registered, ctx)),
             Err(e) => {
                 deregister_events(&conn, &registered);
@@ -222,15 +271,21 @@ fn build_event_context(
     sender_buses: &[String],
     pid: u32,
     app_name: String,
+    wanted: WantedKinds,
 ) -> Result<(Arc<EventContext>, xa11y_core::EventReceiver)> {
     // Seed the top-level window states. This is also the barrier that makes
     // registration effective before `subscribe` returns: the application
     // answers these reads on the same queue that delivered the registry's
     // `EventListenerRegistered` signal, so by the time they return it has
-    // switched its emission on.
+    // switched its emission on. A subscription that tracks no windows still
+    // makes the first of those reads, for the barrier alone.
     let mut windows = HashMap::new();
     for bus in sender_buses {
-        seed_top_level_windows(conn, bus, sender_buses, &mut windows)?;
+        if wanted.tracks_windows() {
+            seed_top_level_windows(conn, bus, sender_buses, &mut windows)?;
+        } else {
+            read_application_children(conn, bus)?;
+        }
     }
     // Each application's text offset unit, read once here so a
     // `TextChanged` event can say whether its offsets are already UTF-16
@@ -238,10 +293,13 @@ fn build_event_context(
     // subscription, as a failed window seed does: guessing a unit would
     // report wrong ranges. An application that has already left the bus is
     // skipped, as the window seed skips it; its events would carry no range.
+    // Only `TextChanged` uses it.
     let mut offset_units = HashMap::new();
-    for bus in sender_buses {
-        if let Some(unit) = application_offset_unit(conn, bus)? {
-            offset_units.insert(bus.clone(), unit);
+    if wanted.wants(&EventKind::TextChanged) {
+        for bus in sender_buses {
+            if let Some(unit) = application_offset_unit(conn, bus)? {
+                offset_units.insert(bus.clone(), unit);
+            }
         }
     }
     // Windows already open get a snapshot now, so their eventual
@@ -268,6 +326,7 @@ fn build_event_context(
         windows: Mutex::new(windows),
         window_snapshots: Mutex::new(window_snapshots),
         offset_units,
+        wanted,
         registrar: provider.handle_registrar(),
     });
     Ok((ctx, rx))
@@ -389,6 +448,8 @@ struct EventContext {
     window_snapshots: Mutex<HashMap<String, ElementData>>,
     /// Each sender bus's text offset unit (see [`text_change_from_signal`]).
     offset_units: HashMap<String, OffsetUnit>,
+    /// The kinds to deliver, which decide what a signal is read for.
+    wanted: WantedKinds,
     /// Mints each emitted target's handle into the subscribing provider's
     /// cache (see [`EventContext::make_live`]).
     registrar: HandleRegistrar,
@@ -448,6 +509,9 @@ impl EventContext {
         text_change: Option<TextChange>,
         announcement: Option<AnnouncementInfo>,
     ) {
+        if !self.wanted.wants(&kind) {
+            return;
+        }
         let event: Event = EventParts {
             kind,
             target,
@@ -501,48 +565,79 @@ impl EventContext {
             bus_name: sender.as_str().to_string(),
             path: path.to_string(),
         };
-        // Snapshot the source element synchronously so consumers receive a
-        // durable `ElementData` even if the element is destroyed before
-        // they read the event.
-        let target = build_event_snapshot(&self.conn, &target_ref, Some(self.app_pid));
-        let target_role = target.as_ref().map(|t| t.role);
-
-        let kinds = signal_to_kinds(
-            iface.as_str(),
-            member.as_str(),
-            &detail,
-            detail1,
-            target_role,
-        );
-        // One handle per signal, shared by every event it maps to. A signal
-        // that maps to nothing mints none here; if the window lifecycle
-        // below emits for it, `window_listed_with` makes the target live.
-        let target = if kinds.is_empty() {
-            target
-        } else {
-            target.map(|t| self.make_live(&target_ref, t))
+        // Decide from the signal alone whether its source is worth reading.
+        // A snapshot is several D-Bus round trips, and most signals of a
+        // busy application (`BoundsChanged`, every kind nobody asked for)
+        // deliver nothing.
+        let target = SignalTarget {
+            ctx: self,
+            aref: &target_ref,
+            snapshot: OnceCell::new(),
         };
+        let handles_signal = possible_kinds(iface.as_str(), member.as_str(), &detail, detail1)
+            .iter()
+            .any(|kind| self.wanted.handles(kind));
+        if handles_signal {
+            self.emit_signal(
+                iface.as_str(),
+                member.as_str(),
+                EventBody {
+                    detail: detail.clone(),
+                    detail1,
+                    detail2,
+                    any_data,
+                },
+                &target,
+            );
+        }
 
-        let announcement =
-            announcement_from_signal(iface.as_str(), member.as_str(), detail1, any_data.clone());
+        if self.wanted.tracks_windows() {
+            self.derive_window_lifecycle(
+                iface.as_str(),
+                member.as_str(),
+                &detail,
+                detail1,
+                &target,
+            );
+        }
+    }
+
+    /// Emit the events a signal maps to by itself, without the window
+    /// lifecycle derived from it.
+    fn emit_signal(&self, iface: &str, member: &str, body: EventBody, source: &SignalTarget<'_>) {
+        let EventBody {
+            detail,
+            detail1,
+            detail2,
+            any_data,
+        } = body;
+        let mut kinds = signal_to_kinds(iface, member, &detail, detail1, source.role());
+        kinds.retain(|kind| self.wanted.handles(kind));
+        if kinds.is_empty() {
+            return;
+        }
+        // One handle per signal, shared by every event it maps to.
+        let target = source.get().map(|t| self.make_live(source.aref, t));
+
+        let announcement = announcement_from_signal(iface, member, detail1, any_data.clone());
         // The delta rides only on the `TextChanged` that `Object:TextChanged`
         // itself maps to, never on the one derived from a value change.
         let text_change = text_change_from_signal(
-            iface.as_str(),
-            member.as_str(),
+            iface,
+            member,
             &detail,
             detail1,
             detail2,
             any_data,
-            self.offset_units.get(sender.as_str()).copied(),
+            self.offset_units.get(&source.aref.bus_name).copied(),
         );
 
         for kind in kinds {
             match kind {
                 // `Window:Create` / `Window:Destroy`: deduplicated against
-                // the derived lifecycle below.
-                EventKind::WindowOpened => self.window_listed(&target_ref, true, target.clone()),
-                EventKind::WindowClosed => self.window_listed(&target_ref, false, target.clone()),
+                // the derived lifecycle.
+                EventKind::WindowOpened => self.window_listed(source.aref, true, target.clone()),
+                EventKind::WindowClosed => self.window_listed(source.aref, false, target.clone()),
                 EventKind::TextChanged => self.emit_with(
                     EventKind::TextChanged,
                     target.clone(),
@@ -558,15 +653,6 @@ impl EventContext {
                 other => self.emit(other, target.clone()),
             }
         }
-
-        self.derive_window_lifecycle(
-            iface.as_str(),
-            member.as_str(),
-            &detail,
-            detail1,
-            &target_ref,
-            target,
-        );
     }
 
     /// Re-read `bus`'s top-level windows after its application object's
@@ -675,19 +761,15 @@ impl EventContext {
     /// - Qt keeps a hidden window in the tree and only toggles its states
     ///   (`showing`), so open/close is the window entering or leaving the
     ///   set `App::windows()` lists: `VISIBLE` or `ICONIFIED` (#492).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one call site, passing the signal's fields through unchanged"
-    )]
     fn derive_window_lifecycle(
         &self,
         iface: &str,
         member: &str,
         detail: &str,
         detail1: i32,
-        source: &AccessibleRef,
-        target: Option<ElementData>,
+        target: &SignalTarget<'_>,
     ) {
+        let source = target.aref;
         if iface != "org.a11y.atspi.Event.Object" {
             return;
         }
@@ -700,20 +782,25 @@ impl EventContext {
                 self.rescan_top_level_windows(&source.bus_name);
             }
             ("StateChanged", "defunct") if detail1 != 0 => {
-                // A defunct object may no longer answer its role, so a window
-                // the subscription already tracks counts by membership.
+                // Only a tracked window can close (see `note_window`), and a
+                // defunct object may no longer answer its role, so membership
+                // decides. A GTK 4 application reports every destroyed widget
+                // this way, and none of the others is read.
                 let known = self
                     .windows
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains_key(&window_key(source));
-                if known || target.as_ref().is_some_and(|t| is_window_role(t.role)) {
-                    self.window_listed(source, false, target);
+                if known {
+                    self.window_listed(source, false, target.get());
                 }
             }
             ("StateChanged", "showing" | "visible" | "iconified") => {
-                if !target.as_ref().is_some_and(|t| is_window_role(t.role))
+                // Both must hold. A role already read is free to check;
+                // otherwise the parent is one read and the snapshot several.
+                if target.known_not_window()
                     || !is_top_level(&self.conn, source)
+                    || !target.role().is_some_and(is_window_role)
                 {
                     return;
                 }
@@ -726,11 +813,42 @@ impl EventContext {
                 };
                 let listed = is_listable_top_level(bits);
                 if listed == (detail1 != 0) {
-                    self.window_listed(source, listed, target);
+                    self.window_listed(source, listed, target.get());
                 }
             }
             _ => {}
         }
+    }
+}
+
+/// A signal's source element, read at most once and only if something needs
+/// it. The read happens during dispatch, so consumers still receive an
+/// `ElementData` that outlives the element.
+struct SignalTarget<'a> {
+    ctx: &'a EventContext,
+    aref: &'a AccessibleRef,
+    snapshot: OnceCell<Option<ElementData>>,
+}
+
+impl SignalTarget<'_> {
+    fn read(&self) -> &Option<ElementData> {
+        self.snapshot
+            .get_or_init(|| build_event_snapshot(&self.ctx.conn, self.aref, Some(self.ctx.app_pid)))
+    }
+
+    fn get(&self) -> Option<ElementData> {
+        self.read().clone()
+    }
+
+    fn role(&self) -> Option<Role> {
+        self.read().as_ref().map(|t| t.role)
+    }
+
+    /// Whether the source was already read and is no window. Reads nothing.
+    fn known_not_window(&self) -> bool {
+        self.snapshot
+            .get()
+            .is_some_and(|t| !t.as_ref().is_some_and(|t| is_window_role(t.role)))
     }
 }
 
@@ -1057,6 +1175,48 @@ fn is_top_level(conn: &Connection, aref: &AccessibleRef) -> bool {
     parsed.is_ok_and(|(_, path)| path.as_str() == APP_ROOT_PATH)
 }
 
+/// Call `method` of the `Accessible` at `path` on `bus` during setup or a
+/// rescan. `None` when the peer or the object is gone.
+fn call_accessible(
+    conn: &Connection,
+    bus: &str,
+    path: &str,
+    method: &str,
+) -> Result<Option<zbus::Message>> {
+    let proxy: crate::atspi::BoundedProxy = zbus::blocking::Proxy::new(
+        conn,
+        bus.to_owned(),
+        path.to_owned(),
+        "org.a11y.atspi.Accessible",
+    )
+    .map_err(|e| Error::platform(-1, format!("proxy for {bus}{path}: {e}")))?
+    .into();
+    match proxy.call_method(method, &()) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(e) if crate::atspi::is_gone(&proxy, &e) => Ok(None),
+        Err(e) => Err(Error::platform(
+            -1,
+            format!("{method} on {bus}{path} for an event subscription: {e}"),
+        )),
+    }
+}
+
+/// The children of the application object on `bus`, or `None` when the
+/// application has left the bus.
+fn read_application_children(
+    conn: &Connection,
+    bus: &str,
+) -> Result<Option<Vec<(String, zbus::zvariant::OwnedObjectPath)>>> {
+    let Some(reply) = call_accessible(conn, bus, APP_ROOT_PATH, "GetChildren")? else {
+        return Ok(None);
+    };
+    reply
+        .body()
+        .deserialize()
+        .map(Some)
+        .map_err(|e| Error::platform(-1, format!("GetChildren deserialize for {bus}: {e}")))
+}
+
 /// Record each current top-level window of the application on `bus` as
 /// listed or not, so the first transition after `subscribe` is a real one.
 ///
@@ -1073,31 +1233,10 @@ fn seed_top_level_windows(
     buses: &[String],
     windows: &mut HashMap<String, TrackedWindow>,
 ) -> Result<()> {
-    let call = |bus: &str, path: &str, method: &str| -> Result<Option<zbus::Message>> {
-        let proxy: crate::atspi::BoundedProxy = zbus::blocking::Proxy::new(
-            conn,
-            bus.to_owned(),
-            path.to_owned(),
-            "org.a11y.atspi.Accessible",
-        )
-        .map_err(|e| Error::platform(-1, format!("proxy for {bus}{path}: {e}")))?
-        .into();
-        match proxy.call_method(method, &()) {
-            Ok(reply) => Ok(Some(reply)),
-            Err(e) if crate::atspi::is_gone(&proxy, &e) => Ok(None),
-            Err(e) => Err(Error::platform(
-                -1,
-                format!("{method} on {bus}{path} while seeding window states: {e}"),
-            )),
-        }
-    };
-    let Some(reply) = call(bus, APP_ROOT_PATH, "GetChildren")? else {
+    let call = |bus: &str, path: &str, method: &str| call_accessible(conn, bus, path, method);
+    let Some(children) = read_application_children(conn, bus)? else {
         return Ok(());
     };
-    let children: Vec<(String, zbus::zvariant::OwnedObjectPath)> = reply
-        .body()
-        .deserialize()
-        .map_err(|e| Error::platform(-1, format!("GetChildren deserialize for {bus}: {e}")))?;
     for (child_bus, path) in children {
         let aref = AccessibleRef {
             bus_name: if child_bus.is_empty() {
@@ -1313,6 +1452,14 @@ fn deregister_args(registration: &Registration, with_app: bool) -> (&'static str
 }
 
 // ── Signal → EventKind mapping ──────────────────────────────────────────────
+
+/// Every kind a signal could map to, before its source's role is known.
+///
+/// The role only ever adds a kind (`TextChanged` on a text role), so the
+/// mapping for a text role is the widest one.
+fn possible_kinds(iface: &str, member: &str, detail: &str, detail1: i32) -> Vec<EventKind> {
+    signal_to_kinds(iface, member, detail, detail1, Some(Role::TextField))
+}
 
 /// Map an AT-SPI2 signal tuple to zero-or-more xa11y `EventKind`s.
 ///
@@ -2559,6 +2706,65 @@ mod tests {
             None
         )
         .is_none());
+    }
+
+    #[test]
+    fn possible_kinds_cover_the_role_dependent_mappings() {
+        // Dispatch drops a signal on `possible_kinds` before reading the
+        // role, so a role that maps to a kind missing here loses events.
+        const OBJECT: &[&str] = &[
+            "StateChanged",
+            "PropertyChange",
+            "ChildrenChanged",
+            "TextChanged",
+            "TextCaretMoved",
+            "SelectionChanged",
+            "ValueChanged",
+            "Announcement",
+            "BoundsChanged",
+        ];
+        for member in OBJECT {
+            for detail in [
+                "",
+                "focused",
+                "showing",
+                "accessible-name",
+                "accessible-value",
+            ] {
+                let possible = possible_kinds(OBJ, member, detail, 1);
+                for role in [
+                    None,
+                    Some(Role::TextField),
+                    Some(Role::TextArea),
+                    Some(Role::StaticText),
+                    Some(Role::CheckBox),
+                    Some(Role::Slider),
+                    Some(Role::Window),
+                ] {
+                    for kind in signal_to_kinds(OBJ, member, detail, 1, role) {
+                        assert!(
+                            possible.contains(&kind),
+                            "{member}:{detail} {role:?} {kind:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wanting_either_window_kind_tracks_both_transitions() {
+        for kind in ["window_opened", "window_closed"] {
+            let wanted = WantedKinds::new(Some(&[kind]));
+            assert!(wanted.tracks_windows());
+            assert!(wanted.handles(&EventKind::WindowOpened));
+            assert!(wanted.handles(&EventKind::WindowClosed));
+            assert!(!wanted.handles(&EventKind::WindowActivated));
+        }
+        let focus = WantedKinds::new(Some(&["focus_changed"]));
+        assert!(focus.wants(&EventKind::FocusChanged));
+        assert!(!focus.tracks_windows() && !focus.handles(&EventKind::WindowClosed));
+        assert!(WantedKinds::new(None).tracks_windows());
     }
 
     #[test]
