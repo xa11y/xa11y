@@ -3,9 +3,8 @@
 #
 # WPF builds its UIA provider when the first WM_GETOBJECT arrives: the UI
 # thread loads the UI Automation assemblies and creates the root peer inside
-# that message. On a cold CI runner this can outlast xa11y's 2 s UIA
-# connection timeout, and a search of the desktop connects to every window it
-# passes. A painted window is therefore not yet a reachable one.
+# that message. On a starved CI runner this can outlast xa11y's 2 s UIA
+# connection timeout, so a painted window is not yet a reachable one.
 Add-Type -Namespace Xa11y -Name Native -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 public static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
