@@ -522,9 +522,8 @@ Ranges are half-open, `[start, end)`.
 
 The one exception is `nth`: the selector's `:nth(n)` and `Locator.nth(n)` are
 1-based, following CSS `:nth-child`. Things defined as "the `nth` argument"
-follow it, which is why screenshot tags (`B7`) and `LegendEntry.index` count
-from 1. `LegendEntry.index` predates this rule and breaks the naming half of
-it; renaming it is a separate, breaking change.
+follow it, which is why screenshot tags (`B7`) and `LegendEntry.nth` count
+from 1.
 
 - **Names carry the base.** `index`, `row`, `column`, `depth`, `offset`,
   `start` and `end` are 0-based; `nth` is 1-based. Do not give a new 1-based

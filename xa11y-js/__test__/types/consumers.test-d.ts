@@ -226,6 +226,7 @@ async function checks() {
   const _truncated: number = shot.truncated;
   const _tag: string = legend[0].tag;
   const _group: number = legend[0].group;
+  const _nth: number = legend[0].nth;
   const _entrySelector: string = legend[0].selector;
   const _entryName: string | undefined = legend[0].name;
   const _entryBounds: Rect = legend[0].bounds;

@@ -1858,13 +1858,13 @@ class LegendEntry:
     @property
     def tag(self) -> str:
         """What is drawn in the box — ``"B7"``. A group letter and a 1-based
-        index, with no separator that downscaling could lose."""
+        number, with no separator that downscaling could lose."""
     @property
     def group(self) -> int:
         """1-based, matching the position of this element's locator in
         ``annotate=``."""
     @property
-    def index(self) -> int:
+    def nth(self) -> int:
         """1-based, and exactly the ``:nth(n)`` argument in :attr:`selector`."""
     @property
     def selector(self) -> str:

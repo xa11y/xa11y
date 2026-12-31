@@ -123,7 +123,7 @@ legend entry carries `group` as a 1-based `int` alongside the tag:
 ```python
 e.tag      # "B7"
 e.group    # 2     ← the annotate= index, no letter arithmetic
-e.index    # 7
+e.nth      # 7
 e.selector # "text_field:nth(7)"
 ```
 
@@ -155,7 +155,7 @@ Recommend against: it makes the tag format conditional on an argument count, so
 nothing can learn or parse one rule, and a script reading tags breaks the day
 someone adds a second `--annotate`. A uniform format is worth three pixels.
 
-`tag_for(group, index)` in `xa11y-core/src/screenshot/annotate.rs` is the only
+`tag_for(group, nth)` in `xa11y-core/src/screenshot/annotate.rs` is the only
 place this is decided; the tests that assert it are the only other place a
 change lands.
 
@@ -301,7 +301,7 @@ pub struct Annotated {
 pub struct LegendEntry {
     pub tag: String,          // "B7"
     pub group: usize,         // 1-based, matches the --annotate order
-    pub index: usize,         // 1-based, the :nth(n) argument
+    pub nth: usize,           // 1-based, the :nth(n) argument
     pub selector: String,     // "button:nth(7)" — usable as-is
     pub role: String,
     pub name: Option<String>,
@@ -459,7 +459,7 @@ Each entry:
 |---|---|---|
 | `tag` | `str` | what is drawn in the box — `"B7"` |
 | `group` | `int` | 1-based, matching the `annotate=` order |
-| `index` | `int` | 1-based, and exactly the `:nth(n)` argument |
+| `nth` | `int` | 1-based, and exactly the `:nth(n)` argument |
 | `selector` | `str` | `"button:nth(7)"` — usable against the same scope |
 | `role` | `str` | snake_case, as everywhere else |
 | `name` | `str \| None` | |

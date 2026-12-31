@@ -3079,7 +3079,7 @@ struct LegendEntry {
     group: usize,
     /// 1-based, and exactly the ``:nth(n)`` argument in `selector`.
     #[pyo3(get)]
-    index: usize,
+    nth: usize,
     /// A selector usable as-is against the same scope the group had.
     #[pyo3(get)]
     selector: String,
@@ -3101,8 +3101,8 @@ struct LegendEntry {
 impl LegendEntry {
     fn __repr__(&self) -> String {
         format!(
-            "LegendEntry(tag={:?}, group={}, index={}, selector={:?}, role={:?}, name={:?})",
-            self.tag, self.group, self.index, self.selector, self.role, self.name,
+            "LegendEntry(tag={:?}, group={}, nth={}, selector={:?}, role={:?}, name={:?})",
+            self.tag, self.group, self.nth, self.selector, self.role, self.name,
         )
     }
 }
@@ -3113,7 +3113,7 @@ impl LegendEntry {
         Self {
             tag: entry.tag,
             group: entry.group,
-            index: entry.index,
+            nth: entry.nth,
             selector: entry.selector,
             role: entry.role,
             name: entry.name,

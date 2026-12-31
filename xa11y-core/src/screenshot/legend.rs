@@ -105,7 +105,7 @@ pub struct LegendEntry {
     /// annotation groups.
     pub group: usize,
     /// 1-based, and exactly the `:nth(n)` argument in [`selector`](Self::selector).
-    pub index: usize,
+    pub nth: usize,
     /// A selector usable as-is against the same scope the group's locator
     /// had — `"button:nth(7)"`. This round-trip is the point of the feature:
     /// a model reads a tag off the image, and the caller acts on
@@ -123,14 +123,14 @@ pub struct LegendEntry {
 }
 
 impl LegendEntry {
-    /// Describe the `index`-th match of annotation group `group`.
+    /// Describe the `nth` match (1-based) of annotation group `group`.
     ///
-    /// [`tag`](Self::tag) is not an argument: it is `tag_for(group, index)`
+    /// [`tag`](Self::tag) is not an argument: it is `tag_for(group, nth)`
     /// by definition, and a constructor that took it could be handed a tag
     /// that disagrees with the numbers beside it.
     pub fn new(
         group: usize,
-        index: usize,
+        nth: usize,
         selector: impl Into<String>,
         role: impl Into<String>,
         name: Option<String>,
@@ -138,9 +138,9 @@ impl LegendEntry {
         color: [u8; 3],
     ) -> Self {
         Self {
-            tag: tag_for(group, index),
+            tag: tag_for(group, nth),
             group,
-            index,
+            nth,
             selector: selector.into(),
             role: role.into(),
             name,
@@ -246,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entrys_tag_is_derived_from_its_group_and_index() {
+    fn an_entrys_tag_is_derived_from_its_group_and_nth() {
         let entry = LegendEntry::new(
             2,
             7,
@@ -257,7 +257,7 @@ mod tests {
             [230, 159, 0],
         );
         assert_eq!(entry.tag, "B7");
-        assert_eq!(entry.tag, tag_for(entry.group, entry.index));
+        assert_eq!(entry.tag, tag_for(entry.group, entry.nth));
         assert_eq!(entry.selector, "button:nth(7)");
         assert_eq!(entry.bounds, rect(1, 2, 3, 4));
     }

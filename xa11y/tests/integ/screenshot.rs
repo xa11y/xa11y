@@ -196,10 +196,10 @@ mod tests {
             assert_eq!(entry.group, 1, "one --annotate is group 1");
             assert_eq!(
                 entry.selector,
-                format!("button:nth({})", entry.index),
+                format!("button:nth({})", entry.nth),
                 "the selector must be the nth argument spelled out"
             );
-            assert_eq!(entry.tag, format!("A{}", entry.index));
+            assert_eq!(entry.tag, format!("A{}", entry.nth));
 
             let resolved = app
                 .locator(&entry.selector)
@@ -308,7 +308,7 @@ mod tests {
                 xa11y::screenshot::ANNOTATION_PALETTE[entry.group - 1]
             );
             let letter = if entry.group == 1 { "A" } else { "B" };
-            assert_eq!(entry.tag, format!("{letter}{}", entry.index));
+            assert_eq!(entry.tag, format!("{letter}{}", entry.nth));
         }
 
         // Indices preserve the selector's match positions. Off-screen or
@@ -319,7 +319,7 @@ mod tests {
                 .legend
                 .iter()
                 .filter(|e| e.group == group)
-                .map(|e| e.index)
+                .map(|e| e.nth)
                 .collect();
             assert!(indices.iter().all(|i| *i > 0), "group {group} is 1-based");
             assert!(

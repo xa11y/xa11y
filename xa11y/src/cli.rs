@@ -6975,7 +6975,7 @@ mod tests {
 
         assert_eq!(doc["legend"][0]["tag"], "A1");
         assert_eq!(doc["legend"][0]["selector"], "button:nth(1)");
-        assert_eq!(doc["legend"][0]["index"], 1);
+        assert_eq!(doc["legend"][0]["nth"], 1);
         assert_eq!(doc["legend"][0]["bounds"]["x"], 104);
         assert_eq!(doc["legend"][0]["color"], serde_json::json!([230, 159, 0]));
 

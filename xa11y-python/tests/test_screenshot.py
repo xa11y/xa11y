@@ -73,7 +73,7 @@ def test_legend_and_omission_classes_are_exported():
     [
         (
             xa11y.LegendEntry,
-            ("tag", "group", "index", "selector", "role", "name", "bounds", "color"),
+            ("tag", "group", "nth", "selector", "role", "name", "bounds", "color"),
         ),
         (xa11y.Omission, ("selector", "role", "name", "reason")),
     ],

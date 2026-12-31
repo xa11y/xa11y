@@ -24,14 +24,14 @@ use crate::types::{checked_offset, Rect};
 #[napi(object)]
 #[derive(Clone)]
 pub struct LegendEntry {
-    /// What is drawn in the box — `"B7"`. A group letter and a 1-based index,
+    /// What is drawn in the box — `"B7"`. A group letter and a 1-based number,
     /// with no separator that downscaling could lose.
     pub tag: String,
     /// 1-based, matching the position of this element's locator in
     /// `annotate`.
     pub group: u32,
     /// 1-based, and exactly the `:nth(n)` argument in `selector`.
-    pub index: u32,
+    pub nth: u32,
     /// A selector usable as-is against the same scope the group had.
     pub selector: String,
     /// The element's role, snake_case as everywhere else.
@@ -50,7 +50,7 @@ impl From<xa11y::LegendEntry> for LegendEntry {
         Self {
             tag: e.tag,
             group: e.group as u32,
-            index: e.index as u32,
+            nth: e.nth as u32,
             selector: e.selector,
             role: e.role,
             name: e.name,

@@ -113,7 +113,7 @@ impl Annotation {
 ///
 /// Both arguments are **1-based**. Groups past 26 continue `AA`, `AB`, … in
 /// the bijective base-26 everyone knows from spreadsheet columns. A `group`
-/// or `index` of `0` is read as `1`: this function has no failure channel.
+/// or `nth` of `0` is read as `1`: this function has no failure channel.
 /// Both follow `:nth`, the one 1-based number in xa11y (see "Index Bases" in
 /// `AGENTS.md`); every other index counts from zero.
 ///
@@ -124,7 +124,7 @@ impl Annotation {
 /// assert_eq!(tag_for(2, 7), "B7");
 /// assert_eq!(tag_for(27, 3), "AA3");
 /// ```
-pub fn tag_for(group: usize, index: usize) -> String {
+pub fn tag_for(group: usize, nth: usize) -> String {
     let mut n = group.max(1);
     let mut letters = Vec::new();
     while n > 0 {
@@ -135,7 +135,7 @@ pub fn tag_for(group: usize, index: usize) -> String {
     }
 
     let mut tag: String = letters.into_iter().rev().collect();
-    tag.push_str(&index.max(1).to_string());
+    tag.push_str(&nth.max(1).to_string());
     tag
 }
 

@@ -1664,7 +1664,7 @@ fn screenshot_description() -> String {
          entry carries the finished selector: `legend[i].selector` goes straight to \
          `action` or `find` with the same target.\n\n\
          With `annotate`, the result gains `legend` (one entry per drawn box: `tag`, \
-         `group`, `index`, `selector`, `role`, `name`, `bounds`, `color`), `omitted` \
+         `group`, `nth`, `selector`, `role`, `name`, `bounds`, `color`), `omitted` \
          (elements that matched a selector but could not be drawn, each with a \
          `reason` of `no_bounds`, `zero_area` or `outside_capture`), and `truncated`. \
          At most {cap} elements are described in total; `truncated` counts the \

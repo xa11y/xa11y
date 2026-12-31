@@ -990,8 +990,8 @@ pub fn xa11y_core::screenshot::legend::Annotated::fmt(&self, &mut core::fmt::For
 pub xa11y_core::screenshot::legend::LegendEntry::bounds: xa11y_core::element::Rect
 pub xa11y_core::screenshot::legend::LegendEntry::color: [u8; 3]
 pub xa11y_core::screenshot::legend::LegendEntry::group: usize
-pub xa11y_core::screenshot::legend::LegendEntry::index: usize
 pub xa11y_core::screenshot::legend::LegendEntry::name: core::option::Option<alloc::string::String>
+pub xa11y_core::screenshot::legend::LegendEntry::nth: usize
 pub xa11y_core::screenshot::legend::LegendEntry::role: alloc::string::String
 pub xa11y_core::screenshot::legend::LegendEntry::selector: alloc::string::String
 pub xa11y_core::screenshot::legend::LegendEntry::tag: alloc::string::String
@@ -1043,8 +1043,8 @@ pub fn xa11y_core::CaptureRegion::from(xa11y_core::element::Rect) -> Self
 pub xa11y_core::screenshot::LegendEntry::bounds: xa11y_core::element::Rect
 pub xa11y_core::screenshot::LegendEntry::color: [u8; 3]
 pub xa11y_core::screenshot::LegendEntry::group: usize
-pub xa11y_core::screenshot::LegendEntry::index: usize
 pub xa11y_core::screenshot::LegendEntry::name: core::option::Option<alloc::string::String>
+pub xa11y_core::screenshot::LegendEntry::nth: usize
 pub xa11y_core::screenshot::LegendEntry::role: alloc::string::String
 pub xa11y_core::screenshot::LegendEntry::selector: alloc::string::String
 pub xa11y_core::screenshot::LegendEntry::tag: alloc::string::String

@@ -1884,11 +1884,11 @@ def test_an_annotated_capture_carries_a_legend_that_acts_on_the_boxes(mcp, app_p
     if not legend:
         pytest.skip(f"no button here could be boxed (omitted: {structured['omitted']})")
 
-    indices = [e["index"] for e in legend]
-    assert len(set(indices)) == len(indices), "an index names one match"
+    nths = [e["nth"] for e in legend]
+    assert len(set(nths)) == len(nths), "an nth names one match"
     for entry in legend:
         assert entry["group"] == 1, entry
-        assert entry["tag"] == f"A{entry['index']}", entry
+        assert entry["tag"] == f"A{entry['nth']}", entry
         assert entry["role"] == "button", entry
         assert len(entry["color"]) == 3, entry
         assert entry["bounds"]["width"] > 0 and entry["bounds"]["height"] > 0, entry
@@ -1918,8 +1918,8 @@ def test_a_second_selector_is_a_second_group_lettered_b(mcp, app_pid):
         assert entry["group"] in by_group, entry
         by_group[entry["group"]].append(entry)
     assert by_group[1] and by_group[2], "the same selector twice is two groups"
-    first = [e["index"] for e in by_group[1]]
-    second = [e["index"] for e in by_group[2]]
+    first = [e["nth"] for e in by_group[1]]
+    second = [e["nth"] for e in by_group[2]]
     if structured["truncated"] == 0:
         assert first == second, "each element is boxed once per group"
     else:

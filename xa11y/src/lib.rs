@@ -398,7 +398,7 @@ pub const MAX_ANNOTATIONS: usize = 100;
 /// Each locator is one **group**: it gets one palette colour
 /// (`ANNOTATION_PALETTE[(group - 1) % 7]`, cycling past the seventh) and one
 /// tag letter, so `groups[1]`'s third match is tagged `B3` and its legend
-/// entry reads `group = 2, index = 3`.
+/// entry reads `group = 2, nth = 3`.
 ///
 /// Every group must be **scoped to an application** — `app.locator(..)`, or
 /// anything derived from one. A rootless locator (`xa11y::locator("button")`)
@@ -585,7 +585,7 @@ fn reconcile_skipped(
 #[derive(Debug)]
 struct Resolved {
     group: usize,
-    index: usize,
+    nth: usize,
     selector: String,
     role: String,
     name: Option<String>,
@@ -630,10 +630,10 @@ fn resolve_groups(groups: &[Locator]) -> Result<(Vec<Resolved>, usize)> {
                 continue;
             }
             let element = &elements[i];
-            let (index, selector) = entry_at(base, scheme, i);
+            let (nth, selector) = entry_at(base, scheme, i);
             out.push(Resolved {
                 group,
-                index,
+                nth,
                 selector,
                 role: element.role.to_snake_case().to_string(),
                 name: element.name.clone(),
@@ -764,11 +764,11 @@ fn plan_annotations(
         match drawable {
             Ok(bounds) => {
                 // The entry owns the tag — `LegendEntry::new` derives it from
-                // the same group/index pair, so the box and its legend line
+                // the same group/nth pair, so the box and its legend line
                 // cannot disagree about what is drawn in it.
                 let entry = LegendEntry::new(
                     r.group,
-                    r.index,
+                    r.nth,
                     r.selector.clone(),
                     r.role.clone(),
                     r.name.clone(),
@@ -1078,11 +1078,11 @@ mod annotated_tests {
         }
     }
 
-    fn resolved(group: usize, index: usize, bounds: Option<Rect>) -> Resolved {
+    fn resolved(group: usize, nth: usize, bounds: Option<Rect>) -> Resolved {
         Resolved {
             group,
-            index,
-            selector: format!("button:nth({index})"),
+            nth,
+            selector: format!("button:nth({nth})"),
             role: "button".to_string(),
             name: Some("Back".to_string()),
             bounds,
@@ -1425,8 +1425,8 @@ mod annotated_tests {
         assert!(all.len() >= 2, "fixture must have several buttons");
 
         let numbering = entry_numbering("button", all.len()).expect("numbering");
-        for (i, (index, selector)) in numbering.iter().enumerate() {
-            assert_eq!(*index, i + 1);
+        for (i, (nth, selector)) in numbering.iter().enumerate() {
+            assert_eq!(*nth, i + 1);
             let resolved = Locator::new(Arc::clone(&provider), Some(root.clone()), selector)
                 .element()
                 .unwrap_or_else(|e| panic!("{selector} must resolve: {e}"));
@@ -1446,15 +1446,15 @@ mod annotated_tests {
         assert_eq!(truncated, 0);
 
         let buttons: Vec<_> = out.iter().filter(|r| r.group == 1).collect();
-        assert_eq!(buttons[0].index, 1);
+        assert_eq!(buttons[0].nth, 1);
         assert_eq!(buttons[0].selector, "button:nth(1)");
         assert_eq!(buttons[0].role, "button");
-        assert_eq!(buttons[1].index, 2);
+        assert_eq!(buttons[1].nth, 2);
         assert_eq!(buttons[1].selector, "button:nth(2)");
 
         let fields: Vec<_> = out.iter().filter(|r| r.group == 2).collect();
         assert_eq!(fields.len(), 1);
-        assert_eq!(fields[0].index, 1);
+        assert_eq!(fields[0].nth, 1);
         assert_eq!(fields[0].selector, "text_field:nth(1)");
         assert_eq!(fields[0].name.as_deref(), Some("Search"));
     }
@@ -1484,7 +1484,7 @@ mod annotated_tests {
         let (out, truncated) = resolve_groups(&[locator("button").nth(2)]).expect("resolve");
         assert_eq!(truncated, 0);
         assert_eq!(out.len(), 1, "nth(2) selects one element, not all of them");
-        assert_eq!(out[0].index, 2);
+        assert_eq!(out[0].nth, 2);
         assert_eq!(out[0].selector, "button:nth(2)");
         assert_eq!(out[0].name.as_deref(), Some("Forward"));
     }
@@ -1671,7 +1671,7 @@ mod annotated_tests {
         assert_eq!(legend.len(), 1);
         assert_eq!(legend[0].tag, "B7");
         assert_eq!(legend[0].group, 2);
-        assert_eq!(legend[0].index, 7);
+        assert_eq!(legend[0].nth, 7);
         assert_eq!(legend[0].bounds, rect(10, 20, 30, 40));
     }
 
@@ -1788,7 +1788,7 @@ mod annotated_tests {
         draw_and_reconcile(&shot, &physical, &mut legend, &mut omitted).expect("annotate");
 
         assert_eq!(legend.len(), 1);
-        assert_eq!(legend[0].index, 2);
+        assert_eq!(legend[0].nth, 2);
         assert_eq!(omitted.len(), 2);
         assert!(omitted
             .iter()
@@ -1810,7 +1810,7 @@ mod annotated_tests {
         let json: serde_json::Value =
             serde_json::to_value(&legend[0]).expect("a legend entry must serialize");
         for key in [
-            "tag", "group", "index", "selector", "role", "name", "bounds", "color",
+            "tag", "group", "nth", "selector", "role", "name", "bounds", "color",
         ] {
             assert!(json.get(key).is_some(), "missing {key} in {json}");
         }
