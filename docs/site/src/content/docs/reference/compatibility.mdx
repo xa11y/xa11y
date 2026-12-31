@@ -76,6 +76,6 @@ A name xa11y adds takes priority over a platform's own. If a selector uses a raw
 | Your own `Provider` | The trait gains required methods in minor releases. The types and constructors that only a provider uses, such as `ElementParts` and `Event::new`, change the same way. |
 | Rust items marked `#[doc(hidden)]`, and Python or JavaScript names that start with an underscore | Internal. |
 | The `testing`, `test-support`, and `strict-roles` Cargo features | For xa11y's own tests. |
-| The number behind a `Role`, and the serialized form of Rust types | Use `Role::to_snake_case()`, or the CLI's JSON output. |
+| The number behind a `Role`, and the serialized form of Rust types | Use `Role::to_snake_case()`, or the JSON output of the CLI. |
 | The contents of `stable_id` | Compare it. Don't parse it. |
 | `pytest-xa11y` and `strands-xa11y` | Versioned separately. |
