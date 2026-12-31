@@ -1144,6 +1144,14 @@ reader_writer_pair_normalized! {
         /// (Windows).
         #[serde(default)]
         pub active: bool,
+        /// Whether this element is the application in the foreground. xa11y
+        /// sets it on the application elements that `App::list`, `App::find`
+        /// and `App::foreground` resolve, as a snapshot taken at that moment;
+        /// backends report `false`, and so does every other element.
+        /// `App::is_foreground` reads it. Distinct from `focused` (keyboard
+        /// focus) and `active` (the foreground *window*).
+        #[serde(default)]
+        pub foreground: bool,
         /// Whether the window is minimized (iconified).
         ///
         /// `None` = unknown or not a window. Unlike `enabled`/`visible`, the
@@ -1206,6 +1214,7 @@ impl Default for StateSet {
             hidden_reason: None,
             focused: false,
             active: false,
+            foreground: false,
             minimized: None,
             maximized: None,
             fullscreen: None,

@@ -279,7 +279,7 @@ impl InputSim {
     /// element's centre.
     ///
     /// On a Linux Wayland session an `Element` target rejects with
-    /// `ActionNotSupportedError` (code `XA11Y_UNSUPPORTED`): Wayland clients
+    /// `UnsupportedError`: Wayland clients
     /// do not know their global position, so accessibility bounds are not
     /// screen coordinates. Use a semantic action (`press`, `focus`) or pass
     /// a raw `[x, y]`.

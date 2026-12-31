@@ -68,6 +68,11 @@ impl Locator {
     }
 
     /// Return a new Locator that selects the first match.
+    ///
+    /// Actions, waits and `element()` already use the first match in document
+    /// order when no index is set, so `locator.press()` is
+    /// `locator.first().press()`. This also narrows `count()` and
+    /// `elements()` to that one element.
     #[napi]
     pub fn first(&self) -> Self {
         Self::from_inner(self.inner.clone().first())
@@ -100,7 +105,8 @@ impl Locator {
         })
     }
 
-    /// Count matching elements.
+    /// Count matching elements. After `first()` or `nth()` this is 1, or 0
+    /// when the index is out of range.
     #[napi(ts_return_type = "Promise<number>")]
     pub fn count(&self) -> AsyncTask<CountTask> {
         AsyncTask::new(CountTask {
@@ -108,7 +114,8 @@ impl Locator {
         })
     }
 
-    /// Resolve to a single [`Element`] snapshot. Throws `SelectorNotMatchedError`
+    /// Resolve to a single [`Element`] snapshot: the first match in document
+    /// order, or the one an index selects. Throws `SelectorNotMatchedError`
     /// if no element matches.
     #[napi(ts_return_type = "Promise<Element>")]
     pub fn element(&self) -> AsyncTask<ElementTask> {
@@ -117,7 +124,8 @@ impl Locator {
         })
     }
 
-    /// Resolve to all matching [`Element`] snapshots.
+    /// Resolve to all matching [`Element`] snapshots, in document order.
+    /// After `first()` or `nth()` this holds at most that one element.
     #[napi(ts_return_type = "Promise<Element[]>")]
     pub fn elements(&self) -> AsyncTask<ElementsTask> {
         AsyncTask::new(ElementsTask {

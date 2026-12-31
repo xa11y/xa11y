@@ -3130,6 +3130,38 @@ mod tests {
         }
     }
 
+    /// The order `Locator` documents: document order, except that `A > B`
+    /// groups matches by their `A` when one `A` contains another.
+    #[test]
+    fn nested_parents_group_child_matches_and_not_descendants() {
+        let node = |handle, role, name: &str| {
+            let mut data = ElementData::for_role(role);
+            data.handle = handle;
+            data.name = Some(name.to_string());
+            data
+        };
+        // group 1 [ group 2 [ button "inner" ], button "outer" ]
+        let children = |parent: Option<&ElementData>| {
+            Ok(match parent.map(|p| p.handle) {
+                None => vec![node(1, Role::Group, "g1")],
+                Some(1) => vec![node(2, Role::Group, "g2"), node(4, Role::Button, "outer")],
+                Some(2) => vec![node(3, Role::Button, "inner")],
+                _ => vec![],
+            })
+        };
+        let names = |selector: &str| {
+            let group = SelectorGroup::parse(selector).unwrap();
+            find_elements_in_tree_group(children, None, &group, None, None)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| e.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("button"), ["inner", "outer"]);
+        assert_eq!(names("group button"), ["inner", "outer"]);
+        assert_eq!(names("group > button"), ["outer", "inner"]);
+    }
+
     #[test]
     fn group_match_union_in_document_order() {
         let tree = group_fixture();

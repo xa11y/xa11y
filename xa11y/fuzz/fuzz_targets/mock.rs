@@ -229,6 +229,7 @@ pub fn make_state(s: &FuzzStateSet) -> StateSet {
         visible: s.visible,
         focused: s.focused,
         active: false,
+        foreground: false,
         minimized: s.minimized,
         maximized: s.maximized,
         fullscreen: s.fullscreen,

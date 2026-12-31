@@ -6,7 +6,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  ActionNotSupportedError,
+  UnsupportedError,
   InvalidActionDataError,
   InvalidSelectorError,
   _makeTestDocumentLocator,
@@ -59,7 +59,7 @@ test('relations come back by kind, in request order', async () => {
   assert.deepEqual(rel[2].elements, []);
   // `linked` is macOS-only; elsewhere the mock refuses it, as the platform would.
   if (capabilities().support('relation:linked') === 'unsupported') {
-    await assert.rejects(field.relations(['linked']), ActionNotSupportedError);
+    await assert.rejects(field.relations(['linked']), UnsupportedError);
   } else {
     assert.deepEqual(await field.relations(['linked']), [{ kind: 'linked', elements: [] }]);
   }

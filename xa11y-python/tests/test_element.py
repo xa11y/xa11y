@@ -226,7 +226,7 @@ def test_actions_text_field(test_app):
 
 def test_actions_slider(test_app):
     slider = test_app.descendant("slider").elements()[0]
-    assert set(slider.actions) == {"increment", "decrement", "set_value", "focus"}
+    assert set(slider.actions) == {"increment", "decrement", "set_numeric_value", "focus"}
 
 
 def test_actions_checkbox(test_app):

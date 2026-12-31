@@ -2,7 +2,7 @@
 
 import pytest
 import xa11y
-from xa11y._native import _make_test_app
+from xa11y._native import _make_test_action_probe, _make_test_app
 
 # ── Construction ─────────────────────────────────────────────────────────────
 
@@ -241,3 +241,27 @@ def test_wait_until_predicate_false_times_out(test_app):
         test_app.wait_until(lambda _el: False, timeout=0.3)
     # The custom predicate's timeout still carries a diagnosis.
     assert exc_info.value.condition == "custom predicate"
+
+
+# ── One element, or every match ──────────────────────────────────────────────
+
+
+def test_count_and_elements_honour_first_and_nth(test_app):
+    buttons = test_app.descendant("button")
+    assert buttons.count() == 2
+    assert buttons.nth(2).count() == 1
+    assert [e.name for e in buttons.nth(2).elements()] == ["Forward"]
+    assert buttons.nth(99).count() == 0
+    assert buttons.nth(99).elements() == []
+    assert buttons.nth(99).exists() is False
+
+
+def test_a_locator_without_an_index_acts_on_the_first_match():
+    probe = _make_test_action_probe()
+    buttons = probe.locator("button")
+    assert buttons.count() == 2
+    buttons.press()
+    buttons.first().press()
+    (implicit, _, _), (explicit, _, _) = [a for a in probe.actions() if a[1] == "press"]
+    assert implicit == explicit
+    assert buttons.element().name == buttons.elements()[0].name == "Back"

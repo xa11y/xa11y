@@ -29,7 +29,7 @@ def test_backend_reaches_the_lookup_and_is_validated_first(call):
         call("typo")
     # A Windows-only source off Windows is refused the same way, not ignored.
     if sys.platform != "win32":
-        with pytest.raises(xa11y.ActionNotSupportedError, match="ia2"):
+        with pytest.raises(xa11y.UnsupportedError, match="ia2"):
             call("ia2")
 
 

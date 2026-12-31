@@ -5111,6 +5111,8 @@ fn build_snapshot(
                 .then_some(HiddenReason::NotShowing),
             focused: attrs.focused.unwrap_or(false),
             active,
+            // Core tags the foreground application; no backend sets it.
+            foreground: false,
             focusable,
             modal: attrs.modal.unwrap_or(false),
             minimized: if matches!(role, Role::Window | Role::Dialog) {
@@ -5194,11 +5196,16 @@ fn build_snapshot(
         if attrs.focused.is_some() && !actions.contains(&focus_str) {
             actions.push(focus_str);
         }
-        let set_value_str = "set_value".to_string();
-        if matches!(role, Role::TextField | Role::TextArea | Role::Slider)
-            && !actions.contains(&set_value_str)
-        {
-            actions.push(set_value_str);
+        // A slider's AXValue is a number, so its verb is the numeric one.
+        let set_verb = match role {
+            Role::TextField | Role::TextArea => Some("set_value"),
+            Role::Slider => Some("set_numeric_value"),
+            _ => None,
+        };
+        if let Some(verb) = set_verb {
+            if !actions.iter().any(|a| a == verb) {
+                actions.push(verb.to_string());
+            }
         }
         // `toggle` is a cross-platform semantic verb; macOS implements it via
         // AXPress for toggleable roles. Advertise it alongside `press` when

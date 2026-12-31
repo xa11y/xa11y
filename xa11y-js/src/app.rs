@@ -151,16 +151,12 @@ impl App {
     /// {@link App.list}. A point-in-time snapshot taken when the `App` was
     /// resolved.
     ///
-    /// Tagging is window-precise. On Windows apps surface as one synthesized
-    /// `Application` node per process, so a pid match there is unambiguous; on
-    /// Linux the AT-SPI registry can surface several entries for one pid, and
-    /// only the entry reporting the window-level `active` flag gets
-    /// `isForeground`. Use {@link App.foreground} to resolve the foreground
-    /// application directly, then pick the exact foreground window from its
-    /// `windows()`.
+    /// This identifies the foreground process. Use {@link App.foreground} to
+    /// resolve it directly, then pick the exact foreground window from its
+    /// `windows()` by `active`.
     #[napi(getter)]
     pub fn is_foreground(&self) -> bool {
-        self.data.states.focused
+        self.data.states.foreground
     }
 
     /// Create a `Locator` scoped to this application's accessibility tree.
@@ -227,7 +223,7 @@ impl App {
     /// `options.timeout` ms until some
     /// `web_area` has a child, rejecting with `TimeoutError` and a diagnosis
     /// otherwise. On Linux and Windows it rejects with
-    /// `ActionNotSupportedError` saying what to do instead: on Linux, launch
+    /// `UnsupportedError` saying what to do instead: on Linux, launch
     /// the app with `--force-renderer-accessibility`.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn enable_web_accessibility(

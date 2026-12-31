@@ -379,6 +379,30 @@ impl AutoScroll {
 /// reference to a UI element. Instead, it stores a selector and resolves it
 /// on demand, making it immune to staleness.
 ///
+/// # When several elements match
+///
+/// Everything that needs one element (the actions, the waits, [`element`],
+/// [`tree`], [`capture`] and [`dump`]) uses the first match:
+/// `locator.press()` is `locator.first().press()`. Several matches is not an
+/// error, so narrow the selector when it matters which one is acted on, or
+/// check [`count`]. [`count`], [`elements`] and [`exists`] look at every
+/// match until an index is set.
+///
+/// Matches are in document order: a parent before its children, and siblings
+/// in the order the platform reports them. There is one exception. After
+/// `A > B`, matches are grouped by their `A`, in document order of the `A`s,
+/// which differs only when one `A` contains another. A locator with no app
+/// or element to search under takes each app in the order the platform lists
+/// them.
+///
+/// [`element`]: Self::element
+/// [`tree`]: Self::tree
+/// [`capture`]: Self::capture
+/// [`dump`]: Self::dump
+/// [`count`]: Self::count
+/// [`elements`]: Self::elements
+/// [`exists`]: Self::exists
+///
 /// # Example
 /// ```ignore
 /// # use std::time::Duration;
@@ -483,6 +507,10 @@ impl Locator {
     }
 
     /// Return a new Locator that selects the first match.
+    ///
+    /// Actions and waits already use the first match, so this changes what
+    /// they do only by saying so. It does narrow [`count`](Self::count) and
+    /// [`elements`](Self::elements) to that one element.
     pub fn first(self) -> Self {
         self.nth(1)
     }
@@ -1072,12 +1100,23 @@ impl Locator {
     }
 
     /// Count matching elements.
+    ///
+    /// Without an index this counts every match. After [`first`](Self::first)
+    /// or [`nth`](Self::nth) the locator names one match, so the count is 1,
+    /// or 0 when the index is out of range.
     pub fn count(&self) -> Result<usize> {
         let group = self.parsed_selector()?;
-        self.resolve_count(group, None)
+        match self.nth {
+            Some(idx) => {
+                let found = self.resolve_count(group, Some(idx.saturating_add(1)))?;
+                Ok(usize::from(found > idx))
+            }
+            None => self.resolve_count(group, None),
+        }
     }
 
-    /// Get a single [`Element`] handle.
+    /// Get a single [`Element`] handle: the first match in document order,
+    /// or the one an index selects.
     ///
     /// Fails fast with [`Error::SelectorNotMatched`] on a miss; the error
     /// carries a bounded [`Diagnosis`] of the search scope (same-role
@@ -1093,10 +1132,22 @@ impl Locator {
         }
     }
 
-    /// Get all matching elements.
+    /// Get all matching elements, in the order described on [`Locator`].
+    ///
+    /// After [`first`](Self::first) or [`nth`](Self::nth) the locator names
+    /// one match, so the list holds that element, or nothing when the index
+    /// is out of range.
     pub fn elements(&self) -> Result<Vec<Element>> {
         let group = self.parsed_selector()?;
-        let matches = self.resolve_group(group, None)?;
+        let matches = match self.nth {
+            Some(idx) => self
+                .resolve_group(group, Some(idx.saturating_add(1)))?
+                .into_iter()
+                .skip(idx)
+                .take(1)
+                .collect(),
+            None => self.resolve_group(group, None)?,
+        };
         Ok(matches
             .into_iter()
             .map(|d| Element::new(d, Arc::clone(&self.provider)))
@@ -1106,6 +1157,12 @@ impl Locator {
     /// Get an ordered prefix and the total number of matches in the same query.
     #[doc(hidden)]
     pub fn elements_prefix(&self, prefix: usize) -> Result<(Vec<Element>, usize)> {
+        if self.nth.is_some() {
+            let mut elements = self.elements()?;
+            let total = elements.len();
+            elements.truncate(prefix);
+            return Ok((elements, total));
+        }
         let group = self.parsed_selector()?;
         let (elements, total) = self.resolve_group_with(
             group,
@@ -1416,7 +1473,8 @@ impl Locator {
     // do not re-resolve, capture an [`Element`] via [`Locator::element`]
     // and call its action methods directly.
 
-    /// Click / invoke the matched element.
+    /// Click / invoke the matched element. With several matches this is
+    /// `self.first().press()`, as for every action (see [`Locator`]).
     pub fn press(&self) -> Result<()> {
         self.act("press", |e| e.press())
     }
@@ -1959,6 +2017,48 @@ mod tests {
         // Two non-overlapping clauses; count is the sum.
         let loc = root_locator("check_box, slider");
         assert_eq!(loc.count().unwrap(), 2);
+    }
+
+    #[test]
+    fn an_index_narrows_count_and_elements_to_one_match() {
+        let buttons = root_locator("button");
+        assert_eq!(buttons.count().unwrap(), 2);
+        for (locator, expected) in [
+            (buttons.clone().first(), vec!["Back"]),
+            (buttons.clone().nth(2), vec!["Forward"]),
+            (buttons.clone().nth(3), vec![]),
+        ] {
+            assert_eq!(names(&locator.elements().unwrap()), expected);
+            assert_eq!(locator.count().unwrap(), expected.len());
+            assert_eq!(locator.exists().unwrap(), !expected.is_empty());
+            let (prefix, total) = locator.elements_prefix(5).unwrap();
+            assert_eq!(
+                (names(&prefix), total),
+                (names_of(&expected), expected.len())
+            );
+        }
+    }
+
+    fn names_of(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| (*n).to_string()).collect()
+    }
+
+    #[test]
+    fn without_an_index_a_locator_acts_on_the_first_match() {
+        let act = |locator: Locator| {
+            let mut target = None;
+            locator
+                .act("press", |e| {
+                    target = Some(e.handle);
+                    Ok(())
+                })
+                .expect("act");
+            target.expect("the action ran")
+        };
+        let buttons = root_locator("button");
+        assert!(buttons.count().unwrap() > 1);
+        assert_eq!(act(buttons.clone()), act(buttons.clone().first()));
+        assert_eq!(act(buttons.clone()), buttons.elements().unwrap()[0].handle);
     }
 
     #[test]

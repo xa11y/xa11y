@@ -296,6 +296,7 @@ pub xa11y_core::element::StateSet::enabled: bool
 pub xa11y_core::element::StateSet::expanded: core::option::Option<bool>
 pub xa11y_core::element::StateSet::focusable: bool
 pub xa11y_core::element::StateSet::focused: bool
+pub xa11y_core::element::StateSet::foreground: bool
 pub xa11y_core::element::StateSet::fullscreen: core::option::Option<bool>
 pub xa11y_core::element::StateSet::hidden_reason: core::option::Option<xa11y_core::element::HiddenReason>
 pub xa11y_core::element::StateSet::maximized: core::option::Option<bool>
@@ -2314,6 +2315,7 @@ pub xa11y_core::StateSet::enabled: bool
 pub xa11y_core::StateSet::expanded: core::option::Option<bool>
 pub xa11y_core::StateSet::focusable: bool
 pub xa11y_core::StateSet::focused: bool
+pub xa11y_core::StateSet::foreground: bool
 pub xa11y_core::StateSet::fullscreen: core::option::Option<bool>
 pub xa11y_core::StateSet::hidden_reason: core::option::Option<xa11y_core::element::HiddenReason>
 pub xa11y_core::StateSet::maximized: core::option::Option<bool>

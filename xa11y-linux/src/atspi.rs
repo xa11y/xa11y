@@ -2354,6 +2354,8 @@ impl LinuxProvider {
             // AT-SPI `ACTIVE` marks the foreground window/frame (see
             // `focused_app`, which relies on the same bit).
             active: (bits & ACTIVE) != 0,
+            // Core tags the foreground application; no backend sets it.
+            foreground: false,
             checked,
             selected: (bits & SELECTED) != 0,
             expanded,

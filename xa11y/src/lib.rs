@@ -609,19 +609,14 @@ fn resolve_groups(groups: &[Locator]) -> Result<(Vec<Resolved>, usize)> {
         let scheme = numbering_scheme(base)?;
         let elements = locator.elements()?;
 
-        // `elements()` ignores the locator's own `nth`, so a caller who wrote
-        // `app.locator("button").first()` would otherwise get every button
-        // boxed. Honour it: the selection is what the locator says it is.
-        let selected: Vec<usize> = match locator.nth_index() {
-            // Out of range is not an error here: `elements()` already returned
-            // everything the selector matched, and a locator asking for a
-            // match that does not exist simply annotates nothing. See
-            // "Groups that describe nothing" on `screenshot_annotated`.
-            Some(k) => (0..elements.len()).filter(|&i| i == k).collect(),
-            None => (0..elements.len()).collect(),
-        };
+        // `elements()` honours the locator's own `nth`, so an indexed group
+        // holds at most one element. Its entry is still numbered by its place
+        // among all the matches, because that is what `:nth(n)` resolves to.
+        // Out of range is not an error: it annotates nothing. See "Groups
+        // that describe nothing" on `screenshot_annotated`.
+        let first_index = locator.nth_index().unwrap_or(0);
 
-        for i in selected {
+        for (i, element) in (first_index..).zip(&elements) {
             if out.len() >= MAX_ANNOTATIONS {
                 // Counted, not described — and deliberately before
                 // `entry_at`, so the cap bounds the selector building too
@@ -629,7 +624,6 @@ fn resolve_groups(groups: &[Locator]) -> Result<(Vec<Resolved>, usize)> {
                 truncated += 1;
                 continue;
             }
-            let element = &elements[i];
             let (nth, selector) = entry_at(base, scheme, i);
             out.push(Resolved {
                 group,
@@ -939,7 +933,7 @@ mod app_ext {
         /// Resolve the application that currently holds the system foreground,
         /// using the global singleton provider, polling until one exists or
         /// `timeout` elapses. Pass `Duration::ZERO` for a single attempt with
-        /// no waiting. Unlike [`find`](Self::find) with a `|d| d.states.focused`
+        /// no waiting. Unlike [`find`](Self::find) with a `|d| d.states.foreground`
         /// predicate, this queries the platform foreground mechanism directly,
         /// so the result is the foreground *process*'s Application node — not
         /// the exact window holding the foreground; on Windows that is the

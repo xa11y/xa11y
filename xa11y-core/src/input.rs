@@ -560,6 +560,11 @@ impl DragOptions {
 ///   (e.g. pointer warp on a session that disallows it). Do **not** silently
 ///   degrade — surface the missing capability per Tenet 1.
 /// - [`Error::Platform`] for raw OS failures.
+///
+/// # Compatibility
+///
+/// You can implement this trait outside xa11y. A method added in a minor
+/// release comes with a default body, so your implementation keeps compiling.
 pub trait InputProvider: Send + Sync {
     // ── Capabilities (provided) ─────────────────────────────────────
 

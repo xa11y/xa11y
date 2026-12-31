@@ -139,3 +139,25 @@ test('waitUntil supports async predicates', async () => {
     { timeout: 1000 },
   );
 });
+
+// ── one element, or every match ─────────────────────────────────────────────
+
+test('count and elements honour first and nth', async () => {
+  const buttons = _makeTestLocator().descendant('button');
+  assert.equal(await buttons.count(), 2);
+  assert.equal(await buttons.nth(2).count(), 1);
+  assert.deepEqual((await buttons.nth(2).elements()).map((e) => e.name), ['Forward']);
+  assert.equal(await buttons.nth(99).count(), 0);
+  assert.deepEqual(await buttons.nth(99).elements(), []);
+  assert.equal(await buttons.nth(99).exists(), false);
+});
+
+test('a locator without an index resolves as first() does', async () => {
+  const buttons = _makeTestLocator().descendant('button');
+  const [implicit, explicit, [head]] = [
+    await buttons.element(), await buttons.first().element(), await buttons.elements(),
+  ];
+  assert.equal(implicit.name, 'Back');
+  assert.equal(explicit.name, 'Back');
+  assert.equal(head.name, 'Back');
+});

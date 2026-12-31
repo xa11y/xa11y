@@ -177,13 +177,13 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn find_by_focused_resolves_foreground_app() {
-        // `App::find(|d| d.states.focused)` selects the foreground app — the
+    fn find_by_foreground_resolves_foreground_app() {
+        // `App::find(|d| d.states.foreground)` selects the foreground app — the
         // predicate sees the foreground flag the core tags onto each candidate
         // before evaluating it.
         let app = h::app_root();
-        let focused = App::find(std::time::Duration::from_secs(2), |d| d.states.focused)
-            .expect("find(|a| a.focused) must resolve the foreground app");
+        let focused = App::find(std::time::Duration::from_secs(2), |d| d.states.foreground)
+            .expect("find(|d| d.states.foreground) must resolve the foreground app");
         assert_eq!(
             focused.pid, app.pid,
             "the focused app must be the test app, got {:?}",
@@ -1687,6 +1687,10 @@ mod tests {
                 !app.locator(selector).nth(count + 1).exists().unwrap(),
                 "{selector}"
             );
+            // An index narrows the counting queries to the match it names.
+            let beyond = app.locator(selector).nth(count + 1);
+            assert_eq!(beyond.count().unwrap(), 0, "{selector}");
+            assert!(beyond.elements().unwrap().is_empty(), "{selector}");
             if count > 0 {
                 assert!(
                     app.locator(selector).nth(count).exists().unwrap(),

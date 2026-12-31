@@ -14,7 +14,7 @@ import time
 
 import pytest
 import xa11y
-from xa11y._native import _make_test_action_probe
+from xa11y._native import _make_disconnected_subscription, _make_test_action_probe
 
 BUILTIN_DEFAULT = 5.0
 
@@ -116,6 +116,23 @@ def test_zero_default_is_single_attempt():
     assert time.monotonic() - start < FAST_CEILING
 
 
+def test_event_waits_use_the_default():
+    sub = _make_disconnected_subscription()
+    xa11y.set_default_timeout(0.05)
+    start = time.monotonic()
+    with pytest.raises(xa11y.TimeoutError) as caught:
+        sub.recv()
+    assert time.monotonic() - start < FAST_CEILING
+    assert caught.value.elapsed == pytest.approx(0.05)
+    with pytest.raises(ValueError, match="non-negative"):
+        sub.wait_for(lambda _: True, timeout=-1.0)
+    # A zero default ends the wait before the source is polled, so this is the
+    # timeout and not the disconnection a longer wait would report.
+    xa11y.set_default_timeout(0.0)
+    with pytest.raises(xa11y.TimeoutError):
+        sub.wait_for(lambda _: True)
+
+
 def test_wait_visible_rejects_negative_timeout():
     # Regression: a negative explicit timeout used to reach
     # Duration::from_secs_f64 and panic; it must be a ValueError.
@@ -171,7 +188,7 @@ def test_invalid_env_var_fails_import():
         "not silently fall back to the built-in default"
     )
     assert "XA11Y_DEFAULT_TIMEOUT" in result.stderr
-    assert "ValueError" in result.stderr
+    assert "xa11y.InvalidConfigError" in result.stderr
 
 
 def test_negative_env_var_fails_import():

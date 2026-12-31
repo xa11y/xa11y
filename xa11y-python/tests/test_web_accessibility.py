@@ -9,8 +9,8 @@ import pytest
 import xa11y
 
 
-def test_mock_provider_refuses_with_action_not_supported(mock_app):
-    with pytest.raises(xa11y.ActionNotSupportedError, match="enable_web_accessibility"):
+def test_mock_provider_refuses_as_unsupported(mock_app):
+    with pytest.raises(xa11y.UnsupportedError, match="enable_web_accessibility"):
         mock_app.enable_web_accessibility(timeout=0)
 
 

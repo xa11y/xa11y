@@ -7913,9 +7913,9 @@ fn get_actions(
     }
 
     if patterns.range_value.is_some() {
-        if !actions.iter().any(|a| a == "set_value") {
-            actions.push("set_value".to_string());
-        }
+        // RangeValuePattern.SetValue takes a number, which is
+        // `set_numeric_value`; `set_value` needs the ValuePattern above.
+        actions.push("set_numeric_value".to_string());
         actions.push("increment".to_string());
         actions.push("decrement".to_string());
     }
@@ -7951,13 +7951,6 @@ fn get_actions(
     let is_enabled = cached_enabled(element);
     if is_focusable && is_enabled {
         actions.push("focus".to_string());
-    }
-
-    // Sliders take set_value through RangeValuePattern or ValuePattern.
-    // Text fields and areas get it from a writable ValuePattern above, and
-    // never without one: set_value on them is ValuePattern.SetValue.
-    if role == Role::Slider && !actions.iter().any(|a| a == "set_value") {
-        actions.push("set_value".to_string());
     }
 
     // Window verbs, from WindowPattern / TransformPattern.
@@ -8218,6 +8211,8 @@ fn parse_states(
         hidden_reason,
         focused,
         active,
+        // Core tags the foreground application; no backend sets it.
+        foreground: false,
         focusable,
         modal,
         minimized,

@@ -870,6 +870,8 @@ fn data(snapshot: Snapshot, bits: i32, owner: &Owner, handle: u64) -> ElementDat
         hidden_reason: (!visible).then_some(HiddenReason::NotShowing),
         focused: bits & 4 != 0,
         active: role == Role::Window && unsafe { GetForegroundWindow() }.0 as usize == owner.hwnd,
+        // Core tags the foreground application; no backend sets it.
+        foreground: false,
         minimized: None,
         maximized: None,
         fullscreen: None,

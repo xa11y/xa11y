@@ -138,7 +138,7 @@ def test_range_at_characters_cover_whole_surrogate_pairs(rich):
 def test_words_and_paragraphs_are_unsupported(rich):
     """AX has no word or paragraph boundary attribute for text elements."""
     for unit in ("word", "paragraph"):
-        with pytest.raises(xa11y.ActionNotSupportedError, match="Unsupported"):
+        with pytest.raises(xa11y.UnsupportedError):
             rich.text().range_at(3, unit)
 
 
@@ -304,7 +304,7 @@ def test_a_cell_based_table_refuses_cell_at(app):
     # be located. That must not read as an empty cell.
     items = app.locator('table[name="Items"]').element()
     assert items.table is not None and items.table.row_count >= 1
-    with pytest.raises(xa11y.ActionNotSupportedError, match="cell-based"):
+    with pytest.raises(xa11y.UnsupportedError, match="cell-based"):
         items.cell_at(0, 0)
 
 

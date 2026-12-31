@@ -2012,6 +2012,8 @@ pub(crate) fn states_from_bits(
         // AT-SPI `ACTIVE` = foreground window/frame; kept in sync with
         // `LinuxProvider::parse_states`.
         active: (bits & ACTIVE) != 0,
+        // Core tags the foreground application; no backend sets it.
+        foreground: false,
         checked,
         selected: (bits & SELECTED) != 0,
         expanded,

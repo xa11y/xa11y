@@ -36,6 +36,9 @@ const PUBLIC_ERROR_CLASSES = [
   'AccessibilityNotEnabledError',
   'SelectorNotMatchedError',
   'ActionNotSupportedError',
+  'UnsupportedError',
+  'InvalidConfigError',
+  'NoElementBoundsError',
   'TimeoutError',
   'InvalidSelectorError',
   'InvalidActionDataError',
@@ -103,6 +106,16 @@ test('InvalidActionDataError thrown from native (Locator.nth(0)) is instanceof p
   );
 });
 
+test('an unsupported operation has its own class, still an ActionNotSupportedError', () => {
+  assert.throws(() => xa11y.capabilities({ platform: 'linux', backend: 'ia2' }), (err) => {
+    assert.equal(err.constructor, xa11y.UnsupportedError);
+    assert.ok(err instanceof xa11y.ActionNotSupportedError);
+    assert.equal(err.code, 'XA11Y_UNSUPPORTED');
+    assert.equal(err.delivery, 'not_delivered');
+    return true;
+  });
+});
+
 test('errors that share a class keep their native code', () => {
   assert.throws(() => _makeTestLocator().nth(0), {
     name: 'InvalidActionDataError',
@@ -117,7 +130,7 @@ test('errors that share a class keep their native code', () => {
     ],
     { env: { ...process.env, XA11Y_DEFAULT_TIMEOUT: 'not-a-number' } },
   );
-  assert.equal(out.toString().trim(), 'InvalidActionDataError XA11Y_INVALID_CONFIG');
+  assert.equal(out.toString().trim(), 'InvalidConfigError XA11Y_INVALID_CONFIG');
 });
 
 test('TimeoutError from waitDetached is instanceof public class', async () => {

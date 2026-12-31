@@ -61,7 +61,7 @@ def test_relations_errors():
     field = one('text_field[name="Email"]')
     # `linked` is macOS-only; elsewhere the mock refuses it, as the platform would.
     if xa11y.capabilities().support("relation:linked") == "unsupported":
-        with pytest.raises(xa11y.ActionNotSupportedError, match="linked"):
+        with pytest.raises(xa11y.UnsupportedError, match="linked"):
             field.relations(["linked"])
     else:
         (linked,) = field.relations(["linked"])
