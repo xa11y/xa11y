@@ -43,6 +43,10 @@ npm install @crowecawcaw/xa11y
 Requires Node.js 18 or newer. Pre-built native binaries are published for
 Linux (x64/arm64), macOS (x64/arm64), and Windows (x64/arm64).
 
+Each target's binary is a separate optional dependency. If you package an
+Electron app or prune `node_modules`, see
+[Package a Node or Electron app](https://xa11y.dev/guides/install/#package-a-node-or-electron-app).
+
 > **macOS:** Grant your terminal (or the process running Node) two permissions
 > in **System Settings → Privacy & Security**: **Accessibility** *and* **Screen
 > & System Audio Recording** (macOS 26+). Accessibility lets xa11y read the AX

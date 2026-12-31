@@ -45,6 +45,7 @@ evdev
 flyouts?
 frontmost
 fullscreen
+glibc
 keymaps?
 libei
 libevdev
@@ -67,6 +68,7 @@ Docker
 Ranorex
 XCTest
 atomacos
+bundlers?
 clippy
 dogtail
 froglogic
@@ -79,6 +81,7 @@ pywinauto
 serde
 
 # ── Software-writing vocabulary ─────────────────────────────────────
+addons?
 antialiasing
 argv
 autouse
