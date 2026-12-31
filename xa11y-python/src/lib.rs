@@ -179,14 +179,14 @@ fn error_code(e: &xa11y::Error) -> &'static str {
         xa11y::Error::SelectorNotMatched { .. } => "XA11Y_SELECTOR_NOT_MATCHED",
         xa11y::Error::ElementStale { .. } => "XA11Y_ELEMENT_STALE",
         xa11y::Error::ActionNotSupported { .. } => "XA11Y_ACTION_NOT_SUPPORTED",
-        xa11y::Error::TextValueNotSupported => "XA11Y_TEXT_VALUE_NOT_SUPPORTED",
+        xa11y::Error::TextValueNotSupported { .. } => "XA11Y_TEXT_VALUE_NOT_SUPPORTED",
         xa11y::Error::Timeout { .. } => "XA11Y_TIMEOUT",
         xa11y::Error::InvalidSelector { .. } => "XA11Y_INVALID_SELECTOR",
         xa11y::Error::InvalidActionData { .. } => "XA11Y_INVALID_ACTION_DATA",
         xa11y::Error::InvalidTextRange { .. } => "XA11Y_INVALID_TEXT_RANGE",
         xa11y::Error::InvalidConfig { .. } => "XA11Y_INVALID_CONFIG",
         xa11y::Error::Platform { .. } => "XA11Y_PLATFORM",
-        xa11y::Error::NoElementBounds => "XA11Y_NO_ELEMENT_BOUNDS",
+        xa11y::Error::NoElementBounds { .. } => "XA11Y_NO_ELEMENT_BOUNDS",
         xa11y::Error::Unsupported { .. } => "XA11Y_UNSUPPORTED",
         // `xa11y::Error` is `#[non_exhaustive]`; the parity check's variant
         // coverage of this file fails before a new variant reaches this arm.
@@ -268,7 +268,7 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
         xa11y::Error::ActionNotSupported { action, role, .. } => {
             ActionNotSupportedError::new_err(format!("{action} not supported on {role}"))
         }
-        xa11y::Error::TextValueNotSupported => {
+        xa11y::Error::TextValueNotSupported { .. } => {
             ActionNotSupportedError::new_err("Text value not supported for this element")
         }
         xa11y::Error::Timeout {
@@ -330,7 +330,7 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
         xa11y::Error::Platform { code, message, .. } => {
             PlatformError::new_err(format!("Platform error ({code}): {message}"))
         }
-        xa11y::Error::NoElementBounds => {
+        xa11y::Error::NoElementBounds { .. } => {
             PyValueError::new_err("Element has no bounds; cannot compute a screen point")
         }
         xa11y::Error::Unsupported { feature, .. } => {
@@ -3437,7 +3437,7 @@ fn screenshot(
                     width,
                     height,
                 })
-                .ok_or_else(|| to_py_err(xa11y::Error::NoElementBounds))?
+                .ok_or_else(|| to_py_err(xa11y::Error::no_element_bounds()))?
                 .into(),
         ),
         None => rect,

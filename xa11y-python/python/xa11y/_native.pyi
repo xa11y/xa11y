@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import Callable, Iterable, Iterator
 from types import TracebackType
 from typing import Literal, TypedDict
@@ -1000,7 +1001,7 @@ class App:
         ``is_foreground == True``.
         """
     @staticmethod
-    def list(*, backend: str | None = None) -> list[App]:
+    def list(*, backend: str | None = None) -> builtins.list[App]:
         """List all running applications.
 
         Single enumeration, no polling. To wait for an app that is still
@@ -1025,9 +1026,9 @@ class App:
         ``buffer`` bounds the queue (default 4096 events, oldest dropped
         first; see ``Subscription.dropped``).
         """
-    def children(self) -> list[Element]:
+    def children(self) -> builtins.list[Element]:
         """Get direct children (typically windows) of this application."""
-    def windows(self) -> list[Element]:
+    def windows(self) -> builtins.list[Element]:
         """List the top-level windows of this application.
 
         Each call queries the provider; results are not cached. The windows
@@ -1145,7 +1146,7 @@ class ShellSurface:
         this is the shell *host* (explorer.exe), because UIA carries no
         per-icon owner — documented as the host, never faked."""
     @staticmethod
-    def list() -> list[ShellSurface]:
+    def list() -> builtins.list[ShellSurface]:
         """List the OS shell surfaces currently on screen.
 
         Single enumeration, no polling. The listing is live: ``flyout``
@@ -1179,7 +1180,7 @@ class ShellSurface:
         """
     def locator(self, selector: str) -> Locator:
         """Create a Locator scoped to this surface's accessibility tree."""
-    def children(self) -> list[Element]:
+    def children(self) -> builtins.list[Element]:
         """Get direct children of the surface root."""
     def as_element(self) -> Element:
         """Get an :class:`Element` handle for the surface root.
@@ -1556,9 +1557,14 @@ class Locator:
     def first(self) -> Locator:
         """Return a new Locator that selects the first match."""
     def child(self, selector: str) -> Locator:
-        """Return a new Locator scoped to direct children matching *selector*."""
+        """Return a new Locator scoped to direct children matching *selector*.
+
+        An index set with ``nth()`` or ``first()`` is kept:
+        ``rows.nth(3).child("button")`` searches the third row only."""
     def descendant(self, selector: str) -> Locator:
-        """Return a new Locator scoped to descendants matching *selector*."""
+        """Return a new Locator scoped to descendants matching *selector*.
+
+        Keeps an index set earlier, as :meth:`child` does."""
     def exists(self) -> bool:
         """Check if a matching element exists."""
     def count(self) -> int:

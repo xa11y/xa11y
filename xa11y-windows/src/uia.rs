@@ -4498,7 +4498,7 @@ fn is_pattern_absent(err: &windows::core::Error) -> bool {
 /// (tenet 1).
 fn value_set_error(e: windows::core::Error, what: &str) -> Error {
     if e.code().0 == UIA_E_INVALIDOPERATION as i32 {
-        Error::TextValueNotSupported
+        Error::text_value_not_supported()
     } else {
         Error::platform(e.code().0 as i64, format!("{what} failed: {e}"))
     }
@@ -7191,7 +7191,7 @@ impl Provider for WindowsProvider {
                 .map_err(|e| value_set_error(e, "ValuePattern.SetValue"))?;
             return Ok(());
         }
-        Err(Error::TextValueNotSupported)
+        Err(Error::text_value_not_supported())
     }
 
     fn set_numeric_value(&self, element: &ElementData, value: f64) -> Result<()> {
@@ -7284,7 +7284,7 @@ impl Provider for WindowsProvider {
             }
             return Ok(());
         }
-        Err(Error::TextValueNotSupported)
+        Err(Error::text_value_not_supported())
     }
 
     fn set_text_selection(&self, element: &ElementData, start: u32, end: u32) -> Result<()> {
@@ -11342,7 +11342,7 @@ mod tests {
         let read_only = CoreError::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32));
         assert!(matches!(
             value_set_error(read_only, "SetValue"),
-            Error::TextValueNotSupported
+            Error::TextValueNotSupported { .. }
         ));
         // A dead element or wedged provider keeps its HRESULT (tenet 1).
         let failed = CoreError::from_hresult(HRESULT(E_FAIL.0));

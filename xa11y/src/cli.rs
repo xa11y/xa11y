@@ -2624,7 +2624,7 @@ fn warn_skipped_no_bounds(el: &ElementData) {
 // Used in unit tests below; production callers use `format_bounds_opt`.
 #[allow(dead_code)]
 pub(crate) fn format_bounds_line(el: &ElementData) -> Result<String> {
-    let b = el.bounds.ok_or(Error::NoElementBounds)?;
+    let b = el.bounds.ok_or(Error::no_element_bounds())?;
     Ok(format!("{},{},{},{}", b.x, b.y, b.width, b.height))
 }
 
@@ -2638,7 +2638,7 @@ fn format_bounds_opt(el: &ElementData) -> Option<String> {
 // Used in unit tests below; production callers use `format_center_opt`.
 #[allow(dead_code)]
 pub(crate) fn format_center_line(el: &ElementData) -> Result<String> {
-    let b = el.bounds.ok_or(Error::NoElementBounds)?;
+    let b = el.bounds.ok_or(Error::no_element_bounds())?;
     let cx = b.x + (b.width as i32) / 2;
     let cy = b.y + (b.height as i32) / 2;
     Ok(format!("{cx},{cy}"))
@@ -5612,7 +5612,7 @@ mod tests {
 
     #[test]
     fn exit_code_xa11y_error_is_1() {
-        let e = CliError::Xa11y(Error::NoElementBounds);
+        let e = CliError::Xa11y(Error::no_element_bounds());
         assert_eq!(e.exit_code(), 1);
     }
 
@@ -6396,7 +6396,7 @@ mod tests {
         let el = make_element(Role::Button, Some("X"));
         assert!(matches!(
             format_bounds_line(&el),
-            Err(Error::NoElementBounds)
+            Err(Error::NoElementBounds { .. })
         ));
     }
 
@@ -6431,7 +6431,7 @@ mod tests {
         let el = make_element(Role::Button, Some("X"));
         assert!(matches!(
             format_center_line(&el),
-            Err(Error::NoElementBounds)
+            Err(Error::NoElementBounds { .. })
         ));
     }
 

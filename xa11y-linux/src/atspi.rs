@@ -4642,7 +4642,7 @@ impl Provider for LinuxProvider {
                 &target.path,
                 "org.a11y.atspi.EditableText",
             )
-            .map_err(|_| Error::TextValueNotSupported)?;
+            .map_err(|_| Error::text_value_not_supported())?;
         // SetTextContents is the one-call replace. A bridge whose
         // EditableText lacks just that method answers UnknownMethod — an
         // answer about the object, not a failure — and only then is the value
@@ -5613,7 +5613,7 @@ pub(crate) fn unknown_after_mutation(e: Error, done: &str) -> Error {
 /// may not have landed, and that is not success.
 fn editable_text_call_error(method: &str, e: zbus::Error, target: &AccessibleRef) -> Error {
     if is_unimplemented(&e) {
-        Error::TextValueNotSupported
+        Error::text_value_not_supported()
     } else {
         Error::platform(
             -1,
@@ -6462,7 +6462,7 @@ mod tests {
         );
         assert!(matches!(
             editable_text_call_error("InsertText", unimplemented, &target),
-            Error::TextValueNotSupported
+            Error::TextValueNotSupported { .. }
         ));
         // A destroyed object or an unanswered call is not "cannot take text".
         for name in [
@@ -6488,10 +6488,10 @@ mod tests {
         // set_value: DeleteText emptied the field, then InsertText answered
         // UnknownInterface. TextValueNotSupported alone would say "retry safe".
         assert_eq!(
-            Error::TextValueNotSupported.delivery(),
+            Error::text_value_not_supported().delivery(),
             xa11y_core::Delivery::NotDelivered
         );
-        let e = unknown_after_mutation(Error::TextValueNotSupported, "DeleteText");
+        let e = unknown_after_mutation(Error::text_value_not_supported(), "DeleteText");
         assert_eq!(e.delivery(), xa11y_core::Delivery::Unknown);
         assert!(
             matches!(&e, Error::Platform { message, .. } if message.contains("DeleteText")),

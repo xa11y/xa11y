@@ -1289,7 +1289,9 @@ impl std::fmt::Display for HiddenReason {
     }
 }
 
-/// Screen-pixel bounding rectangle (origin + size).
+/// Bounding rectangle (origin + size) in desktop coordinates: logical points on
+/// macOS and Linux, physical pixels on Windows.
+///
 /// `x`/`y` are signed to support negative multi-monitor coordinates.
 /// `width`/`height` are unsigned (always non-negative).
 #[allow(

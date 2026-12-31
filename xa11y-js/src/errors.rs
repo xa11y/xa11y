@@ -116,7 +116,7 @@ pub fn map_err(e: xa11y::Error) -> Error {
             codes::ACTION_NOT_SUPPORTED,
             format!("{action} not supported on {role}"),
         ),
-        xa11y::Error::TextValueNotSupported => (
+        xa11y::Error::TextValueNotSupported { .. } => (
             codes::TEXT_VALUE_NOT_SUPPORTED,
             "Text value not supported for this element".to_string(),
         ),
@@ -141,7 +141,7 @@ pub fn map_err(e: xa11y::Error) -> Error {
             codes::PLATFORM,
             format!("Platform error ({code}): {message}"),
         ),
-        xa11y::Error::NoElementBounds => (
+        xa11y::Error::NoElementBounds { .. } => (
             codes::NO_ELEMENT_BOUNDS,
             "Element has no bounds; cannot compute a screen point".to_string(),
         ),

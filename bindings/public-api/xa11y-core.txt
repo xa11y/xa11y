@@ -355,7 +355,7 @@ pub xa11y_core::error::Error::InvalidTextRange::end: u32
 pub xa11y_core::error::Error::InvalidTextRange::length: core::option::Option<u32>
 pub xa11y_core::error::Error::InvalidTextRange::message: alloc::string::String
 pub xa11y_core::error::Error::InvalidTextRange::start: u32
-pub xa11y_core::error::Error::NoElementBounds
+#[non_exhaustive] pub xa11y_core::error::Error::NoElementBounds
 #[non_exhaustive] pub xa11y_core::error::Error::PermissionDenied
 pub xa11y_core::error::Error::PermissionDenied::instructions: alloc::string::String
 #[non_exhaustive] pub xa11y_core::error::Error::Platform
@@ -365,7 +365,7 @@ pub xa11y_core::error::Error::Platform::message: alloc::string::String
 #[non_exhaustive] pub xa11y_core::error::Error::SelectorNotMatched
 pub xa11y_core::error::Error::SelectorNotMatched::diagnosis: core::option::Option<alloc::boxed::Box<xa11y_core::error::Diagnosis>>
 pub xa11y_core::error::Error::SelectorNotMatched::selector: alloc::string::String
-pub xa11y_core::error::Error::TextValueNotSupported
+#[non_exhaustive] pub xa11y_core::error::Error::TextValueNotSupported
 #[non_exhaustive] pub xa11y_core::error::Error::Timeout
 pub xa11y_core::error::Error::Timeout::diagnosis: core::option::Option<alloc::boxed::Box<xa11y_core::error::Diagnosis>>
 pub xa11y_core::error::Error::Timeout::elapsed: core::time::Duration
@@ -381,10 +381,12 @@ pub fn xa11y_core::error::Error::invalid_action_data(impl core::convert::Into<al
 pub fn xa11y_core::error::Error::invalid_config(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::invalid_selector(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::invalid_text_range(u32, u32, core::option::Option<u32>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn xa11y_core::error::Error::no_element_bounds() -> Self
 pub fn xa11y_core::error::Error::permission_denied(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::platform(i64, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::selector_not_matched(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::stale(xa11y_core::error::StaleReason, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn xa11y_core::error::Error::text_value_not_supported() -> Self
 pub fn xa11y_core::error::Error::timeout(core::time::Duration) -> Self
 pub fn xa11y_core::error::Error::unknown_name<'a>(&str, &str, impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> Self
 pub fn xa11y_core::error::Error::unsupported(impl core::convert::Into<alloc::string::String>) -> Self
@@ -1475,7 +1477,7 @@ pub xa11y_core::Error::InvalidTextRange::end: u32
 pub xa11y_core::Error::InvalidTextRange::length: core::option::Option<u32>
 pub xa11y_core::Error::InvalidTextRange::message: alloc::string::String
 pub xa11y_core::Error::InvalidTextRange::start: u32
-pub xa11y_core::Error::NoElementBounds
+#[non_exhaustive] pub xa11y_core::Error::NoElementBounds
 #[non_exhaustive] pub xa11y_core::Error::PermissionDenied
 pub xa11y_core::Error::PermissionDenied::instructions: alloc::string::String
 #[non_exhaustive] pub xa11y_core::Error::Platform
@@ -1485,7 +1487,7 @@ pub xa11y_core::Error::Platform::message: alloc::string::String
 #[non_exhaustive] pub xa11y_core::Error::SelectorNotMatched
 pub xa11y_core::Error::SelectorNotMatched::diagnosis: core::option::Option<alloc::boxed::Box<xa11y_core::error::Diagnosis>>
 pub xa11y_core::Error::SelectorNotMatched::selector: alloc::string::String
-pub xa11y_core::Error::TextValueNotSupported
+#[non_exhaustive] pub xa11y_core::Error::TextValueNotSupported
 #[non_exhaustive] pub xa11y_core::Error::Timeout
 pub xa11y_core::Error::Timeout::diagnosis: core::option::Option<alloc::boxed::Box<xa11y_core::error::Diagnosis>>
 pub xa11y_core::Error::Timeout::elapsed: core::time::Duration
@@ -1501,10 +1503,12 @@ pub fn xa11y_core::error::Error::invalid_action_data(impl core::convert::Into<al
 pub fn xa11y_core::error::Error::invalid_config(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::invalid_selector(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::invalid_text_range(u32, u32, core::option::Option<u32>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn xa11y_core::error::Error::no_element_bounds() -> Self
 pub fn xa11y_core::error::Error::permission_denied(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::platform(i64, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::selector_not_matched(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn xa11y_core::error::Error::stale(xa11y_core::error::StaleReason, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn xa11y_core::error::Error::text_value_not_supported() -> Self
 pub fn xa11y_core::error::Error::timeout(core::time::Duration) -> Self
 pub fn xa11y_core::error::Error::unknown_name<'a>(&str, &str, impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> Self
 pub fn xa11y_core::error::Error::unsupported(impl core::convert::Into<alloc::string::String>) -> Self

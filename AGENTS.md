@@ -344,7 +344,8 @@ Clippy does not look at variants, so `check-bindings-parity` does: a struct
 variant of a `#[non_exhaustive]` enum must carry the attribute itself, or be
 listed under `[types] closed_variants` with a reason. An open variant cannot be
 built from another crate, so it needs a constructor (`Error::timeout`,
-`Error::unsupported`). Match it with a trailing `..`.
+`Error::unsupported`). The field-less `Error` variants carry it too, because an
+error is likely to gain context later. Match it with a trailing `..`.
 
 ### What it costs
 

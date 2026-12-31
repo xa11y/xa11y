@@ -347,7 +347,7 @@ pub fn screenshot_region(rect: impl Into<CaptureRegion>) -> Result<Screenshot> {
 /// Returns [`Error::NoElementBounds`] if the element has no bounds. The target
 /// window is **not** raised or activated — see the `screenshot` module docs.
 pub fn screenshot_element(element: &Element) -> Result<Screenshot> {
-    let rect = element.bounds.ok_or(Error::NoElementBounds)?;
+    let rect = element.bounds.ok_or(Error::no_element_bounds())?;
     screenshot_region(rect)
 }
 

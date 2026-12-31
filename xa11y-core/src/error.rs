@@ -502,8 +502,8 @@ impl std::fmt::Display for StaleReason {
 /// Structured error type for xa11y operations.
 /// Designed to be informative across FFI boundaries.
 ///
-/// Every variant with fields is `#[non_exhaustive]` too, so an error can gain
-/// context in a minor release. Build one with its constructor
+/// Every variant is `#[non_exhaustive]` too, so an error can gain context in a
+/// minor release. Build one with its constructor
 /// ([`Error::timeout`], [`Error::unsupported`], ...), match one with a
 /// trailing `..`, and attach context with [`Error::diagnose`] — see the
 /// [module docs](self) for the diagnosis pattern.
@@ -570,6 +570,7 @@ pub enum Error {
 
     /// Text value input is not supported for this element on this platform.
     #[error("Text value input not supported for this element")]
+    #[non_exhaustive]
     TextValueNotSupported,
 
     /// A wait operation exceeded its timeout.
@@ -631,6 +632,7 @@ pub enum Error {
     /// The element has no bounds (e.g. an off-screen or virtual node), so a
     /// screen point can't be computed for input simulation.
     #[error("Element has no bounds")]
+    #[non_exhaustive]
     NoElementBounds,
 
     /// The requested operation has no implementation on this platform/session
@@ -749,6 +751,16 @@ impl Error {
         Self::InvalidConfig {
             message: message.into(),
         }
+    }
+
+    /// Construct an [`Error::TextValueNotSupported`].
+    pub fn text_value_not_supported() -> Self {
+        Self::TextValueNotSupported
+    }
+
+    /// Construct an [`Error::NoElementBounds`].
+    pub fn no_element_bounds() -> Self {
+        Self::NoElementBounds
     }
 
     /// Construct an [`Error::Unsupported`]. `feature` names what this

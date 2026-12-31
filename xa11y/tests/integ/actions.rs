@@ -164,7 +164,7 @@ mod tests {
                     println!("SetValue succeeded but value not reflected in tree (AT-SPI adapter limitation)");
                 }
             }
-            Err(Error::TextValueNotSupported) => println!("TextValueNotSupported — OK"),
+            Err(Error::TextValueNotSupported { .. }) => println!("TextValueNotSupported — OK"),
             Err(e) => panic!("Unexpected error: {}", e),
         }
     }
@@ -740,7 +740,7 @@ mod tests {
                     );
                 }
             }
-            Err(Error::TextValueNotSupported) => println!("TextValueNotSupported — OK"),
+            Err(Error::TextValueNotSupported { .. }) => println!("TextValueNotSupported — OK"),
             Err(e) => panic!("Unexpected error: {}", e),
         }
     }

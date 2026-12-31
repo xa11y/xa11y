@@ -389,7 +389,7 @@ pub fn screenshot_annotated(
             element
                 .data
                 .bounds
-                .ok_or_else(|| map_err(xa11y::Error::NoElementBounds))?
+                .ok_or_else(|| map_err(xa11y::Error::no_element_bounds()))?
                 .into(),
         ),
         None => region.map(|r| r.to_core()).transpose()?,

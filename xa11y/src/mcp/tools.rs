@@ -3768,13 +3768,13 @@ fn failure_kind(err: &CliError) -> &'static str {
         crate::Error::SelectorNotMatched { .. } => "no_match",
         crate::Error::ElementStale { .. } => "element_stale",
         crate::Error::ActionNotSupported { .. } => "action_not_supported",
-        crate::Error::TextValueNotSupported => "text_value_not_supported",
+        crate::Error::TextValueNotSupported { .. } => "text_value_not_supported",
         crate::Error::Timeout { .. } => "timeout",
         crate::Error::InvalidSelector { .. } => "invalid_selector",
         crate::Error::InvalidActionData { .. } => "invalid_action_data",
         crate::Error::InvalidTextRange { .. } => "invalid_text_range",
         crate::Error::InvalidConfig { .. } => "invalid_config",
-        crate::Error::NoElementBounds => "no_element_bounds",
+        crate::Error::NoElementBounds { .. } => "no_element_bounds",
         crate::Error::Unsupported { .. } => "unsupported",
         crate::Error::Platform { .. } => "platform",
         _ => "unknown",
@@ -4805,7 +4805,7 @@ mod tests {
         );
         assert_eq!(failure_kind(&CliError::NotFound("x".into())), "no_match");
         assert_eq!(
-            failure_kind(&CliError::Xa11y(crate::Error::NoElementBounds)),
+            failure_kind(&CliError::Xa11y(crate::Error::no_element_bounds())),
             "no_element_bounds"
         );
         assert_eq!(
@@ -6206,7 +6206,7 @@ mod tests {
 
     #[test]
     fn errors_without_a_diagnosis_omit_the_field() {
-        let err = CliError::Xa11y(crate::Error::NoElementBounds);
+        let err = CliError::Xa11y(crate::Error::no_element_bounds());
         let (_, structured) = describe_failure("click", &err);
         assert!(structured.get("diagnosis").is_none());
     }
