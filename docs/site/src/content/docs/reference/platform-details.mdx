@@ -553,7 +553,7 @@ Header exposure varies by toolkit as well as platform. Windows surfaces header c
 ### Tables, collections and text
 
 Support for the [table and text APIs](/guides/tables-and-text/) on each
-platform. `Unsupported` raises `ActionNotSupportedError` in Python and
+platform. `Unsupported` raises `UnsupportedError` in Python and
 JavaScript.
 
 | Capability | Linux (AT-SPI) | macOS | Windows (UIA) |
@@ -868,7 +868,7 @@ On macOS, Electron and Chromium-based apps build their web content's accessibili
 
 `App.enable_web_accessibility(timeout=…)` in Python, `app.enableWebAccessibility({ timeout })` in JS, `xa11y enable-web-accessibility` on the command line, and the `enable_web_accessibility` MCP tool make that request. They set `AXManualAccessibility` on the application element, then wait until some `web_area` has children. The request counts as taken when the write succeeds or the attribute reads back set, because Chromium can refuse the write and still read back `true`, and Electron accepts the write and reads back `false`. They never set `AXEnhancedUserInterface`. They raise `AccessibilityNotEnabledError` when neither holds (relaunch such an app with `--force-renderer-accessibility`), and `TimeoutError` when the content does not appear in time. The attribute stays set afterwards. See [the quirks page](/explanation/accessibility-quirks/#macos-web-content-needs-accessibility-turned-on-per-process) for why and for the side effects.
 
-On Linux and Windows the call raises `ActionNotSupportedError` with guidance. Linux needs a launch flag, described in the next section. On Windows, Chromium builds the tree on its own when a UI Automation client connects.
+On Linux and Windows the call raises `UnsupportedError` with guidance. Linux needs a launch flag, described in the next section. On Windows, Chromium builds the tree on its own when a UI Automation client connects.
 
 ### Linux Electron and Chromium apps
 

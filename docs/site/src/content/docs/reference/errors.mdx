@@ -33,22 +33,25 @@ variants onto a shared class, so the mapping columns are what you catch.
 | `InvalidSelector` | The selector string could not be parsed. Raised before any platform call. | `InvalidSelectorError` | `InvalidSelectorError` |
 | `InvalidActionData` | An action argument failed validation. `select_text()` with `start > end` does this, as does an empty `Text.find()` needle, an unknown text unit name, an uppercase `Char` key, a malformed key name, a bad target tuple, or a pointer target that is not on any display. An off-display target carries a diagnosis with its geometry. | `InvalidActionDataError` | `InvalidActionDataError` |
 | `InvalidTextRange` | A text range is past the end of the text, reversed, or splits a UTF-16 surrogate pair. Also raised by `Text.bounds()` for a range covering more than 1000 rendered lines. Carries `start`, `end`, and `length`. | `InvalidTextRangeError` (subclass of `InvalidActionDataError`) | `InvalidTextRangeError` (subclass of `InvalidActionDataError`) |
-| `InvalidConfig` | Process-wide configuration is invalid, such as an unparsable `XA11Y_DEFAULT_TIMEOUT`. | `ValueError` | `InvalidActionDataError` |
-| `NoElementBounds` | The element has no bounds, so no screen point can be computed for it. Off-screen and virtual nodes hit this. | `ValueError` | `InvalidActionDataError` |
-| `Unsupported` | No backend covers this operation on the current platform or session. A Linux session with neither `DISPLAY` nor `WAYLAND_DISPLAY` set hits this. | `ActionNotSupportedError` | `ActionNotSupportedError` |
+| `InvalidConfig` | Process-wide configuration is invalid, such as an unparsable `XA11Y_DEFAULT_TIMEOUT`. | `InvalidConfigError` (also a `ValueError`) | `InvalidConfigError` (an `InvalidActionDataError`) |
+| `NoElementBounds` | The element has no bounds, so no screen point can be computed for it. Off-screen and virtual nodes hit this. | `NoElementBoundsError` (also a `ValueError`) | `NoElementBoundsError` (an `InvalidActionDataError`) |
+| `Unsupported` | No backend covers this operation on the current platform or session. A Linux session with neither `DISPLAY` nor `WAYLAND_DISPLAY` set hits this. | `UnsupportedError` (an `ActionNotSupportedError`) | `UnsupportedError` (an `ActionNotSupportedError`) |
 | `Platform` | A raw platform failure. Carries the OS error code and message. | `PlatformError` | `PlatformError` |
 
-Two of the mappings are worth noticing before writing an `except` clause.
-`InvalidConfig` and `NoElementBounds` raise a plain `ValueError` in Python
-rather than an xa11y class, so `except xa11y.XA11yError` does not catch them.
-Every other variant descends from `XA11yError` in Python and from `XA11yError`
-in JavaScript.
+Every variant descends from `XA11yError` in both languages, so one clause
+catches them all. Arguments refused by the Python binding itself, such as a
+negative `timeout` or an unknown button name, raise the built-in `ValueError`
+or `TypeError` before xa11y is called.
+
+`UnsupportedError` means the platform or session has no way to do the
+operation, and `ActionNotSupportedError` on its own means this element doesn't
+offer it. Catch `UnsupportedError` first to tell them apart.
 
 An error from the native layer also has a `code`, such as
 `XA11Y_NO_ELEMENT_BOUNDS`, with the same spelling in Python (`err.code`) and
-JavaScript (`err.code`). Use it to tell apart the variants that share a class:
-`XA11Y_UNSUPPORTED` and `XA11Y_ACTION_NOT_SUPPORTED` both raise
-`ActionNotSupportedError` in Python.
+JavaScript (`err.code`). It separates the variants that still share a class:
+`XA11Y_TEXT_VALUE_NOT_SUPPORTED` and `XA11Y_ACTION_NOT_SUPPORTED` both raise
+`ActionNotSupportedError`.
 
 ## Which surfaces raise what
 

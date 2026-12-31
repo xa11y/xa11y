@@ -264,7 +264,5 @@ Capture raises four of xa11y's error variants:
 - `NoElementBounds` when the element passed to `screenshot_element` has no bounds.
 - `Platform` for a raw OS or FFI failure during capture or PNG encode.
 
-The Python example above catches `xa11y.XA11yError`, which covers
-`PermissionDenied`, `Unsupported`, and `Platform`. `NoElementBounds` surfaces
-as a plain `ValueError` in Python, so catch that too when capturing by element.
+The Python example above catches `xa11y.XA11yError`, which covers all of them.
 See [Errors](/reference/errors/) for the full mapping.
