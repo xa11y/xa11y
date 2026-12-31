@@ -92,8 +92,8 @@ jobs:
 
       # The xa11y bound is a minor range, not a floor: this package reads
       # xa11y's structured diagnosis fields and its exception class names by
-      # string (strands_xa11y/_errors.py), and those can move in a
-      # major release. A bound that had drifted open would ship metadata
+      # string (strands_xa11y/_errors.py), and pre-1.0 those can move in a
+      # minor release. A bound that had drifted open would ship metadata
       # promising compatibility with an xa11y this package has never been run
       # against — and the tests below cannot catch it, because they swap in a
       # fake xa11y. This check is what stands between that and PyPI.
@@ -102,8 +102,8 @@ jobs:
           BOUND=$(grep -oE '"xa11y>=[0-9.]+,<[0-9.]+"' strands-xa11y/pyproject.toml || true)
           echo "declared bound: $BOUND"
           if [ -z "$BOUND" ]; then
-            echo "::error::strands-xa11y must declare xa11y with an upper bound"
-            echo "(for example \"xa11y>=0.13.0,<2.0.0\"), not a bare floor."
+            echo "::error::strands-xa11y must declare xa11y as a bounded minor range"
+            echo "(for example \"xa11y>=0.13.0,<0.14.0\"), not a bare floor."
             echo "See strands-xa11y/RELEASING.md."
             exit 1
           fi

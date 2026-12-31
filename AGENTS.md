@@ -291,7 +291,7 @@ does not reach them.
 | | `pytest-xa11y/` | `strands-xa11y/` |
 |---|---|---|
 | What it is | pytest fixtures, markers, failure diagnostics | a `use_desktop` tool for [Strands](https://strandsagents.com) agents |
-| xa11y dependency | a floor (`>=0.13.0`) | a bounded range (`>=0.13.0,<2.0.0`) |
+| xa11y dependency | a floor (`>=0.13.0`) | a bounded range (`>=0.13.0,<0.19.0`) |
 | Tests need a desktop? | no — `App.find` is faked | no — the whole `xa11y` module is faked |
 | CI | rides along in the `python` job | `strands` matrix; lint and packaging share Python 3.10 |
 | Release notes | `RELEASING.md` in the package | `RELEASING.md` in the package |
@@ -646,15 +646,16 @@ install command):
 Neither sees Python, JavaScript, the CLI, MCP, or behaviour. Those are on the
 reviewer.
 
-**Landing a breaking change** needs a maintainer's agreement to a major release.
-Record it by setting `allow-breaking-since` in the workspace `Cargo.toml` to the
-current version. `check-semver` then reports breaks without failing, and
-`publish.yml` refuses any level but `major`. The marker stops matching once that
-release bumps the version, so nobody has to remember to remove it.
+**Landing a breaking change** needs a maintainer's agreement to a breaking
+release: a minor while the version is 0.x, a major from 1.0. Record it by
+setting `allow-breaking-since` in the workspace `Cargo.toml` to the current
+version. `check-semver` then reports breaks without failing, and `publish.yml`
+refuses a smaller level. The marker stops matching once that release bumps the
+version, so nobody has to remember to remove it.
 
 Prefer deprecating: add the new name, mark the old one deprecated in Rust,
 Python (`DeprecationWarning`) and JS (`@deprecated`), and remove it in the next
-major.
+breaking release.
 
 ## New Public API Review Checklist
 

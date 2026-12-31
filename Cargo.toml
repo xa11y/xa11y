@@ -25,7 +25,8 @@ resolver = "2"
 
 # Set when a breaking change lands, to the version it breaks from. It tells
 # `cargo xtask check-semver` the break is intended and makes the publish
-# workflow refuse anything but a major release. It expires by itself: once that
+# workflow refuse a level too small to carry it: a patch while the version is
+# 0.x, anything but a major from 1.0. It expires by itself: once that
 # release bumps the version, it no longer matches. See "Compatibility" in
 # AGENTS.md.
 [workspace.metadata.compat]

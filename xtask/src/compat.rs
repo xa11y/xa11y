@@ -48,12 +48,22 @@ fn versions(manifest: &toml::Value) -> Result<(String, Option<String>), String> 
     Ok((version.to_string(), since.map(String::from)))
 }
 
-/// Whether the next release is already committed to being a major one.
+/// Whether the next release is already committed to being a breaking one.
 ///
 /// The marker names the release it breaks from, so it expires by itself: once
-/// the major ships, the workspace version moves on and the check bites again.
+/// that release ships, the workspace version moves on and the check bites again.
 fn breaking_allowed(version: &str, since: Option<&str>) -> bool {
     since == Some(version)
+}
+
+/// The smallest level that may carry a breaking change: Cargo and npm treat a
+/// 0.x minor as incompatible, so before 1.0 that is enough.
+fn breaking_level(version: &str) -> &'static str {
+    if version.starts_with("0.") {
+        "minor"
+    } else {
+        "major"
+    }
 }
 
 fn installed(tool: &str, args: &[&str], version: &str) -> Result<(), String> {
@@ -138,20 +148,22 @@ fn semver(root: &Path) -> Result<bool, String> {
     if breaking_allowed(&version, since.as_deref()) {
         eprintln!(
             "   Breaking changes since {tag} are expected: Cargo.toml sets \
-             `allow-breaking-since = \"{version}\"`, so the next release must be a major one."
+             `allow-breaking-since = \"{version}\"`, so the next release must be at least a {} one.",
+            breaking_level(&version)
         );
         return Ok(true);
     }
     eprintln!(
-        "!! The API breaks compatibility with {tag}, which only a major release may do.\n   \
+        "!! The API breaks compatibility with {tag}, which needs a {level} release.\n   \
          Fix: keep the old API (deprecate it instead), or, once a maintainer has agreed to\n   \
-         a major release, set `allow-breaking-since = \"{version}\"` under\n   \
-         [workspace.metadata.compat] in Cargo.toml."
+         a {level} release, set `allow-breaking-since = \"{version}\"` under\n   \
+         [workspace.metadata.compat] in Cargo.toml.",
+        level = breaking_level(&version)
     );
     Ok(false)
 }
 
-/// Refuse to release breaking changes as anything but a major version.
+/// Refuse a release level too small for the breaking changes recorded.
 pub fn check_release_level(root: &Path, args: &[String]) -> bool {
     let Some(level) = args.first() else {
         eprintln!("!! usage: cargo xtask check-release-level <patch|minor|major|release>");
@@ -169,15 +181,18 @@ pub fn check_release_level(root: &Path, args: &[String]) -> bool {
         return true;
     }
     eprintln!(
-        "!! Cargo.toml records breaking changes since {version}, so the next release is a \
-         major one, not `{level}`."
+        "!! Cargo.toml records breaking changes since {version}, so the next release is at \
+         least a {} one, not `{level}`.",
+        breaking_level(&version)
     );
     false
 }
 
 /// `release` publishes the current version again, unbumped.
 fn level_ok(level: &str, version: &str, since: Option<&str>) -> bool {
-    matches!(level, "major" | "release") || !breaking_allowed(version, since)
+    matches!(level, "major" | "release")
+        || level == breaking_level(version)
+        || !breaking_allowed(version, since)
 }
 
 /// Compare the public API with its committed snapshot, or rewrite the
@@ -269,13 +284,26 @@ mod tests {
     }
 
     #[test]
-    fn recorded_breaks_only_ship_in_a_major() {
-        for level in ["patch", "minor"] {
-            assert!(!level_ok(level, "0.17.2", Some("0.17.2")), "{level}");
-            assert!(level_ok(level, "1.0.0", Some("0.17.2")), "{level}");
+    fn recorded_breaks_only_ship_in_a_release_that_may_carry_them() {
+        // Before 1.0 a minor may break; from 1.0 only a major.
+        for (version, level, ok) in [
+            ("0.17.2", "patch", false),
+            ("0.17.2", "minor", true),
+            ("0.17.2", "major", true),
+            ("0.17.2", "release", true),
+            ("1.2.0", "patch", false),
+            ("1.2.0", "minor", false),
+            ("1.2.0", "major", true),
+            ("10.0.0", "minor", false),
+        ] {
+            assert_eq!(
+                level_ok(level, version, Some(version)),
+                ok,
+                "{version} {level}"
+            );
         }
-        assert!(level_ok("major", "0.17.2", Some("0.17.2")));
-        assert!(level_ok("release", "0.17.2", Some("0.17.2")));
+        // The marker has expired: any level will do.
+        assert!(level_ok("patch", "0.18.0", Some("0.17.2")));
     }
 
     #[test]

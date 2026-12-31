@@ -67,7 +67,8 @@ jobs:
       - name: Check release version fields agree
         run: cargo xtask check-versions
 
-      # Breaking changes recorded in Cargo.toml must not ship as a minor.
+      # Breaking changes recorded in Cargo.toml must not ship in a
+      # release too small to carry them.
       - name: Check the release level covers recorded breaking changes
         run: cargo xtask check-release-level "$LEVEL"
         env:
