@@ -360,7 +360,8 @@ mod tests {
                         e.kind,
                         EventKind::StateChanged {
                             flag: StateFlag::Checked,
-                            value: true
+                            value: true,
+                            ..
                         }
                     ) && e.target.as_ref().is_some_and(|t| t.role == Role::CheckBox)
                 },
@@ -433,6 +434,7 @@ mod tests {
             EventKind::StateChanged {
                 flag: StateFlag::Checked,
                 value,
+                ..
             } => {
                 assert_eq!(value, !was_on, "checked flag must flip");
             }

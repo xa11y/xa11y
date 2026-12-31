@@ -4125,10 +4125,7 @@ pub(crate) fn event_kind_names() -> &'static [&'static str] {
         EventKind::FocusChanged,
         EventKind::ValueChanged,
         EventKind::NameChanged,
-        EventKind::StateChanged {
-            flag: StateFlag::Enabled,
-            value: true,
-        },
+        EventKind::state_changed(StateFlag::Enabled, true),
         EventKind::StructureChanged,
         EventKind::WindowOpened,
         EventKind::WindowClosed,
@@ -4177,7 +4174,7 @@ pub(crate) fn format_state_flag(flag: StateFlag) -> &'static str {
 }
 
 pub(crate) fn format_event_detail(event: &Event) -> String {
-    if let EventKind::StateChanged { flag, value } = event.kind {
+    if let EventKind::StateChanged { flag, value, .. } = event.kind {
         return format!(" {flag:?}={value}");
     }
     if let Some(a) = &event.announcement {
@@ -5783,14 +5780,7 @@ mod tests {
 
     #[test]
     fn format_event_detail_state_change() {
-        let event = Event::new(
-            EventKind::StateChanged {
-                flag: StateFlag::Focused,
-                value: true,
-            },
-            "App",
-            1,
-        );
+        let event = Event::new(EventKind::state_changed(StateFlag::Focused, true), "App", 1);
         let detail = format_event_detail(&event);
         assert!(detail.contains("Focused=true"));
     }
@@ -5814,10 +5804,7 @@ mod tests {
     fn format_event_kind_is_snake_case_not_debug() {
         assert_eq!(format_event_kind(&EventKind::FocusChanged), "focus_changed");
         assert_eq!(
-            format_event_kind(&EventKind::StateChanged {
-                flag: StateFlag::Checked,
-                value: true,
-            }),
+            format_event_kind(&EventKind::state_changed(StateFlag::Checked, true)),
             "state_changed"
         );
         assert_eq!(format_event_kind(&EventKind::Announcement), "announcement");

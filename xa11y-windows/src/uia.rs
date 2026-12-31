@@ -9495,16 +9495,10 @@ fn visual_state_delta_kinds(from: i32, to: i32) -> Vec<EventKind> {
     };
     let mut kinds = Vec::with_capacity(2);
     if minimized != was_minimized {
-        kinds.push(EventKind::StateChanged {
-            flag: StateFlag::Minimized,
-            value: minimized,
-        });
+        kinds.push(EventKind::state_changed(StateFlag::Minimized, minimized));
     }
     if maximized != was_maximized {
-        kinds.push(EventKind::StateChanged {
-            flag: StateFlag::Maximized,
-            value: maximized,
-        });
+        kinds.push(EventKind::state_changed(StateFlag::Maximized, maximized));
     }
     kinds
 }
@@ -9708,10 +9702,7 @@ impl PropertyHandler_Impl {
             UIA_NamePropertyId => kinds.push(EventKind::NameChanged),
             UIA_IsEnabledPropertyId => {
                 if let Some(v) = variant_bool(newvalue) {
-                    kinds.push(EventKind::StateChanged {
-                        flag: StateFlag::Enabled,
-                        value: v,
-                    });
+                    kinds.push(EventKind::state_changed(StateFlag::Enabled, v));
                 }
             }
             UIA_ToggleToggleStatePropertyId => {
@@ -9722,10 +9713,7 @@ impl PropertyHandler_Impl {
                 if let Some(value) =
                     variant_i32(newvalue).and_then(|v| checked_value_from_state(ToggleState(v)))
                 {
-                    kinds.push(EventKind::StateChanged {
-                        flag: StateFlag::Checked,
-                        value,
-                    });
+                    kinds.push(EventKind::state_changed(StateFlag::Checked, value));
                 }
                 kinds.push(EventKind::ValueChanged);
             }
@@ -9738,10 +9726,7 @@ impl PropertyHandler_Impl {
                 if let Some(value) =
                     variant_i32(newvalue).and_then(|v| expanded_from_state(ExpandCollapseState(v)))
                 {
-                    kinds.push(EventKind::StateChanged {
-                        flag: StateFlag::Expanded,
-                        value,
-                    });
+                    kinds.push(EventKind::state_changed(StateFlag::Expanded, value));
                 }
             }
             // Window minimize/maximize/restore. UIA reports the whole visual
@@ -12439,14 +12424,8 @@ mod tests {
         // Normal→Minimized transition does not also report Maximized cleared.
         // This is the same derivation `PropertyHandler` and the post-attach
         // baseline reconciliation both emit.
-        let minimized = |value| EventKind::StateChanged {
-            flag: StateFlag::Minimized,
-            value,
-        };
-        let maximized = |value| EventKind::StateChanged {
-            flag: StateFlag::Maximized,
-            value,
-        };
+        let minimized = |value| EventKind::state_changed(StateFlag::Minimized, value);
+        let maximized = |value| EventKind::state_changed(StateFlag::Maximized, value);
         assert_eq!(
             visual_state_delta_kinds(WindowVisualState_Normal.0, WindowVisualState_Minimized.0),
             vec![minimized(true)]

@@ -467,7 +467,7 @@ pub xa11y_core::event::EventKind::MenuClosed
 pub xa11y_core::event::EventKind::MenuOpened
 pub xa11y_core::event::EventKind::NameChanged
 pub xa11y_core::event::EventKind::SelectionChanged
-pub xa11y_core::event::EventKind::StateChanged
+#[non_exhaustive] pub xa11y_core::event::EventKind::StateChanged
 pub xa11y_core::event::EventKind::StateChanged::flag: xa11y_core::event::StateFlag
 pub xa11y_core::event::EventKind::StateChanged::value: bool
 pub xa11y_core::event::EventKind::StructureChanged
@@ -479,6 +479,7 @@ pub xa11y_core::event::EventKind::WindowClosed
 pub xa11y_core::event::EventKind::WindowDeactivated
 pub xa11y_core::event::EventKind::WindowOpened
 impl xa11y_core::event::EventKind
+pub const fn xa11y_core::event::EventKind::state_changed(xa11y_core::event::StateFlag, bool) -> Self
 pub const fn xa11y_core::event::EventKind::to_snake_case(&self) -> &'static str
 #[non_exhaustive] pub enum xa11y_core::event::StateFlag
 pub xa11y_core::event::StateFlag::Busy
@@ -1520,7 +1521,7 @@ pub xa11y_core::EventKind::MenuClosed
 pub xa11y_core::EventKind::MenuOpened
 pub xa11y_core::EventKind::NameChanged
 pub xa11y_core::EventKind::SelectionChanged
-pub xa11y_core::EventKind::StateChanged
+#[non_exhaustive] pub xa11y_core::EventKind::StateChanged
 pub xa11y_core::EventKind::StateChanged::flag: xa11y_core::event::StateFlag
 pub xa11y_core::EventKind::StateChanged::value: bool
 pub xa11y_core::EventKind::StructureChanged
@@ -1532,6 +1533,7 @@ pub xa11y_core::EventKind::WindowClosed
 pub xa11y_core::EventKind::WindowDeactivated
 pub xa11y_core::EventKind::WindowOpened
 impl xa11y_core::event::EventKind
+pub const fn xa11y_core::event::EventKind::state_changed(xa11y_core::event::StateFlag, bool) -> Self
 pub const fn xa11y_core::event::EventKind::to_snake_case(&self) -> &'static str
 pub enum xa11y_core::HeaderKind
 pub xa11y_core::HeaderKind::Column

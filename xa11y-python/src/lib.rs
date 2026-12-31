@@ -1736,7 +1736,7 @@ struct Event {
 impl Event {
     fn from_core(event: xa11y::Event, provider: Arc<dyn xa11y::Provider>) -> Self {
         let (state_flag, state_value) = match &event.kind {
-            xa11y::EventKind::StateChanged { flag, value } => {
+            xa11y::EventKind::StateChanged { flag, value, .. } => {
                 (Some(state_flag_to_str(*flag).to_string()), Some(*value))
             }
             _ => (None, None),

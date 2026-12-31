@@ -103,11 +103,7 @@ impl Emission {
         match self {
             Self::Always(kind) => kind.to_snake_case(),
             // Every StateChanged has the same name, whatever its payload.
-            Self::State(flag) => EventKind::StateChanged {
-                flag: *flag,
-                value: false,
-            }
-            .to_snake_case(),
+            Self::State(flag) => EventKind::state_changed(*flag, false).to_snake_case(),
             Self::NameUnlessTitled => EventKind::NameChanged.to_snake_case(),
         }
     }
@@ -122,6 +118,9 @@ impl Notification {
     /// delivery order.
     pub(crate) fn emissions(self, role: RoleClass) -> &'static [Emission] {
         use Emission::{Always, NameUnlessTitled, State};
+        // Named, because a call inside `&[..]` is not promoted to `'static`.
+        const MINIATURIZED: EventKind = EventKind::state_changed(StateFlag::Minimized, true);
+        const DEMINIATURIZED: EventKind = EventKind::state_changed(StateFlag::Minimized, false);
         match self {
             Self::Focus => &[Always(EventKind::FocusChanged)],
             Self::Value => match role {
@@ -167,14 +166,8 @@ impl Notification {
             // the only real activation signal. StateChanged{Minimized} is
             // still what makes the public StateFlag::Minimized observable on
             // macOS.
-            Self::Miniaturized => &[Always(EventKind::StateChanged {
-                flag: StateFlag::Minimized,
-                value: true,
-            })],
-            Self::Deminiaturized => &[Always(EventKind::StateChanged {
-                flag: StateFlag::Minimized,
-                value: false,
-            })],
+            Self::Miniaturized => &[Always(MINIATURIZED)],
+            Self::Deminiaturized => &[Always(DEMINIATURIZED)],
             // The caret moved or the text selection changed: its own kind, as
             // on Linux and Windows, not the container-selection one below.
             Self::SelectedText => &[Always(EventKind::TextSelectionChanged)],

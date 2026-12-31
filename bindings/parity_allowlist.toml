@@ -110,7 +110,6 @@ opaque = [
 # its fields are a complete set (tenet 8).
 closed_variants = [
     { variant = "Anchor::Offset", reason = "A 2D offset is a dx and a dy, and callers build it literally." },
-    { variant = "EventKind::StateChanged", reason = "A state change is a flag and its new value. More detail about an event goes on Event, which is open." },
 ]
 
 # Not part of the binding surface at all.

@@ -157,7 +157,7 @@ impl Event {
         let kind_str = event_kind_to_str(&event.kind).to_string();
         let time = crate::capture::epoch_ms(event.time());
         let (state_flag, state_value) =
-            if let xa11y::EventKind::StateChanged { flag, value } = event.kind {
+            if let xa11y::EventKind::StateChanged { flag, value, .. } = event.kind {
                 (Some(state_flag_to_str(flag).to_string()), Some(value))
             } else {
                 (None, None)

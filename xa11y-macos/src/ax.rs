@@ -7793,9 +7793,9 @@ fn handle_ax_notification(
     for emission in emissions {
         let kind = match emission {
             Emission::Always(kind) => kind.clone(),
-            Emission::State(flag) => EventKind::StateChanged {
-                flag: *flag,
-                value: match flag {
+            Emission::State(flag) => EventKind::state_changed(
+                *flag,
+                match flag {
                     // Source of truth is the target snapshot, which already
                     // resolves the AXValue across CFBoolean / CFNumber shapes
                     // (AccessKit's macOS bridge uses CFBoolean for checkbox
@@ -7810,7 +7810,7 @@ fn handle_ax_notification(
                         continue;
                     }
                 },
-            },
+            ),
             Emission::NameUnlessTitled => {
                 if has_title_derived_name(target.as_ref()) {
                     continue;
