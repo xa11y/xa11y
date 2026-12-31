@@ -492,11 +492,14 @@ impl Locator {
     /// Appends ` > {child_selector}` to the current selector. If either side
     /// is a comma-separated selector group, the combinator distributes over
     /// every clause: e.g. `"a, b".child("c") => "a > c, b > c"`.
-    pub fn child(mut self, child_selector: &str) -> Self {
-        self.selector = chain_combinator(&self.selector, " > ", child_selector);
-        self.parsed = Arc::new(OnceLock::new());
-        self.nth = None;
-        self
+    ///
+    /// An index chosen with [`nth`](Self::nth) or [`first`](Self::first) is
+    /// kept: `rows.nth(3).child("button")` searches the third row only. Where
+    /// `:nth` cannot express that (a comma-separated group, or a locator with
+    /// no app or element to search under), using the result returns
+    /// [`Error::InvalidSelector`].
+    pub fn child(self, child_selector: &str) -> Self {
+        self.chain(" > ", child_selector)
     }
 
     /// Return a new Locator scoped to a descendant matching `desc_selector`.
@@ -504,11 +507,62 @@ impl Locator {
     /// Appends ` {desc_selector}` to the current selector. If either side is
     /// a comma-separated selector group, the combinator distributes over
     /// every clause: e.g. `"a, b".descendant("c") => "a c, b c"`.
-    pub fn descendant(mut self, desc_selector: &str) -> Self {
-        self.selector = chain_combinator(&self.selector, " ", desc_selector);
-        self.parsed = Arc::new(OnceLock::new());
-        self.nth = None;
+    ///
+    /// Keeps an index chosen earlier, as [`child`](Self::child) does.
+    pub fn descendant(self, desc_selector: &str) -> Self {
+        self.chain(" ", desc_selector)
+    }
+
+    fn chain(mut self, combinator: &str, suffix: &str) -> Self {
+        let failed = self.fold_nth().err().or_else(|| {
+            // A prefix already known to be unusable stays so.
+            self.parsed.get().and_then(|p| p.as_ref().err().cloned())
+        });
+        self.selector = chain_combinator(&self.selector, combinator, suffix);
+        // `child` / `descendant` cannot return an error, so one is reported
+        // by the first use of the locator, as a syntax error is.
+        self.parsed = Arc::new(match failed {
+            Some(err) => OnceLock::from(Err(err)),
+            None => OnceLock::new(),
+        });
         self
+    }
+
+    /// Move the index from [`nth`](Self::nth) into the selector as `:nth(n)`,
+    /// so that what is chained next applies to that one match.
+    fn fold_nth(&mut self) -> Result<()> {
+        let Some(n) = self.nth.take().map(|i| i + 1) else {
+            return Ok(());
+        };
+        let group = self.parsed_selector()?;
+        let refuse = |why: &str| {
+            Err(Error::invalid_selector(
+                self.selector.clone(),
+                format!("cannot chain after nth({n}): {why}"),
+            ))
+        };
+        if group.clauses.len() > 1 {
+            return refuse(
+                "`:nth` cannot count across the clauses of a comma-separated selector. Use one clause",
+            );
+        }
+        if self.root.is_none() {
+            return refuse("this locator searches every app, and `:nth` counts within each one. Start from an App");
+        }
+        let trailing = group
+            .clauses
+            .first()
+            .and_then(|clause| clause.segments.last())
+            .and_then(|segment| segment.simple.nth);
+        match (trailing, n) {
+            // Already one match, of which this is the first.
+            (Some(_), 1) => {}
+            (Some(_), _) => {
+                return refuse("the selector already ends in `:nth`, so it has only one match")
+            }
+            (None, _) => self.selector = format!("{}:nth({n})", self.selector.trim_end()),
+        }
+        Ok(())
     }
 
     /// Get the selector string.
@@ -1961,6 +2015,50 @@ mod tests {
                 .as_deref(),
             Some("Back")
         );
+    }
+
+    #[test]
+    fn chaining_after_nth_searches_only_that_match() {
+        let app = root_locator("application").element().expect("mock app");
+        let in_app = |selector: &str| {
+            Locator::new(app.provider().clone(), Some(app.data().clone()), selector)
+        };
+        // The toolbar holds Back and Forward; the group holds no button.
+        let containers = in_app("*");
+        let toolbar = in_app("toolbar").first().descendant("button");
+        assert_eq!(names(&toolbar.elements().unwrap()), vec!["Back", "Forward"]);
+        assert_eq!(toolbar.selector(), "toolbar:nth(1) button");
+
+        for n in 1..=containers.count().unwrap() {
+            let nth = containers.clone().nth(n);
+            let element = nth.element().expect("nth element");
+            let expected: Vec<_> = element
+                .children()
+                .expect("children")
+                .iter()
+                .filter(|c| c.role == crate::Role::Button)
+                .filter_map(|c| c.name.clone())
+                .collect();
+            let chained = nth.child("button");
+            assert_eq!(names(&chained.elements().unwrap()), expected, "nth({n})");
+        }
+        assert_eq!(in_app("toolbar").nth(2).child("button").count().unwrap(), 0);
+    }
+
+    #[test]
+    fn chaining_after_a_nth_that_cannot_be_kept_is_an_error() {
+        let app = root_locator("application").element().expect("mock app");
+        let in_app = |selector: &str| {
+            Locator::new(app.provider().clone(), Some(app.data().clone()), selector)
+        };
+        let every_app = root_locator("toolbar").nth(2).child("button");
+        let group = in_app("toolbar, group").nth(2).descendant("button");
+        let nested = in_app("button:nth(1)").nth(2).child("*");
+        for locator in [group.clone(), group.child("*"), nested, every_app] {
+            let err = locator.count().expect_err("the index cannot be kept");
+            assert!(matches!(err, Error::InvalidSelector { .. }), "{err}");
+            assert!(err.to_string().contains("nth(2)"), "{err}");
+        }
     }
 
     #[test]

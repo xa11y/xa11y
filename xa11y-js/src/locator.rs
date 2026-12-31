@@ -74,12 +74,17 @@ impl Locator {
     }
 
     /// Return a new Locator scoped to direct children matching *selector*.
+    ///
+    /// An index set with `nth()` or `first()` is kept:
+    /// `rows.nth(3).child('button')` searches the third row only.
     #[napi]
     pub fn child(&self, selector: String) -> Self {
         Self::from_inner(self.inner.clone().child(&selector))
     }
 
     /// Return a new Locator scoped to descendants matching *selector*.
+    ///
+    /// Keeps an index set earlier, as `child()` does.
     #[napi]
     pub fn descendant(&self, selector: String) -> Self {
         Self::from_inner(self.inner.clone().descendant(&selector))

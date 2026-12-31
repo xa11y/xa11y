@@ -128,6 +128,11 @@ place.
 `child()` and `descendant()` distribute over every clause of an alternation
 selector. See [Selectors](/reference/selectors/#alternation-selector-groups).
 
+Chaining keeps an index set with `nth()` or `first()`:
+`rows.nth(3).descendant("button")` searches the third row. The locator raises
+`InvalidSelector` on use if the index came after an alternation selector, or if
+it searches every app.
+
 ## Element
 
 An `Element` holds a reference to one accessibility node. Methods such as
@@ -325,10 +330,14 @@ difference is what they act on:
 
 Auto-waiting actions, the `wait_*` family, and application lookup share one
 process-wide default of **5 seconds**. Resolution runs from most to least
-specific: an explicit per-call `timeout` argument, then
-`set_default_timeout()`, then the `XA11Y_DEFAULT_TIMEOUT` environment variable
-(seconds, read once at startup), then the built-in 5 seconds. A timeout of `0`
-means a single attempt with no polling.
+specific: an explicit `timeout` argument, then `set_default_timeout()`, then the
+`XA11Y_DEFAULT_TIMEOUT` environment variable (seconds, read once at startup),
+then the built-in 5 seconds. A timeout of `0` means a single attempt with no
+polling.
+
+The waits and application lookup take a `timeout`. Actions do not: they use the
+process-wide default. In Rust, `Locator::with_timeout` overrides it for one
+locator.
 
 In JavaScript the setter takes the same options object as the waits,
 `setDefaultTimeout({ timeout: 30000 })`, and `getDefaultTimeout()` returns

@@ -6,11 +6,35 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const xa11y = require('../../index.js');
-const { _makeTestLocator, Locator, SelectorNotMatchedError, TimeoutError } = xa11y;
+const {
+  _makeTestApp,
+  _makeTestLocator,
+  InvalidSelectorError,
+  Locator,
+  SelectorNotMatchedError,
+  TimeoutError,
+} = xa11y;
 
 function root() {
   return _makeTestLocator();
 }
+
+// ── nth, then chaining ──────────────────────────────────────────────────────
+
+test('chaining after nth searches only that match', async () => {
+  const toolbar = _makeTestApp().locator('toolbar');
+  assert.equal(await toolbar.first().child('button').count(), 2);
+  assert.equal(await toolbar.nth(2).child('button').count(), 0);
+});
+
+test('chaining after nth of an alternation is an error', async () => {
+  const chained = _makeTestApp().locator('toolbar, group').nth(2).child('button');
+  await assert.rejects(chained.count(), (err) => {
+    assert.ok(err instanceof InvalidSelectorError);
+    assert.match(err.message, /nth\(2\)/);
+    return true;
+  });
+});
 
 // ── waitStable (issue #530) ─────────────────────────────────────────────────
 

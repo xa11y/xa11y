@@ -2,6 +2,7 @@
 
 import pytest
 import xa11y
+from xa11y._native import _make_test_app
 
 # ── Construction ─────────────────────────────────────────────────────────────
 
@@ -40,6 +41,19 @@ def test_descendant_chain(test_app):
     loc = test_app.descendant("window").descendant("button")
     assert "window button" in loc.selector
     assert loc.count() == 2
+
+
+def test_chaining_after_nth_searches_only_that_match():
+    app = _make_test_app()
+    toolbar = app.locator("toolbar")
+    assert toolbar.first().child("button").count() == 2
+    assert toolbar.nth(2).child("button").count() == 0
+
+
+def test_chaining_after_nth_of_an_alternation_is_an_error():
+    chained = _make_test_app().locator("toolbar, group").nth(2).child("button")
+    with pytest.raises(xa11y.InvalidSelectorError, match=r"nth\(2\)"):
+        chained.count()
 
 
 # ── Queries ──────────────────────────────────────────────────────────────────

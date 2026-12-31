@@ -1617,6 +1617,31 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore]
+    fn chaining_after_nth_stays_inside_that_match() {
+        let app = h::app_root();
+        let parents = app.locator("*");
+        let mut searched = 0;
+        for (i, parent) in parents.elements().unwrap().iter().enumerate() {
+            let expected = parent.children().unwrap().len();
+            if expected == 0 {
+                continue;
+            }
+            assert_eq!(
+                parents.clone().nth(i + 1).child("*").count().unwrap(),
+                expected,
+                "children of match {}",
+                i + 1
+            );
+            searched += 1;
+            if searched == 5 {
+                break;
+            }
+        }
+        assert!(searched >= 2, "the app has several nodes with children");
+    }
+
+    #[test]
+    #[ignore]
     fn missing_head_ordinal_does_not_match_descendants() {
         let app = h::app_root();
         assert!(app
