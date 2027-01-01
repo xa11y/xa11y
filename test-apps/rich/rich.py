@@ -143,6 +143,12 @@ def main() -> int:
     column.pack_start(list_box(), False, False, 0)
     column.pack_start(text_view(), True, True, 0)
     column.pack_start(edit_view(), False, False, 0)
+    # GTK exposes EditableText even on a non-editable entry.
+    for name, editable in (("Edit field", True), ("Locked field", False)):
+        entry = Gtk.Entry()
+        entry.set_editable(editable)
+        entry.get_accessible().set_name(name)
+        column.pack_start(entry, False, False, 0)
     column.pack_start(Gtk.Button(label="Plain button"), False, False, 0)
     window.add(column)
 
