@@ -188,11 +188,11 @@ pub fn check_release_level(root: &Path, args: &[String]) -> bool {
     false
 }
 
-/// `release` publishes the current version again, unbumped.
+/// `release` publishes the current version unbumped, so it may not carry a
+/// break recorded against that version. Finishing a failed breaking release is
+/// fine: its bump has already expired the marker.
 fn level_ok(level: &str, version: &str, since: Option<&str>) -> bool {
-    matches!(level, "major" | "release")
-        || level == breaking_level(version)
-        || !breaking_allowed(version, since)
+    level == "major" || level == breaking_level(version) || !breaking_allowed(version, since)
 }
 
 /// Compare the public API with its committed snapshot, or rewrite the
@@ -290,7 +290,7 @@ mod tests {
             ("0.17.2", "patch", false),
             ("0.17.2", "minor", true),
             ("0.17.2", "major", true),
-            ("0.17.2", "release", true),
+            ("0.17.2", "release", false),
             ("1.2.0", "patch", false),
             ("1.2.0", "minor", false),
             ("1.2.0", "major", true),
@@ -304,6 +304,7 @@ mod tests {
         }
         // The marker has expired: any level will do.
         assert!(level_ok("patch", "0.18.0", Some("0.17.2")));
+        assert!(level_ok("release", "0.18.0", Some("0.17.2")));
     }
 
     #[test]
