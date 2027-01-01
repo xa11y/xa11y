@@ -74,7 +74,7 @@ def test_wait_inside_an_element_then_lose_it(app, app_config):
         if time.monotonic() > deadline:
             pytest.skip("this toolkit keeps a removed item's node alive")
         time.sleep(0.1)
-    for query in ("button", "[name]"):
+    for query in ("button", "*"):
         inside = gone[0].locator(query)
         started = time.monotonic()
         with pytest.raises(xa11y.ElementStaleError):

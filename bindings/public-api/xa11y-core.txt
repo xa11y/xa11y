@@ -209,6 +209,7 @@ pub fn xa11y_core::element::Element::expand(&self) -> xa11y_core::error::Result<
 pub fn xa11y_core::element::Element::focus(&self) -> xa11y_core::error::Result<()>
 pub fn xa11y_core::element::Element::identity(&self) -> xa11y_core::error::Result<xa11y_core::identity::NodeIdentity>
 pub fn xa11y_core::element::Element::increment(&self) -> xa11y_core::error::Result<()>
+pub fn xa11y_core::element::Element::locator(&self, &str) -> xa11y_core::locator::Locator
 pub fn xa11y_core::element::Element::maximize(&self) -> xa11y_core::error::Result<()>
 pub fn xa11y_core::element::Element::minimize(&self) -> xa11y_core::error::Result<()>
 pub fn xa11y_core::element::Element::move_to(&self, i32, i32) -> xa11y_core::error::Result<()>
@@ -2006,6 +2007,7 @@ pub fn xa11y_core::element::Element::expand(&self) -> xa11y_core::error::Result<
 pub fn xa11y_core::element::Element::focus(&self) -> xa11y_core::error::Result<()>
 pub fn xa11y_core::element::Element::identity(&self) -> xa11y_core::error::Result<xa11y_core::identity::NodeIdentity>
 pub fn xa11y_core::element::Element::increment(&self) -> xa11y_core::error::Result<()>
+pub fn xa11y_core::element::Element::locator(&self, &str) -> xa11y_core::locator::Locator
 pub fn xa11y_core::element::Element::maximize(&self) -> xa11y_core::error::Result<()>
 pub fn xa11y_core::element::Element::minimize(&self) -> xa11y_core::error::Result<()>
 pub fn xa11y_core::element::Element::move_to(&self, i32, i32) -> xa11y_core::error::Result<()>
