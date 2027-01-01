@@ -25,7 +25,23 @@ struct Node {
     children: Vec<usize>,
     role: u32,
     name: String,
+    /// The words of a label that has no name of its own, as in WebKitGTK.
+    text: Option<Text>,
+    has_text: bool,
     calls: Calls,
+}
+
+struct Text(String);
+
+#[zbus::interface(name = "org.a11y.atspi.Text")]
+impl Text {
+    fn get_text(&self, _start: i32, _end: i32) -> &str {
+        &self.0
+    }
+    #[zbus(property)]
+    fn character_count(&self) -> i32 {
+        self.0.chars().count() as i32
+    }
 }
 
 fn path(index: usize) -> OwnedObjectPath {
@@ -61,7 +77,9 @@ impl Node {
     }
     fn get_interfaces(&self) -> Vec<&str> {
         self.count("GetInterfaces");
-        vec!["org.a11y.atspi.Accessible"]
+        let mut interfaces = vec!["org.a11y.atspi.Accessible"];
+        interfaces.extend(self.has_text.then_some("org.a11y.atspi.Text"));
+        interfaces
     }
     #[zbus(property)]
     fn name(&self) -> &str {
@@ -112,6 +130,12 @@ fn serve(tree: &mut Tree) -> (Connection, LinuxProvider, ElementData, Calls) {
             if role.is_none() {
                 data.role = Role::Group;
             }
+            let name = data.name.clone().unwrap_or_default();
+            let unnamed = data.role == Role::StaticText && !name.is_empty() && index % 2 == 0;
+            let (name, text) = match unnamed {
+                true => (String::new(), Some(Text(name))),
+                false => (name, None),
+            };
             Node {
                 index,
                 parent: parents[index],
@@ -119,7 +143,9 @@ fn serve(tree: &mut Tree) -> (Connection, LinuxProvider, ElementData, Calls) {
                 role: role
                     .or_else(|| role_number(Role::Group))
                     .expect("group maps"),
-                name: data.name.clone().unwrap_or_default(),
+                name,
+                text,
+                has_text: false,
                 calls: Arc::clone(&calls),
             }
         })
@@ -131,7 +157,11 @@ fn serve(tree: &mut Tree) -> (Connection, LinuxProvider, ElementData, Calls) {
             .server(zbus::Guid::generate())
             .expect("server GUID")
             .p2p();
-        for node in nodes {
+        for mut node in nodes {
+            if let Some(text) = node.text.take() {
+                builder = builder.serve_at(path(node.index), text).expect("text");
+                node.has_text = true;
+            }
             builder = builder.serve_at(path(node.index), node).expect("node");
         }
         builder.build().expect("server connection")

@@ -2955,19 +2955,18 @@ impl LinuxProvider {
             return false;
         }
 
-        // Checked and the StaticText name fallback depend on normalized role.
+        // `checked` depends on the normalized role.
         let needs_role = simple.role.is_some()
             || simple
                 .filters
                 .iter()
                 .any(|f| matches!(f.attr.as_str(), "role" | "checked"));
-        let role = if needs_role {
-            Some(*reads.role.get_or_init(|| {
+        let resolve_role = || {
+            *reads.role.get_or_init(|| {
                 self.resolve_role_with_number(aref, reads.number(self, aref).unwrap_or(0), reads)
-            }))
-        } else {
-            None
+            })
         };
+        let role = needs_role.then(resolve_role);
 
         match &simple.role {
             Some(RoleMatch::Normalized(expected)) if role != Some(*expected) => return false,
@@ -2993,8 +2992,9 @@ impl LinuxProvider {
                     let name = reads
                         .name
                         .get_or_init(|| self.get_name(aref).ok().filter(|s| !s.is_empty()));
-                    // StaticText can carry its name in the Text interface.
-                    matches(if name.is_none() && role == Some(Role::StaticText) {
+                    // StaticText can carry its name in the Text interface,
+                    // whether or not the selector names the role.
+                    matches(if name.is_none() && resolve_role() == Role::StaticText {
                         self.query_value(aref, reads)
                     } else {
                         name.as_deref()

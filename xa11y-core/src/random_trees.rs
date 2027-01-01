@@ -74,7 +74,7 @@ impl Tree {
                 let back = if rng.below(2) == 0 { i.min(3) } else { i };
                 last - rng.below(back)
             });
-            let role = *rng.pick(&[Role::Group, Role::List, Role::Button]);
+            let role = *rng.pick(&[Role::Group, Role::List, Role::Button, Role::StaticText]);
             let name = rng.pick(&["a", "b", "ab"]).to_string();
             tree.add(parent, role, Some(name));
         }
