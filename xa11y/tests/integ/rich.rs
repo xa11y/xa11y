@@ -498,7 +498,32 @@ fn select_text_takes_utf16_offsets() {
     }
 }
 
-/// The fixture's second text view, which this test is the only one to edit.
+#[test]
+#[ignore]
+fn discover_text_set_value() {
+    let app = fixture();
+    let locked = one(&app, r#"text_field[name="Locked field"]"#);
+    assert!(!locked.actions.iter().any(|a| a == "set_value"));
+
+    for selector in [
+        r#"text_field[name="Edit field"]"#,
+        r#"text_area[name="Edit text"]"#,
+    ] {
+        let field = one(&app, selector);
+        let original = field.value.clone().unwrap_or_default();
+        field.set_value("discovery").unwrap();
+        assert_eq!(one(&app, selector).value.as_deref(), Some("discovery"));
+        field.set_value(&original).unwrap();
+        assert_eq!(
+            field.actions.iter().filter(|a| *a == "set_value").count(),
+            1,
+            "{selector}: {:?}",
+            field.actions
+        );
+    }
+}
+
+/// The fixture's second text view, shared by the write and event tests.
 fn edit_text(app: &App) -> Element {
     one(app, r#"text_area[name="Edit text"]"#)
 }

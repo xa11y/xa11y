@@ -224,6 +224,7 @@ pub(crate) struct Interfaces {
     collection: bool,
     pub(crate) component: bool,
     pub(crate) text: bool,
+    editable_text: bool,
     pub(crate) value: bool,
     pub(crate) table: bool,
     pub(crate) table_cell: bool,
@@ -238,6 +239,7 @@ impl Interfaces {
             collection: has("org.a11y.atspi.Collection"),
             component: has("org.a11y.atspi.Component"),
             text: has("org.a11y.atspi.Text"),
+            editable_text: has("org.a11y.atspi.EditableText"),
             value: has("org.a11y.atspi.Value"),
             table: has("org.a11y.atspi.Table"),
             table_cell: has("org.a11y.atspi.TableCell"),
@@ -1831,13 +1833,23 @@ impl LinuxProvider {
         // indices are left as they were: an empty map stored here would
         // clear them, and a held handle's `press` would fail
         // `ActionNotSupported` because one read failed.
-        let (actions, action_index_map) = match actions_read {
+        let (mut actions, action_index_map) = match actions_read {
             Ok((actions, indices)) => (actions, Some(indices)),
             Err(e) => {
                 log::debug!("actions of {}{} unread: {e}", aref.bus_name, aref.path);
                 (Vec::new(), None)
             }
         };
+
+        // EditableText takes a value, so advertise it without giving it a
+        // DoAction index. GTK also exposes the interface on read-only fields.
+        if matches!(role, Role::TextField | Role::TextArea)
+            && ifaces.editable_text
+            && text_writable(state_bits)
+            && !actions.iter().any(|a| a == "set_value")
+        {
+            actions.push("set_value".into());
+        }
 
         // For label/static text elements, AT-SPI may put content in the Text
         // interface (returned as value) rather than the Name property.
@@ -8426,6 +8438,8 @@ mod tests {
         role_name: AtomicU64,
         state: AtomicU64,
         enabled: std::sync::atomic::AtomicBool,
+        extra_state: AtomicU64,
+        interface_reply: Mutex<Option<zbus::fdo::Result<Vec<String>>>>,
         text: std::sync::atomic::AtomicUsize,
         value: std::sync::atomic::AtomicUsize,
     }
@@ -8477,7 +8491,8 @@ mod tests {
         fn get_state(&self) -> Vec<u32> {
             self.probes.state.fetch_add(1, Ordering::SeqCst);
             let enabled_bit = u32::from(self.probes.enabled.load(Ordering::SeqCst)) << 8;
-            vec![enabled_bit, 0]
+            let bits = self.probes.extra_state.load(Ordering::SeqCst);
+            vec![enabled_bit | bits as u32, (bits >> 32) as u32]
         }
 
         fn get_role_name(&self) -> &str {
@@ -8485,9 +8500,12 @@ mod tests {
             self.role
         }
 
-        fn get_interfaces(&self) -> Vec<String> {
+        fn get_interfaces(&self) -> zbus::fdo::Result<Vec<String>> {
             self.probes.interfaces.fetch_add(1, Ordering::SeqCst);
-            self.interfaces.iter().map(|s| s.to_string()).collect()
+            if let Some(reply) = self.probes.interface_reply.lock().unwrap().take() {
+                return reply;
+            }
+            Ok(self.interfaces.iter().map(|s| s.to_string()).collect())
         }
 
         #[zbus(property)]
@@ -8751,6 +8769,42 @@ mod tests {
             .collect();
         assert_eq!(names, ["OK", "Entry", "Volume"]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn text_set_value_requires_writable_state_and_confirmed_editable_text() {
+        let fx = interface_peer();
+        let target = AccessibleRef {
+            bus_name: "org.test.Ifaces".into(),
+            path: "/entry".into(),
+        };
+        let text = || "org.a11y.atspi.Text".to_string();
+        let editable = || "org.a11y.atspi.EditableText".to_string();
+        for (bits, reply, expected) in [
+            (STATE_EDITABLE, Ok(vec![text(), editable()]), true),
+            (
+                STATE_EDITABLE | STATE_READ_ONLY,
+                Ok(vec![text(), editable()]),
+                false,
+            ),
+            (STATE_EDITABLE, Ok(vec![text()]), false),
+            (
+                STATE_EDITABLE,
+                Err(zbus::fdo::Error::Failed("interfaces unavailable".into())),
+                false,
+            ),
+        ] {
+            fx.entry.extra_state.store(bits, Ordering::SeqCst);
+            *fx.entry.interface_reply.lock().unwrap() = Some(reply);
+            fx.entry.interfaces.store(0, Ordering::SeqCst);
+            let entry = fx.provider.build_element_data(&target, None);
+            assert_eq!(entry.actions.iter().any(|a| a == "set_value"), expected);
+            assert!(fx
+                .provider
+                .get_action_index(entry.handle, "set_value")
+                .is_err());
+            assert_eq!(fx.entry.interfaces.load(Ordering::SeqCst), 1);
+        }
     }
 
     /// Issue #465: atk-bridge answers Text / Value reads on every object and
