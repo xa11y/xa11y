@@ -6044,8 +6044,8 @@ impl Provider for WindowsProvider {
         group.validate()?;
         // Unprojected state, geometry, raw properties and compound selectors need the full
         // existing resolver; role/name-only selectors need no action payload.
-        // HWND-rooted searches use the native subtree resolver's root and
-        // identity ordering. Keep that contract until it has a projected
+        // HWND-rooted searches use the native subtree resolver's identity
+        // ordering. Keep that contract until it has a projected
         // native implementation too; do not substitute a descendants walk.
         if uia_query_plan(
             Query::new(group, QueryOutput::Count, limit),
@@ -6482,6 +6482,12 @@ impl Provider for WindowsProvider {
 
         'walk: for i in 0..count {
             let el = uia_get(&subtree, i)?;
+            // `TreeScope_Subtree` lists the root first. A search covers what
+            // is below it, as every other resolver does, so matching it would
+            // also shift every `:nth` by one.
+            if i == 0 && cached_own_hwnd(&el)?.is_some_and(|own| Some(own) == root_hwnd) {
+                continue;
+            }
             // Build ElementData once; reuse for every clause check. The
             // handle assigned here is stable for the rest of this call.
             // Windowless elements inherit the root's window for this snapshot
