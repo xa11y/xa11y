@@ -746,14 +746,13 @@ impl LinuxProvider {
             path: APP_ROOT_PATH.to_owned(),
         };
         let app_name = self.get_name(&app_root).unwrap_or_default();
-        Err(Error::AccessibilityNotEnabled {
-            app: app_name,
-            instructions: "Chromium/Electron app exposes an empty accessibility tree on Linux. \
+        Err(Error::accessibility_not_enabled(
+            app_name,
+            "Chromium/Electron app exposes an empty accessibility tree on Linux. \
                 Relaunch it with `--force-renderer-accessibility`. In a session with no \
                 settings daemon (CI, Xvfb, a container), also set `ACCESSIBILITY_ENABLED=1` \
-                in its environment: there Chromium needs both before it exposes web content."
-                .to_string(),
-        })
+                in its environment: there Chromium needs both before it exposes web content.",
+        ))
     }
 
     /// Get the name of an accessible element.
@@ -1407,10 +1406,10 @@ impl LinuxProvider {
         if text_writable(bits) {
             Ok(())
         } else {
-            Err(Error::ActionNotSupported {
-                action: action.to_string(),
-                role: element.role,
-            })
+            Err(Error::action_not_supported(
+                action.to_string(),
+                element.role,
+            ))
         }
     }
 
@@ -2367,6 +2366,8 @@ impl LinuxProvider {
             // AT-SPI `ACTIVE` marks the foreground window/frame (see
             // `focused_app`, which relies on the same bit).
             active: (bits & ACTIVE) != 0,
+            // Core tags the foreground application; no backend sets it.
+            foreground: false,
             checked,
             selected: (bits & SELECTED) != 0,
             expanded,
@@ -2708,21 +2709,19 @@ impl LinuxProvider {
         let codes: Vec<(RelationKind, u32)> = kinds
             .iter()
             .map(|k| {
-                atspi_relation_code(*k)
-                    .map(|c| (*k, c))
-                    .ok_or_else(|| Error::Unsupported {
-                        feature: format!(
-                            "relation {k} on AT-SPI: {}",
-                            match k {
-                                RelationKind::Owns =>
-                                    "AT-SPI rebuilds the tree for aria-owns, so \
+                atspi_relation_code(*k).map(|c| (*k, c)).ok_or_else(|| {
+                    Error::unsupported(format!(
+                        "relation {k} on AT-SPI: {}",
+                        match k {
+                            RelationKind::Owns =>
+                                "AT-SPI rebuilds the tree for aria-owns, so \
                                                    owned elements are children",
-                                _ =>
-                                    "AT-SPI reports controls and flows-to separately; ask for \
+                            _ =>
+                                "AT-SPI reports controls and flows-to separately; ask for \
                                   controls or flows_to",
-                            }
-                        ),
-                    })
+                        }
+                    ))
+                })
             })
             .collect::<Result<_>>()?;
         let aref = self.get_cached(element.handle)?;
@@ -2800,10 +2799,8 @@ impl LinuxProvider {
             .unwrap_or_else(|e| e.into_inner())
             .get(&handle)
             .and_then(|map| map.get(action).copied())
-            .ok_or_else(|| Error::ActionNotSupported {
-                action: action.to_string(),
-                role: Role::Unknown, // caller will provide better context
-            })
+            // The caller will provide a better role.
+            .ok_or_else(|| Error::action_not_supported(action, Role::Unknown))
     }
 
     /// Get the process PID for an AT-SPI accessible. Prefers the D-Bus
@@ -2917,10 +2914,10 @@ impl LinuxProvider {
         if self.parent_role_is_application(&parent)? {
             Ok(())
         } else {
-            Err(Error::ActionNotSupported {
-                action: action.to_string(),
-                role: element.role,
-            })
+            Err(Error::action_not_supported(
+                action.to_string(),
+                element.role,
+            ))
         }
     }
 
@@ -3686,6 +3683,18 @@ impl Provider for LinuxProvider {
         // only first, 1-based `:nth`). Reject it before traversal.
         group.validate()?;
 
+        // The narrowing below takes one head at a time, which cannot count a
+        // `:nth` that follows it.
+        if group.has_tail_nth() {
+            return xa11y_core::selector::find_elements_in_tree_group(
+                |parent| self.get_children(parent),
+                Some(root),
+                group,
+                limit,
+                max_depth,
+            );
+        }
+
         let max_depth_val = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);
@@ -3861,14 +3870,13 @@ impl Provider for LinuxProvider {
     // The switch is a launch flag on Linux, not something a client can ask
     // a running app for, so there is nothing to request.
     fn enable_web_accessibility(&self, _app: &ElementData) -> Result<()> {
-        Err(Error::Unsupported {
-            feature: "enable_web_accessibility on Linux: Chromium and Electron build \
+        Err(Error::unsupported(
+            "enable_web_accessibility on Linux: Chromium and Electron build \
                 their web accessibility tree only when launched for it. Relaunch the app \
                 with `--force-renderer-accessibility`, and in a session with no settings \
                 daemon (CI, Xvfb, a container) also set `ACCESSIBILITY_ENABLED=1` in its \
-                environment."
-                .to_string(),
-        })
+                environment.",
+        ))
     }
 
     /// Enumerate desktop panels and docks.
@@ -4206,10 +4214,7 @@ impl Provider for LinuxProvider {
                 return self.do_atspi_action_by_index(&inner, index);
             }
         }
-        Err(Error::ActionNotSupported {
-            action: "press".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("press", element.role))
     }
 
     fn focus(&self, element: &ElementData) -> Result<()> {
@@ -4249,10 +4254,7 @@ impl Provider for LinuxProvider {
         }
         // GrabFocus(false) is an honest "cannot focus this element" — the
         // AT-SPI adapter declined, not a platform failure.
-        Err(Error::ActionNotSupported {
-            action: "focus".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("focus", element.role))
     }
 
     fn blur(&self, element: &ElementData) -> Result<()> {
@@ -4278,10 +4280,7 @@ impl Provider for LinuxProvider {
                 return Ok(());
             }
         }
-        Err(Error::ActionNotSupported {
-            action: "blur".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("blur", element.role))
     }
 
     fn toggle(&self, element: &ElementData) -> Result<()> {
@@ -4323,20 +4322,14 @@ impl Provider for LinuxProvider {
                 return self.do_atspi_action_by_index(&target, index);
             }
         }
-        Err(Error::ActionNotSupported {
-            action: "toggle".to_string(),
-            role: element.role,
-        })
+        Err(Error::action_not_supported("toggle", element.role))
     }
 
     fn select(&self, element: &ElementData) -> Result<()> {
         let target = self.get_cached(element.handle)?;
         let index = self
             .get_action_index(element.handle, "select")
-            .map_err(|_| Error::ActionNotSupported {
-                action: "select".to_string(),
-                role: element.role,
-            })?;
+            .map_err(|_| Error::action_not_supported("select", element.role))?;
         self.do_atspi_action_by_index(&target, index)
     }
 
@@ -4344,10 +4337,7 @@ impl Provider for LinuxProvider {
         let target = self.get_cached(element.handle)?;
         let index = self
             .get_action_index(element.handle, "expand")
-            .map_err(|_| Error::ActionNotSupported {
-                action: "expand".to_string(),
-                role: element.role,
-            })?;
+            .map_err(|_| Error::action_not_supported("expand", element.role))?;
         self.do_atspi_action_by_index(&target, index)
     }
 
@@ -4355,10 +4345,7 @@ impl Provider for LinuxProvider {
         let target = self.get_cached(element.handle)?;
         let index = self
             .get_action_index(element.handle, "collapse")
-            .map_err(|_| Error::ActionNotSupported {
-                action: "collapse".to_string(),
-                role: element.role,
-            })?;
+            .map_err(|_| Error::action_not_supported("collapse", element.role))?;
         self.do_atspi_action_by_index(&target, index)
     }
 
@@ -4366,10 +4353,7 @@ impl Provider for LinuxProvider {
         let target = self.get_cached(element.handle)?;
         let index = self
             .get_action_index(element.handle, "show_menu")
-            .map_err(|_| Error::ActionNotSupported {
-                action: "show_menu".to_string(),
-                role: element.role,
-            })?;
+            .map_err(|_| Error::action_not_supported("show_menu", element.role))?;
         self.do_atspi_action_by_index(&target, index)
     }
 
@@ -4417,10 +4401,7 @@ impl Provider for LinuxProvider {
         // A destroyed GTK 3 widget still answers ScrollTo (#586).
         self.ensure_attached(&target)?;
         let proxy = self.make_proxy(&target.bus_name, &target.path, "org.a11y.atspi.Component")?;
-        let not_supported = || Error::ActionNotSupported {
-            action: "scroll_into_view".to_string(),
-            role: element.role,
-        };
+        let not_supported = || Error::action_not_supported("scroll_into_view", element.role);
         let reply = match proxy.call_method("ScrollTo", &(0u32,)) {
             Ok(reply) => reply,
             // An absent member is ambiguous here. Qt implements no
@@ -4610,10 +4591,7 @@ impl Provider for LinuxProvider {
             .call_method("SetPosition", &(point.x, point.y, 0u32))
             .map_err(|e| {
                 if is_absent_member(&e) {
-                    Error::ActionNotSupported {
-                        action: "move_to".to_string(),
-                        role: element.role,
-                    }
+                    Error::action_not_supported("move_to", element.role)
                 } else {
                     Error::platform(
                         -1,
@@ -4630,10 +4608,7 @@ impl Provider for LinuxProvider {
         if moved {
             Ok(())
         } else {
-            Err(Error::ActionNotSupported {
-                action: "move_to".to_string(),
-                role: element.role,
-            })
+            Err(Error::action_not_supported("move_to", element.role))
         }
     }
 
@@ -4661,10 +4636,7 @@ impl Provider for LinuxProvider {
             .call_method("SetSize", &(width, height))
             .map_err(|e| {
                 if is_absent_member(&e) {
-                    Error::ActionNotSupported {
-                        action: "resize_to".to_string(),
-                        role: element.role,
-                    }
+                    Error::action_not_supported("resize_to", element.role)
                 } else {
                     Error::platform(
                         -1,
@@ -4681,10 +4653,7 @@ impl Provider for LinuxProvider {
         if resized {
             Ok(())
         } else {
-            Err(Error::ActionNotSupported {
-                action: "resize_to".to_string(),
-                role: element.role,
-            })
+            Err(Error::action_not_supported("resize_to", element.role))
         }
     }
 
@@ -4699,7 +4668,7 @@ impl Provider for LinuxProvider {
                 &target.path,
                 "org.a11y.atspi.EditableText",
             )
-            .map_err(|_| Error::TextValueNotSupported)?;
+            .map_err(|_| Error::text_value_not_supported())?;
         // SetTextContents is the one-call replace. A bridge whose
         // EditableText lacks just that method answers UnknownMethod — an
         // answer about the object, not a failure — and only then is the value
@@ -4920,10 +4889,10 @@ impl Provider for LinuxProvider {
                 "perform_action(\"resize_to\") requires dimensions; call \
                            resize_to(width, height)",
             )),
-            _ => Err(Error::ActionNotSupported {
-                action: action.to_string(),
-                role: element.role,
-            }),
+            _ => Err(Error::action_not_supported(
+                action.to_string(),
+                element.role,
+            )),
         }
     }
 
@@ -5029,10 +4998,7 @@ fn grab_focus_result(
 /// constructing zbus internals.
 fn grab_focus_error(name: String, verb: &str, action: &str, role: Role) -> Error {
     if name == "org.freedesktop.DBus.Error.NotSupported" {
-        Error::ActionNotSupported {
-            action: action.to_string(),
-            role,
-        }
+        Error::action_not_supported(action.to_string(), role)
     } else {
         Error::platform(
             -1,
@@ -5572,6 +5538,8 @@ fn atspi_relation_code(kind: RelationKind) -> Option<u32> {
         RelationKind::ErrorMessage => 21,
         RelationKind::ErrorFor => 22,
         RelationKind::Owns | RelationKind::Linked => return None,
+        // `[[types.variant_coverage]]` holds this map to naming every kind.
+        _ => return None,
     })
 }
 
@@ -5671,7 +5639,7 @@ pub(crate) fn unknown_after_mutation(e: Error, done: &str) -> Error {
 /// may not have landed, and that is not success.
 fn editable_text_call_error(method: &str, e: zbus::Error, target: &AccessibleRef) -> Error {
     if is_unimplemented(&e) {
-        Error::TextValueNotSupported
+        Error::text_value_not_supported()
     } else {
         Error::platform(
             -1,
@@ -6520,7 +6488,7 @@ mod tests {
         );
         assert!(matches!(
             editable_text_call_error("InsertText", unimplemented, &target),
-            Error::TextValueNotSupported
+            Error::TextValueNotSupported { .. }
         ));
         // A destroyed object or an unanswered call is not "cannot take text".
         for name in [
@@ -6546,10 +6514,10 @@ mod tests {
         // set_value: DeleteText emptied the field, then InsertText answered
         // UnknownInterface. TextValueNotSupported alone would say "retry safe".
         assert_eq!(
-            Error::TextValueNotSupported.delivery(),
+            Error::text_value_not_supported().delivery(),
             xa11y_core::Delivery::NotDelivered
         );
-        let e = unknown_after_mutation(Error::TextValueNotSupported, "DeleteText");
+        let e = unknown_after_mutation(Error::text_value_not_supported(), "DeleteText");
         assert_eq!(e.delivery(), xa11y_core::Delivery::Unknown);
         assert!(
             matches!(&e, Error::Platform { message, .. } if message.contains("DeleteText")),
@@ -6939,7 +6907,7 @@ mod tests {
         // call below.
         assert_eq!(declined.delivery(), xa11y_core::Delivery::NotDelivered);
         match declined {
-            Error::ActionNotSupported { action, role } => {
+            Error::ActionNotSupported { action, role, .. } => {
                 assert_eq!(action, "focus");
                 assert_eq!(role, Role::Button);
             }
@@ -7417,7 +7385,7 @@ mod tests {
         ] {
             assert!(
                 matches!(children_call_error(method_error(name), &aref),
-                Error::ElementStale { element: selector, reason }
+                Error::ElementStale { element: selector, reason, .. }
                     if reason == stale_reason
                         && selector.contains(&aref.bus_name)
                         && selector.contains(&aref.path)),
@@ -9106,7 +9074,10 @@ mod tests {
             path: "/org/a11y/atspi/accessible/root".into(),
         };
         let err = unresponsive_peer_error(&aref, "Accessible.Name", Some(4321), Some('T'));
-        let Error::Timeout { elapsed, diagnosis } = &err else {
+        let Error::Timeout {
+            elapsed, diagnosis, ..
+        } = &err
+        else {
             panic!("expected Timeout, got {err:?}");
         };
         assert_eq!(*elapsed, ATSPI_METHOD_TIMEOUT);

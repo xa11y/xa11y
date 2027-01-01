@@ -83,7 +83,7 @@ fn merge_diagnosis(err: Error, extra: Diagnosis) -> Error {
 /// Tag the foreground application within an enumerated app list.
 ///
 /// Resolves the focused app's pid *once* via [`Provider::focused_app`] and
-/// sets [`StateSet::focused`](crate::element::StateSet::focused) on the
+/// sets [`StateSet::foreground`](crate::element::StateSet::foreground) on the
 /// entry that is actually in the foreground, so `App::is_foreground` reflects
 /// foreground status for apps obtained through `list`/`find` without a per-app
 /// focus query.
@@ -93,7 +93,7 @@ fn merge_diagnosis(err: Error, extra: Diagnosis) -> Error {
 /// inspect the `active` flag on [`App::windows`] instead.
 ///
 /// "Nothing is focused" ([`Error::SelectorNotMatched`]) is not an error here:
-/// it leaves every entry untagged (`focused = false`). Any other error is a
+/// it leaves every entry untagged (`foreground = false`). Any other error is a
 /// genuine focus-resolution failure and propagates rather than being silently
 /// swallowed (tenet 1) — on every backend the focus query needs no more access
 /// than the enumeration that produced `apps`.
@@ -104,7 +104,7 @@ fn tag_focused(provider: &Arc<dyn Provider>, apps: &mut [ElementData]) -> Result
         Err(e) => return Err(e),
     };
     for app in apps.iter_mut() {
-        app.states.focused = focused.as_ref().is_some_and(|f| {
+        app.states.foreground = focused.as_ref().is_some_and(|f| {
             same_window_identity(app, f) || (app.pid.is_some() && app.pid == f.pid)
         });
     }
@@ -280,7 +280,7 @@ impl App {
         F: Fn(&ElementData) -> Result<bool>,
     {
         // Predicate finders tag the foreground app so the predicate can match
-        // on `focused` (e.g. `find(|a| a.focused)`) and matched apps carry
+        // on `states.foreground` and matched apps carry
         // correct foreground state.
         Self::find_matching(
             provider,
@@ -383,7 +383,7 @@ impl App {
         }
         // `tag_focus = false`: a name lookup doesn't need foreground state, so
         // it skips the per-tick focus query (apps from `by_name` therefore
-        // report `focused() == false` — use `list`/`find` to query foreground
+        // report `is_foreground() == false` — use `list`/`find` to query foreground
         // status).
         Self::find_matching(
             provider,
@@ -458,7 +458,7 @@ impl App {
     /// mechanism: the system-wide `AXUIElement`'s focused-application attribute
     /// (macOS), `GetForegroundWindow` + `ElementFromHandle` (Windows), and the
     /// focused element's `Application` ancestor in the AT-SPI registry (Linux).
-    /// Unlike [`find_with`](Self::find_with) with a `|d| d.states.focused`
+    /// Unlike [`find_with`](Self::find_with) with a `|d| d.states.foreground`
     /// predicate — which enumerates apps and tags foreground state by pid —
     /// this calls the platform foreground query directly. The result is the
     /// foreground *process*'s `Application` node — one per process on every
@@ -484,7 +484,7 @@ impl App {
                 // focused_app resolves the foreground app by definition; tag it
                 // so `App::is_foreground()` agrees with how list/find populate
                 // the flag.
-                data.states.focused = true;
+                data.states.foreground = true;
                 Ok(Self::from_data(Arc::clone(&provider), data))
             },
             || running_apps_diagnosis(&diag_provider),
@@ -499,7 +499,7 @@ impl App {
         // Collapse platform registrations by pid: a public App consistently
         // represents a process on every backend.
         let mut datas = dedup_processes(provider.list_apps()?);
-        // Mark the foreground app (one focus query) so `App::focused` is
+        // Mark the foreground app (one focus query) so `App::is_foreground` is
         // populated across the returned list without an extra call per app.
         tag_focused(&provider, &mut datas)?;
         Ok(datas
@@ -841,11 +841,11 @@ impl App {
     /// Populated when the `App` is obtained via [`list_with`](Self::list_with)
     /// or the predicate finders ([`find_with`](Self::find_with) /
     /// [`try_find_with`](Self::try_find_with) — where it is also visible to the
-    /// predicate via `d.states.focused`, so `find(|a| a.states.focused)` selects
-    /// the foreground app). The value is a point-in-time snapshot taken when the
+    /// predicate via `d.states.foreground`, so
+    /// `find(|a| a.states.foreground)` selects the foreground app). The value is a point-in-time snapshot taken when the
     /// `App` was resolved. Apps obtained directly via
-    /// [`by_pid_with`](Self::by_pid_with) carry the platform's raw app-element
-    /// focus state instead (typically `false`).
+    /// [`by_pid_with`](Self::by_pid_with) or `by_name_with` run no foreground
+    /// query, so they report `false`.
     ///
     /// This identifies the foreground process. The window-level `active`
     /// state identifies the exact foreground window returned by `windows()`.
@@ -854,15 +854,7 @@ impl App {
     /// then pick the exact foreground window from its [`windows`](Self::windows)
     /// by the [`active`](crate::element::StateSet::active) state.
     pub fn is_foreground(&self) -> bool {
-        self.data.states.focused
-    }
-
-    /// Deprecated alias for [`is_foreground`](Self::is_foreground).
-    #[deprecated(
-        note = "renamed to `is_foreground`; `focused` refers to element keyboard focus elsewhere in the API"
-    )]
-    pub fn focused(&self) -> bool {
-        self.is_foreground()
+        self.data.states.foreground
     }
 
     /// Get the provider reference.
@@ -1967,14 +1959,17 @@ mod tests {
     }
 
     #[test]
-    fn find_with_predicate_sees_focused_flag() {
+    fn find_with_predicate_sees_foreground_flag() {
         // The predicate runs against the tagged ElementData, so selecting on
-        // `focused` must match the foreground app.
+        // `foreground` must match the foreground app.
         let provider: Arc<dyn Provider> = build_provider();
-        let app = App::find_with(provider, Duration::ZERO, |d| d.states.focused)
-            .expect("the foreground app must be findable via the focused flag");
+        let app = App::find_with(provider, Duration::ZERO, |d| d.states.foreground)
+            .expect("the foreground app must be findable via its flag");
         assert_eq!(app.name, "TestApp");
         assert!(app.is_foreground());
+        // Foreground is not keyboard focus: the app root's own `focused`
+        // stays what the platform reported.
+        assert!(!app.as_element().states.focused);
     }
 
     #[test]
@@ -2493,7 +2488,7 @@ mod tests {
     #[test]
     fn foreground_with_resolves_and_tags_the_foreground_app() {
         // The mock reports its application root (pid 1234) as the foreground
-        // app; `foreground_with` must return it and mark it `focused()`.
+        // app; `foreground_with` must return it and mark it `is_foreground()`.
         let provider: Arc<dyn Provider> = build_provider();
         let app = App::foreground_with(provider, Duration::ZERO)
             .expect("the mock's foreground app must resolve");
@@ -2502,18 +2497,6 @@ mod tests {
             app.is_foreground(),
             "the app returned by foreground_with must always be is_foreground()"
         );
-    }
-
-    #[test]
-    #[allow(deprecated)]
-    fn focused_is_deprecated_alias_for_is_foreground() {
-        // `focused()` is retained only as a deprecated alias; it must return
-        // exactly what `is_foreground()` returns.
-        let provider: Arc<dyn Provider> = build_provider();
-        let apps = App::list_with(provider).expect("list must succeed");
-        assert_eq!(apps.len(), 1);
-        assert_eq!(apps[0].focused(), apps[0].is_foreground());
-        assert!(apps[0].focused());
     }
 
     #[test]

@@ -167,6 +167,9 @@ struct Allowlist {
     /// Enums whose variants are hand-mapped rather than mechanically
     /// converted, plus the files doing the mapping.
     variant_coverage: Vec<VariantCoverage>,
+    /// `Enum::Variant` names whose fields are a closed set, so the variant
+    /// need not be `#[non_exhaustive]` inside its non-exhaustive enum.
+    closed_variants: BTreeSet<String>,
     /// Target type -> the types whose members are folded into it.
     ///
     /// Some core types have no binding class of their own; their members
@@ -361,9 +364,28 @@ fn parse_allowlist(path: &Path) -> Result<Allowlist, String> {
         }
     }
 
+    let mut closed_variants = BTreeSet::new();
+    for entry in value
+        .get("types")
+        .and_then(|t| t.get("closed_variants"))
+        .and_then(|a| a.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let field = |k: &str| entry.get(k).and_then(|v| v.as_str());
+        let (Some(variant), Some(_)) = (field("variant"), field("reason")) else {
+            return Err(format!(
+                "{}: a [types] closed_variants entry needs `variant` and `reason`",
+                path.display()
+            ));
+        };
+        closed_variants.insert(variant.to_string());
+    }
+
     Ok(Allowlist {
         tiers,
         variant_coverage,
+        closed_variants,
         flatten,
         python: LangAllow {
             rust_only: collect(&value, "python", "rust_only"),
@@ -733,6 +755,43 @@ fn check_variant_coverage(
             }
         }
     }
+    errs
+}
+
+/// Check that every struct variant of a `#[non_exhaustive]` enum is
+/// `#[non_exhaustive]` too, or listed as closed.
+///
+/// The attribute on the enum covers new variants only. A field added to an
+/// existing one still breaks every caller that builds it, or matches it
+/// without `..`, and clippy's `exhaustive_*` lints do not look at variants.
+fn check_closed_variants(core: &crate::api::ApiSurface, listed: &BTreeSet<String>) -> Vec<String> {
+    let closed: BTreeSet<String> = core
+        .values()
+        .flat_map(|t| {
+            t.members
+                .iter()
+                .filter(|m| m.closed_variant)
+                .map(|m| format!("{}::{}", t.name, m.name))
+        })
+        .collect();
+    let mut errs: Vec<String> = closed
+        .difference(listed)
+        .map(|v| {
+            format!(
+                "!! `{v}` has named fields but is not #[non_exhaustive], so adding one is a \
+                 breaking change (tenet 8).\n   \
+                 Fix: add the attribute and a constructor, or list it under [types] \
+                 closed_variants in bindings/parity_allowlist.toml with a reason."
+            )
+        })
+        .collect();
+    errs.extend(listed.difference(&closed).map(|v| {
+        format!(
+            "!! Stale [types] closed_variants entry: `{v}` is not a closed struct variant of a \
+             #[non_exhaustive] enum.\n   \
+             Fix: remove it from bindings/parity_allowlist.toml."
+        )
+    }));
     errs
 }
 
@@ -1233,6 +1292,11 @@ pub fn check(root: &Path) -> bool {
         }
     }
 
+    for e in check_closed_variants(&core, &allow.closed_variants) {
+        ok = false;
+        eprintln!("{e}");
+    }
+
     // ── Undocumented public core API ────────────────────────────────────
     // Scoped to methods on mirrored types: those are what the binding stubs
     // and the docs site render. Enum variants and plain data fields
@@ -1502,6 +1566,7 @@ mod tests {
     fn coverage_allow(ty: &str, files: &[&str]) -> Allowlist {
         Allowlist {
             tiers: BTreeMap::new(),
+            closed_variants: BTreeSet::new(),
             variant_coverage: vec![VariantCoverage {
                 ty: ty.to_string(),
                 files: files
@@ -1563,6 +1628,24 @@ mod tests {
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(errs[0].contains("Timeout"), "{}", errs[0]);
         assert!(errs[0].contains("Platform"), "{}", errs[0]);
+    }
+
+    #[test]
+    fn a_closed_struct_variant_must_be_listed_with_a_reason() {
+        let mut e = enum_ty("Error", &["Timeout", "Platform"]);
+        e.members[0].closed_variant = true;
+        let core = surface(&[e]);
+        let listed = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+
+        let errs = check_closed_variants(&core, &listed(&[]));
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("Error::Timeout"), "{}", errs[0]);
+        assert!(check_closed_variants(&core, &listed(&["Error::Timeout"])).is_empty());
+
+        // An entry for a variant that is open, or gone, excuses nothing.
+        let errs = check_closed_variants(&core, &listed(&["Error::Timeout", "Error::Platform"]));
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("Stale"), "{}", errs[0]);
     }
 
     #[test]

@@ -49,18 +49,15 @@ fn stale() -> Error {
     )
 }
 fn unsupported(e: &ElementData, action: &str) -> Error {
-    Error::ActionNotSupported {
-        action: action.into(),
-        role: e.role,
-    }
+    Error::action_not_supported(action, e.role)
 }
 fn bounded(n: i32, maximum: usize, what: &str) -> Result<usize> {
     let n = usize::try_from(n)
         .map_err(|_| platform(format!("IA2 {what} returned negative count {n}")))?;
     if n > maximum {
-        return Err(Error::Unsupported {
-            feature: format!("IA2 {what} exceeds limit {maximum}: {n}"),
-        });
+        return Err(Error::unsupported(format!(
+            "IA2 {what} exceeds limit {maximum}: {n}"
+        )));
     }
     Ok(n)
 }
@@ -601,9 +598,9 @@ impl State {
             let mut node = Node::new(unsafe { IAccessible::from_raw(raw) }, 0, owner.clone(), 0)?;
             node.root_instance = true;
             if node.identity.is_none() {
-                return Err(Error::Unsupported {
-                    feature: "selected window exposes no stable IA2 object identity".into(),
-                });
+                return Err(Error::unsupported(
+                    "selected window exposes no stable IA2 object identity",
+                ));
             }
             Entry::Window(node)
         };
@@ -873,6 +870,8 @@ fn data(snapshot: Snapshot, bits: i32, owner: &Owner, handle: u64) -> ElementDat
         hidden_reason: (!visible).then_some(HiddenReason::NotShowing),
         focused: bits & 4 != 0,
         active: role == Role::Window && unsafe { GetForegroundWindow() }.0 as usize == owner.hwnd,
+        // Core tags the foreground application; no backend sets it.
+        foreground: false,
         minimized: None,
         maximized: None,
         fullscreen: None,
@@ -1173,7 +1172,9 @@ impl Ia2Provider {
                         context.role, context.pid, context.handle
                     ),
                 ),
-                Error::ElementStale { reason, element } => Error::stale(
+                Error::ElementStale {
+                    reason, element, ..
+                } => Error::stale(
                     reason,
                     format!("{}[name={name:?}] via IA2: {element}", context.role),
                 ),
@@ -1561,15 +1562,13 @@ impl Provider for Ia2Provider {
                         .unwrap_or(0);
                     let children = state.borrow_mut().children(parent.cloned())?;
                     if depth >= 32 && !children.is_empty() {
-                        return Err(Error::Unsupported {
-                            feature: "IA2 tree walk exceeds depth 32".into(),
-                        });
+                        return Err(Error::unsupported("IA2 tree walk exceeds depth 32"));
                     }
                     visited.set(visited.get() + children.len());
                     if visited.get() > LIMIT {
-                        return Err(Error::Unsupported {
-                            feature: format!("IA2 tree walk exceeds {LIMIT} nodes"),
-                        });
+                        return Err(Error::unsupported(format!(
+                            "IA2 tree walk exceeds {LIMIT} nodes"
+                        )));
                     }
                     for child in &children {
                         depths.borrow_mut().insert(child.handle, depth + 1);
@@ -1586,10 +1585,9 @@ impl Provider for Ia2Provider {
     fn list_shell_surfaces(
         &self,
     ) -> Result<Vec<(xa11y_core::shell::ShellSurfaceKind, ElementData)>> {
-        Err(Error::Unsupported {
-            feature: "shell surface discovery is unavailable on the explicit IA2 document source"
-                .into(),
-        })
+        Err(Error::unsupported(
+            "shell surface discovery is unavailable on the explicit IA2 document source",
+        ))
     }
     fn press(&self, e: &ElementData) -> Result<()> {
         let e = e.clone();
@@ -1620,9 +1618,9 @@ impl Provider for Ia2Provider {
     }
     fn set_value(&self, e: &ElementData, value: &str) -> Result<()> {
         if value.encode_utf16().take(1024 * 1024 + 1).count() > 1024 * 1024 {
-            return Err(Error::Unsupported {
-                feature: "IA2 value write exceeds 1 Mi UTF-16 units".into(),
-            });
+            return Err(Error::unsupported(
+                "IA2 value write exceeds 1 Mi UTF-16 units",
+            ));
         }
         let e = e.clone();
         let value = value.to_owned();

@@ -1201,7 +1201,7 @@ pub fn build_provider() -> Arc<MockProvider> {
             Some("75"),
             None,
             None,
-            vec!["increment", "decrement", "set_value", "focus"],
+            vec!["increment", "decrement", "set_numeric_value", "focus"],
             StateSet {
                 focusable: true,
                 ..StateSet::default()

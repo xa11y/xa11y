@@ -84,12 +84,12 @@ impl Spec {
             Self::Layout(layout) => {
                 xkb::Keymap::new_from_names(&context, "", "", layout, "", None, flags)
                     .map(|keymap| LayoutKeymap::from_xkb(&keymap, format!("{LAYOUT_VAR}={layout}")))
-                    .ok_or_else(|| Error::InvalidConfig {
-                        message: format!(
+                    .ok_or_else(|| {
+                        Error::invalid_config(format!(
                             "{LAYOUT_VAR}={layout:?} is not an xkb layout that xkbcommon can \
                              compile; use a name such as \"us\" or \"de(nodeadkeys)\", or unset \
                              it to read the layout from the compositor"
-                        ),
+                        ))
                     })
             }
             Self::Compositor(text) => xkb::Keymap::new_from_string(
@@ -120,12 +120,10 @@ fn layout_override(value: Option<OsString>) -> Result<Option<String>> {
     };
     match value.to_str().map(str::trim) {
         Some(layout) if !layout.is_empty() => Ok(Some(layout.to_owned())),
-        _ => Err(Error::InvalidConfig {
-            message: format!(
-                "{LAYOUT_VAR}={value:?} is not an xkb layout name; unset it to read the layout \
+        _ => Err(Error::invalid_config(format!(
+            "{LAYOUT_VAR}={value:?} is not an xkb layout name; unset it to read the layout \
                  from the compositor"
-            ),
-        }),
+        ))),
     }
 }
 

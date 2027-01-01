@@ -164,11 +164,10 @@ fn capture_rect(
             // returns on disconnected / non-interactive sessions. Surface as
             // Unsupported so tests can skip gracefully rather than panic.
             if code == 0x8007_0006_u32 as i32 {
-                Error::Unsupported {
-                    feature: "screen capture (no active desktop session; \
-                              reconnect the user session and retry)"
-                        .into(),
-                }
+                Error::unsupported(
+                    "screen capture (no active desktop session; \
+                              reconnect the user session and retry)",
+                )
             } else {
                 Error::platform(-1, format!("BitBlt: {e}"))
             }

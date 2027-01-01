@@ -62,9 +62,11 @@ dependencies = [
     # package reads, and the exception names and diagnosis attributes it keys
     # off are unchanged. 0.17.0 only widens screenshot geometry from int to
     # float, which still accepts the integer regions this package passes.
+    # 0.18.0 adds exception subclasses (`UnsupportedError`), which this package
+    # handles through their parents; the names it keys off are unchanged.
     # `check_real_surface.py` holds this line against the version actually
     # built from the tree.
-    "xa11y>=0.13.0,<0.18.0",
+    "xa11y>=0.13.0,<0.19.0",
 ]
 
 [project.optional-dependencies]

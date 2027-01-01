@@ -70,7 +70,7 @@ fn input_provider_falls_through_to_uinput_when_no_display() {
         match LinuxInputProvider::new() {
             Ok(_) => {}
             Err(Error::PermissionDenied { .. }) => {}
-            Err(Error::Unsupported { feature }) => {
+            Err(Error::Unsupported { feature, .. }) => {
                 assert!(
                     feature.contains("uinput"),
                     "Unsupported must come from uinput probing, got {feature:?}"
@@ -94,7 +94,7 @@ fn input_provider_falls_through_to_uinput_with_no_envs() {
     scoped_env(None, None, || match LinuxInputProvider::new() {
         Ok(_) => {}
         Err(Error::PermissionDenied { .. }) => {}
-        Err(Error::Unsupported { feature }) => assert!(feature.contains("uinput")),
+        Err(Error::Unsupported { feature, .. }) => assert!(feature.contains("uinput")),
         Err(Error::Platform { message, .. }) => assert!(message.contains("uinput")),
         Err(other) => panic!("unexpected error: {other:?}"),
     });

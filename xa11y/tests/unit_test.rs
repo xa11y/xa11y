@@ -569,9 +569,7 @@ fn rect_negative_coords() {
 
 #[test]
 fn error_display() {
-    let err = Error::PermissionDenied {
-        instructions: "Enable in System Preferences".to_string(),
-    };
+    let err = Error::permission_denied("Enable in System Preferences");
     assert!(format!("{}", err).contains("Permission denied"));
 
     let err = Error::selector_not_matched("button[name=\"Submit\"]");
@@ -580,16 +578,10 @@ fn error_display() {
     let err = Error::stale(xa11y::StaleReason::Removed, "button");
     assert_eq!(format!("{}", err), "Element stale (removed): button");
 
-    let err = Error::ActionNotSupported {
-        action: "toggle".to_string(),
-        role: Role::StaticText,
-    };
+    let err = Error::action_not_supported("toggle", Role::StaticText);
     assert!(format!("{}", err).contains("toggle"));
 
-    let err = Error::InvalidSelector {
-        selector: "bad".to_string(),
-        message: "oops".to_string(),
-    };
+    let err = Error::invalid_selector("bad", "oops");
     assert!(format!("{}", err).contains("bad"));
 }
 
@@ -1344,9 +1336,7 @@ impl Provider for DelayedProvider {
                 .root_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.always_fail_permission {
-                return Err(Error::PermissionDenied {
-                    instructions: "test".to_string(),
-                });
+                return Err(Error::permission_denied("test"));
             }
             if n < self.succeed_after {
                 return Ok(vec![]);

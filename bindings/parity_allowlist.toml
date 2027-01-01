@@ -105,6 +105,13 @@ opaque = [
     { type = "AutoScrollOutcome", reason = "Outcomes cross the boundary as identically-spelled snake_case strings (`refused`, `no_effect`, `revealed`) via AutoScrollOutcome::to_snake_case, as the auto_scroll diagnosis field (Python attribute, JS `autoScroll`); the enum's variants are not mirrored as binding members. See [[types.variant_coverage]]." },
 ]
 
+# Struct variants of a #[non_exhaustive] enum that are not #[non_exhaustive]
+# themselves. Adding a field to one is a breaking change, so each needs a reason
+# its fields are a complete set (tenet 8).
+closed_variants = [
+    { variant = "Anchor::Offset", reason = "A 2D offset is a dx and a dy, and callers build it literally." },
+]
+
 # Not part of the binding surface at all.
 internal = [
     # ── Provider-facing traits: implemented by backends, not called by users ──
@@ -227,9 +234,26 @@ files = [
 ]
 
 [[types.variant_coverage]]
-type = "MouseButton"
-reason = "Crosses as a snake_case string through parse_button in both bindings, and as the MouseButtonName union in TypeScript."
+type = "Key"
+reason = "Every input backend translates each key to a keysym or virtual-key code, and both bindings and the CLI parse it from its name. A key none of them names would be advertised by the type and refused at runtime."
 files = [
+    "xa11y-linux/src/input.rs",
+    "xa11y-macos/src/input.rs",
+    "xa11y-windows/src/input.rs",
+    "xa11y-python/src/lib.rs",
+    "xa11y-js/src/input.rs",
+    "xa11y/src/cli.rs",
+]
+
+[[types.variant_coverage]]
+type = "MouseButton"
+reason = "Every input backend maps each button to native codes. It also crosses as a snake_case string through parse_button in both bindings and the CLI, and as the MouseButtonName union in TypeScript."
+files = [
+    "xa11y-linux/src/input.rs",
+    "xa11y-linux/src/wayland_input.rs",
+    "xa11y-macos/src/input.rs",
+    "xa11y-windows/src/input.rs",
+    "xa11y/src/cli.rs",
     "xa11y-python/src/lib.rs",
     "xa11y-js/src/input.rs",
     { path = "xa11y-js/scripts/patch-native-dts.mjs", spelling = "snake", within = "MouseButtonName" },
@@ -388,8 +412,11 @@ files = [
 ]
 [[types.variant_coverage]]
 type = "RelationKind"
-reason = "RelationKind::from_snake_case / to_snake_case do the conversion; the Python Literal and the TypeScript union are hand-written lists a new kind must join."
+reason = "RelationKind::from_snake_case / to_snake_case do the conversion; the Python Literal and the TypeScript union are hand-written lists a new kind must join. Each backend maps a kind to a platform query or refuses it; the UIA backend is not listed because it checks kinds against the ones it supports and refuses the rest by name."
 files = [
+    "xa11y-linux/src/atspi.rs",
+    "xa11y-macos/src/ax.rs",
+    "xa11y-windows/src/ia2/semantics.rs",
     { path = "xa11y-python/python/xa11y/_native.pyi", spelling = "snake", within = "RelationKindName" },
     { path = "xa11y-js/scripts/patch-native-dts.mjs", spelling = "snake", within = "RelationKindName" },
 ]
@@ -428,8 +455,12 @@ files = [
 ]
 [[types.variant_coverage]]
 type = "TextUnit"
-reason = "Crosses as 'character' | 'word' | 'line' | 'paragraph', parsed in both bindings by TextUnit::from_snake_case; the Python Literal / TypeScript union are hand-written."
+reason = "Crosses as 'character' | 'word' | 'line' | 'paragraph', parsed in both bindings by TextUnit::from_snake_case; the Python Literal / TypeScript union are hand-written. Each backend maps a unit to a platform boundary type."
 files = [
+    "xa11y-linux/src/atspi/rich.rs",
+    "xa11y-macos/src/ax/rich.rs",
+    "xa11y-windows/src/uia.rs",
+    "xa11y-windows/src/ia2/rich.rs",
     { path = "xa11y-python/python/xa11y/_native.pyi", spelling = "snake" },
     { path = "xa11y-js/scripts/patch-native-dts.mjs", spelling = "snake", within = "TextUnitName" },
 ]
@@ -509,6 +540,7 @@ rust_only = [
     { method = "Element::data", reason = "Internal plumbing for provider implementors, not user API." },
     { method = "Element::provider", reason = "Internal plumbing for provider implementors, not user API." },
     { method = "Element::handle", reason = "Opaque provider handle; not part of the user-visible API." },
+    { method = "Element::foreground", reason = "Flattened from StateSet: xa11y sets it on application elements only, and App.is_foreground is the property that reads it. On any other element it would always be false." },
     { method = "Element::states", reason = "Python flattens StateSet into individual getters (enabled, visible, ...) rather than exposing the nested struct. The individual booleans ARE required — see [[types.flatten]]." },
     { method = "Subscription::new", reason = "Internal Rust constructor; bindings create Subscriptions via App.subscribe() / Element.subscribe()." },
     { method = "App::subscribe_with", reason = "Folded into subscribe(kinds=, buffer=) / subscribe({ kinds, buffer }): one name per operation (options fold into the primary verb)." },
@@ -605,6 +637,7 @@ rust_only = [
     { method = "Element::data", reason = "Internal plumbing for provider implementors, not user API." },
     { method = "Element::provider", reason = "Internal plumbing for provider implementors, not user API." },
     { method = "Element::handle", reason = "Opaque provider handle; not part of the user-visible API." },
+    { method = "Element::foreground", reason = "Flattened from StateSet: xa11y sets it on application elements only, and App.isForeground is the property that reads it. On any other element it would always be false." },
     { method = "Element::states", reason = "JS flattens StateSet into individual getters (enabled, visible, ...) rather than exposing the nested object. The individual booleans ARE required — see [[types.flatten]]." },
     { method = "Subscription::new", reason = "Internal Rust constructor; bindings create Subscriptions via App.subscribe() / Element.subscribe()." },
     { method = "App::subscribe_with", reason = "Folded into subscribe(kinds=, buffer=) / subscribe({ kinds, buffer }): one name per operation (options fold into the primary verb)." },

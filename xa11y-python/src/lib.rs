@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use pyo3::exceptions::*;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyList, PyTuple, PyType};
 
 mod capabilities;
 mod capture;
@@ -46,11 +47,54 @@ pyo3::create_exception!(_native, AccessibilityNotEnabledError, XA11yError);
 pyo3::create_exception!(_native, SelectorNotMatchedError, XA11yError);
 pyo3::create_exception!(_native, ElementStaleError, SelectorNotMatchedError);
 pyo3::create_exception!(_native, ActionNotSupportedError, XA11yError);
+pyo3::create_exception!(_native, UnsupportedError, ActionNotSupportedError);
 pyo3::create_exception!(_native, TimeoutError, XA11yError);
 pyo3::create_exception!(_native, InvalidSelectorError, XA11yError);
 pyo3::create_exception!(_native, InvalidActionDataError, XA11yError);
 pyo3::create_exception!(_native, InvalidTextRangeError, InvalidActionDataError);
 pyo3::create_exception!(_native, PlatformError, XA11yError);
+
+/// The two exceptions that are both an `XA11yError` and a `ValueError`: a
+/// caller can catch every xa11y failure with one class, and code written when
+/// these raised a plain `ValueError` still works. `create_exception!` takes
+/// one base, so the classes are built here, once per process.
+static INVALID_CONFIG_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static NO_ELEMENT_BOUNDS_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+
+fn value_error_class<'py>(
+    py: Python<'py>,
+    cell: &'static PyOnceLock<Py<PyType>>,
+    name: &str,
+) -> PyResult<Bound<'py, PyType>> {
+    let class = cell.get_or_try_init(py, || {
+        let bases = PyTuple::new(
+            py,
+            [py.get_type::<XA11yError>(), py.get_type::<PyValueError>()],
+        )?;
+        let namespace = PyDict::new(py);
+        namespace.set_item("__module__", "xa11y")?;
+        // `type(name, bases, namespace)`: what a `class` statement calls.
+        let class = py.get_type::<PyType>().call1((name, bases, namespace))?;
+        Ok::<_, PyErr>(class.cast_into::<PyType>()?.unbind())
+    })?;
+    Ok(class.bind(py).clone())
+}
+
+fn invalid_config_error(py: Python<'_>) -> PyResult<Bound<'_, PyType>> {
+    value_error_class(py, &INVALID_CONFIG_ERROR, "InvalidConfigError")
+}
+
+fn no_element_bounds_error(py: Python<'_>) -> PyResult<Bound<'_, PyType>> {
+    value_error_class(py, &NO_ELEMENT_BOUNDS_ERROR, "NoElementBoundsError")
+}
+
+/// An instance of `class`, or the error that kept the class from existing.
+fn new_err_of(class: fn(Python<'_>) -> PyResult<Bound<'_, PyType>>, message: String) -> PyErr {
+    Python::attach(|py| match class(py) {
+        Ok(ty) => PyErr::from_type(ty, message),
+        Err(e) => e,
+    })
+}
 
 /// Add an exception class to `m` and re-anchor its `__module__` to the
 /// public `xa11y` package.
@@ -132,6 +176,15 @@ fn attach_pointer_target(err: PyErr, diagnosis: Option<&xa11y::Diagnosis>) -> Py
     err
 }
 
+/// `err` with the diagnosis it was matched with put back, so its `Display`
+/// renders the suffix.
+fn with_diagnosis(err: xa11y::Error, diagnosis: Option<Box<xa11y::Diagnosis>>) -> xa11y::Error {
+    match diagnosis {
+        Some(d) => err.diagnose(*d),
+        None => err,
+    }
+}
+
 /// Convert a core error into the matching Python exception, with the
 /// structured `delivery` attribute set on every one of them: whether the
 /// failed action may already have taken effect (`"not_delivered"` is safe to
@@ -161,7 +214,7 @@ fn to_py_err(e: xa11y::Error) -> PyErr {
 /// The `code` attribute of every exception [`to_py_err`] raises: the core
 /// variant, spelled exactly as the JS binding's `XA11yError.code`
 /// (`xa11y-js/src/errors.rs`'s `codes`). Several variants share a Python
-/// class (`Unsupported` and `ActionNotSupported` both raise
+/// class (`TextValueNotSupported` and `ActionNotSupported` both raise
 /// `ActionNotSupportedError`), and this is what tells them apart.
 fn error_code(e: &xa11y::Error) -> &'static str {
     match e {
@@ -170,14 +223,14 @@ fn error_code(e: &xa11y::Error) -> &'static str {
         xa11y::Error::SelectorNotMatched { .. } => "XA11Y_SELECTOR_NOT_MATCHED",
         xa11y::Error::ElementStale { .. } => "XA11Y_ELEMENT_STALE",
         xa11y::Error::ActionNotSupported { .. } => "XA11Y_ACTION_NOT_SUPPORTED",
-        xa11y::Error::TextValueNotSupported => "XA11Y_TEXT_VALUE_NOT_SUPPORTED",
+        xa11y::Error::TextValueNotSupported { .. } => "XA11Y_TEXT_VALUE_NOT_SUPPORTED",
         xa11y::Error::Timeout { .. } => "XA11Y_TIMEOUT",
         xa11y::Error::InvalidSelector { .. } => "XA11Y_INVALID_SELECTOR",
         xa11y::Error::InvalidActionData { .. } => "XA11Y_INVALID_ACTION_DATA",
         xa11y::Error::InvalidTextRange { .. } => "XA11Y_INVALID_TEXT_RANGE",
         xa11y::Error::InvalidConfig { .. } => "XA11Y_INVALID_CONFIG",
         xa11y::Error::Platform { .. } => "XA11Y_PLATFORM",
-        xa11y::Error::NoElementBounds => "XA11Y_NO_ELEMENT_BOUNDS",
+        xa11y::Error::NoElementBounds { .. } => "XA11Y_NO_ELEMENT_BOUNDS",
         xa11y::Error::Unsupported { .. } => "XA11Y_UNSUPPORTED",
         // `xa11y::Error` is `#[non_exhaustive]`; the parity check's variant
         // coverage of this file fails before a new variant reaches this arm.
@@ -202,28 +255,31 @@ fn stale_reason_name(reason: xa11y::StaleReason) -> &'static str {
 
 fn map_to_py_err(e: xa11y::Error) -> PyErr {
     match e {
-        xa11y::Error::PermissionDenied { instructions } => {
+        xa11y::Error::PermissionDenied { instructions, .. } => {
             PermissionDeniedError::new_err(instructions)
         }
-        xa11y::Error::AccessibilityNotEnabled { app, instructions } => {
-            AccessibilityNotEnabledError::new_err(format!(
-                "Accessibility not enabled for {app}: {instructions}"
-            ))
-        }
+        xa11y::Error::AccessibilityNotEnabled {
+            app, instructions, ..
+        } => AccessibilityNotEnabledError::new_err(format!(
+            "Accessibility not enabled for {app}: {instructions}"
+        )),
         xa11y::Error::SelectorNotMatched {
             selector,
             diagnosis,
+            ..
         } => {
             // Reassemble so Display renders the diagnosis suffix into the
             // message; the same fields are exposed as attributes below.
-            let err = xa11y::Error::SelectorNotMatched {
-                selector: selector.clone(),
+            let err = with_diagnosis(
+                xa11y::Error::selector_not_matched(selector.clone()),
                 diagnosis,
-            };
+            );
             let py_err = SelectorNotMatchedError::new_err(err.to_string());
             attach_diagnosis_attrs(py_err, Some(selector), None, err.diagnosis())
         }
-        xa11y::Error::ElementStale { reason, element } => {
+        xa11y::Error::ElementStale {
+            reason, element, ..
+        } => {
             let message = xa11y::Error::stale(reason, element.clone()).to_string();
             // `selector` carries what core says went stale, as it did when
             // `ElementStale { selector }` raised a plain
@@ -253,14 +309,16 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
                 }
             })
         }
-        xa11y::Error::ActionNotSupported { action, role } => {
+        xa11y::Error::ActionNotSupported { action, role, .. } => {
             ActionNotSupportedError::new_err(format!("{action} not supported on {role}"))
         }
-        xa11y::Error::TextValueNotSupported => {
+        xa11y::Error::TextValueNotSupported { .. } => {
             ActionNotSupportedError::new_err("Text value not supported for this element")
         }
-        xa11y::Error::Timeout { elapsed, diagnosis } => {
-            let err = xa11y::Error::Timeout { elapsed, diagnosis };
+        xa11y::Error::Timeout {
+            elapsed, diagnosis, ..
+        } => {
+            let err = with_diagnosis(xa11y::Error::timeout(elapsed), diagnosis);
             let py_err = TimeoutError::new_err(err.to_string());
             let selector = err.diagnosis().and_then(|d| d.selector.clone());
             attach_diagnosis_attrs(
@@ -270,21 +328,17 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
                 err.diagnosis(),
             )
         }
-        xa11y::Error::InvalidSelector { selector, message } => {
-            InvalidSelectorError::new_err(format!("Invalid selector '{selector}': {message}"))
-        }
+        xa11y::Error::InvalidSelector {
+            selector, message, ..
+        } => InvalidSelectorError::new_err(format!("Invalid selector '{selector}': {message}")),
         xa11y::Error::InvalidTextRange {
             start,
             end,
             length,
             message,
+            ..
         } => {
-            let err = xa11y::Error::InvalidTextRange {
-                start,
-                end,
-                length,
-                message,
-            };
+            let err = xa11y::Error::invalid_text_range(start, end, length, message);
             // A subclass of InvalidActionDataError, so it carries that
             // class's `pointer_target` too (always `None` here).
             let py_err =
@@ -300,29 +354,33 @@ fn map_to_py_err(e: xa11y::Error) -> PyErr {
             });
             py_err
         }
-        xa11y::Error::InvalidActionData { message, diagnosis } => {
+        xa11y::Error::InvalidActionData {
+            message, diagnosis, ..
+        } => {
             // Reassemble so Display renders the diagnosis suffix (an
             // off-display pointer target's geometry) into the message.
-            let err = xa11y::Error::InvalidActionData { message, diagnosis };
+            let err = with_diagnosis(xa11y::Error::invalid_action_data(message), diagnosis);
             attach_pointer_target(
                 InvalidActionDataError::new_err(err.to_string()),
                 err.diagnosis(),
             )
         }
-        // Config errors are value errors (e.g. an unparsable
+        // Config errors are also value errors (e.g. an unparsable
         // XA11Y_DEFAULT_TIMEOUT), matching the ValueError raised for an
         // invalid per-call timeout argument.
-        xa11y::Error::InvalidConfig { message } => {
-            PyValueError::new_err(format!("Invalid configuration: {message}"))
-        }
+        xa11y::Error::InvalidConfig { message, .. } => new_err_of(
+            invalid_config_error,
+            format!("Invalid configuration: {message}"),
+        ),
         xa11y::Error::Platform { code, message, .. } => {
             PlatformError::new_err(format!("Platform error ({code}): {message}"))
         }
-        xa11y::Error::NoElementBounds => {
-            PyValueError::new_err("Element has no bounds; cannot compute a screen point")
-        }
-        xa11y::Error::Unsupported { feature } => {
-            ActionNotSupportedError::new_err(format!("Unsupported: {feature}"))
+        xa11y::Error::NoElementBounds { .. } => new_err_of(
+            no_element_bounds_error,
+            "Element has no bounds; cannot compute a screen point".to_string(),
+        ),
+        xa11y::Error::Unsupported { feature, .. } => {
+            UnsupportedError::new_err(format!("Unsupported: {feature}"))
         }
         // `xa11y::Error` is `#[non_exhaustive]`, so the compiler no longer
         // forces a new variant to be mapped here. `cargo xtask
@@ -633,7 +691,7 @@ impl Element {
     ///
     /// ``kinds`` keeps only those event kinds (``["announcement",
     /// "focus_changed"]``); a kind this platform never sends raises
-    /// :class:`ActionNotSupportedError` at once rather than never arriving.
+    /// :class:`UnsupportedError` at once rather than never arriving.
     /// ``buffer`` bounds the queue (default 4096 events, oldest dropped
     /// first; see ``Subscription.dropped``).
     #[pyo3(signature = (*, kinds=None, buffer=None))]
@@ -905,7 +963,7 @@ impl Element {
     /// (``kind`` such as ``"labelled_by"`` or ``"controls"``, and its
     /// ``elements``), in the order asked for. ``kinds=None`` asks for every
     /// kind this platform reports. A kind it never reports raises
-    /// :class:`ActionNotSupportedError` (``Unsupported``) naming it; a
+    /// :class:`UnsupportedError` naming it; a
     /// reported kind with no targets has ``elements == []``.
     #[pyo3(signature = (kinds=None))]
     fn relations(
@@ -1024,7 +1082,7 @@ impl Element {
     ///
     /// Distinct from ``enter_fullscreen``: this drives the platform's
     /// maximized state, not native fullscreen. Raises
-    /// ``ActionNotSupportedError`` on a platform without an accessible
+    /// ``UnsupportedError`` on a platform without an accessible
     /// maximize (macOS exposes no readable or writable zoom state).
     fn maximize(&self, py: Python<'_>) -> PyResult<()> {
         let element = xa11y::Element::new(self.inner_data.clone(), self.provider.clone());
@@ -1033,7 +1091,7 @@ impl Element {
     /// Put this window in native fullscreen (macOS ``AXFullScreen``).
     ///
     /// Distinct from ``maximize``; ``restore`` leaves fullscreen. Raises
-    /// ``ActionNotSupportedError`` on platforms with no fullscreen
+    /// ``UnsupportedError`` on platforms with no fullscreen
     /// accessibility API (Windows/Linux).
     fn enter_fullscreen(&self, py: Python<'_>) -> PyResult<()> {
         let element = xa11y::Element::new(self.inner_data.clone(), self.provider.clone());
@@ -1678,7 +1736,7 @@ struct Event {
 impl Event {
     fn from_core(event: xa11y::Event, provider: Arc<dyn xa11y::Provider>) -> Self {
         let (state_flag, state_value) = match &event.kind {
-            xa11y::EventKind::StateChanged { flag, value } => {
+            xa11y::EventKind::StateChanged { flag, value, .. } => {
                 (Some(state_flag_to_str(*flag).to_string()), Some(*value))
             }
             _ => (None, None),
@@ -1812,23 +1870,44 @@ impl Subscription {
         py.detach(|| self.with_sub(|sub| sub.try_recv().map(|e| Event::from_core(e, provider))))
     }
 
-    #[pyo3(signature = (timeout=5.0))]
-    fn recv(&self, py: Python<'_>, timeout: f64) -> PyResult<Event> {
-        let dur = parse_duration(timeout)?;
+    /// Block until the next event. ``timeout`` is in seconds and defaults to
+    /// the process-wide default timeout (see ``set_default_timeout()``).
+    #[pyo3(signature = (timeout=None))]
+    fn recv(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Event> {
+        let dur = effective_timeout(timeout)?;
         let provider = self.provider.clone();
         py.detach(|| self.with_sub(|sub| sub.recv(dur).map(|e| Event::from_core(e, provider))))
             .and_then(|r| r.map_err(to_py_err))
     }
 
-    #[pyo3(signature = (predicate, timeout=5.0))]
-    fn wait_for(&self, py: Python<'_>, predicate: Py<PyAny>, timeout: f64) -> PyResult<Event> {
-        let dur = parse_duration(timeout)?;
+    /// Block until an event satisfies ``predicate``. ``timeout`` is in
+    /// seconds and defaults to the process-wide default timeout (see
+    /// ``set_default_timeout()``).
+    #[pyo3(signature = (predicate, timeout=None))]
+    fn wait_for(
+        &self,
+        py: Python<'_>,
+        predicate: Py<PyAny>,
+        timeout: Option<f64>,
+    ) -> PyResult<Event> {
+        let dur = effective_timeout(timeout)?;
         let start = std::time::Instant::now();
         let mut seen: usize = 0;
 
         loop {
             let remaining = dur.saturating_sub(start.elapsed());
-            if remaining.is_zero() {
+            let poll = remaining.min(Duration::from_millis(50));
+            let provider = self.provider.clone();
+            // Use recv_status so a sender-disconnect is surfaced explicitly
+            // rather than silently spinning forever (tenet 1).
+            let status = py.detach(|| self.with_sub(|sub| sub.recv_status(poll)))?;
+            // Checked after the receive, so that an expired (or zero) timeout
+            // still sees what was queued, up to a full buffer of it. As in
+            // core's `Subscription::wait_for`.
+            if remaining.is_zero()
+                && (matches!(status, xa11y::RecvStatus::Timeout)
+                    || seen >= xa11y::DEFAULT_EVENT_BUFFER)
+            {
                 return Err(to_py_err(
                     xa11y::Error::timeout(start.elapsed()).diagnose(
                         xa11y::Diagnosis::new()
@@ -1838,11 +1917,6 @@ impl Subscription {
                     ),
                 ));
             }
-            let poll = remaining.min(Duration::from_millis(50));
-            let provider = self.provider.clone();
-            // Use recv_status so a sender-disconnect is surfaced explicitly
-            // rather than silently spinning forever (tenet 1).
-            let status = py.detach(|| self.with_sub(|sub| sub.recv_status(poll)))?;
             let py_event = match status {
                 xa11y::RecvStatus::Event(evt) => Event::from_core(*evt, provider),
                 xa11y::RecvStatus::Timeout => {
@@ -2182,23 +2256,7 @@ impl App {
     /// inspect ``active`` on its ``windows()`` for the exact foreground window.
     #[getter]
     fn is_foreground(&self) -> bool {
-        self.inner_data.states.focused
-    }
-
-    /// Deprecated alias for :attr:`is_foreground` — "focused" refers to element
-    /// keyboard focus elsewhere in the API.
-    #[getter]
-    fn focused(&self, py: Python<'_>) -> PyResult<bool> {
-        // Emit a real DeprecationWarning pointing at the caller's access site.
-        // stacklevel 2 skips the (frame-less) native getter so the warning
-        // lands on the user's `app.focused` line rather than pyo3 internals.
-        PyErr::warn(
-            py,
-            &py.get_type::<PyDeprecationWarning>(),
-            pyo3::ffi::c_str!("App.focused is a deprecated alias for App.is_foreground; 'focused' refers to element keyboard focus elsewhere in the API"),
-            2,
-        )?;
-        Ok(self.inner_data.states.focused)
+        self.inner_data.states.foreground
     }
 
     /// Create a Locator scoped to this application's accessibility tree.
@@ -2216,7 +2274,7 @@ impl App {
     ///
     /// ``kinds`` keeps only those event kinds (``["announcement",
     /// "focus_changed"]``); a kind this platform never sends raises
-    /// :class:`ActionNotSupportedError` at once rather than never arriving.
+    /// :class:`UnsupportedError` at once rather than never arriving.
     /// ``buffer`` bounds the queue (default 4096 events, oldest dropped
     /// first; see ``Subscription.dropped``).
     #[pyo3(signature = (*, kinds=None, buffer=None))]
@@ -2292,7 +2350,7 @@ impl App {
     /// ``timeout`` seconds (default: the
     /// process-wide default timeout) until some ``web_area`` has a child,
     /// raising ``TimeoutError`` with a diagnosis otherwise. On Linux and
-    /// Windows it raises ``ActionNotSupportedError`` saying what to do
+    /// Windows it raises ``UnsupportedError`` saying what to do
     /// instead: on Linux, launch the app with
     /// ``--force-renderer-accessibility``.
     #[pyo3(signature = (*, timeout=None))]
@@ -2719,7 +2777,7 @@ impl InputSim {
     /// raw `(x, y)` tuple.
     ///
     /// On a Linux Wayland session an `Element` target raises
-    /// `ActionNotSupportedError` (an `Unsupported` error): Wayland clients do
+    /// `UnsupportedError`: Wayland clients do
     /// not know their global position, so accessibility bounds are not screen
     /// coordinates. Use a semantic action (`press`, `focus`) or pass a raw
     /// `(x, y)`.
@@ -3083,7 +3141,7 @@ struct LegendEntry {
     group: usize,
     /// 1-based, and exactly the ``:nth(n)`` argument in `selector`.
     #[pyo3(get)]
-    index: usize,
+    nth: usize,
     /// A selector usable as-is against the same scope the group had.
     #[pyo3(get)]
     selector: String,
@@ -3105,8 +3163,8 @@ struct LegendEntry {
 impl LegendEntry {
     fn __repr__(&self) -> String {
         format!(
-            "LegendEntry(tag={:?}, group={}, index={}, selector={:?}, role={:?}, name={:?})",
-            self.tag, self.group, self.index, self.selector, self.role, self.name,
+            "LegendEntry(tag={:?}, group={}, nth={}, selector={:?}, role={:?}, name={:?})",
+            self.tag, self.group, self.nth, self.selector, self.role, self.name,
         )
     }
 }
@@ -3117,7 +3175,7 @@ impl LegendEntry {
         Self {
             tag: entry.tag,
             group: entry.group,
-            index: entry.index,
+            nth: entry.nth,
             selector: entry.selector,
             role: entry.role,
             name: entry.name,
@@ -3441,7 +3499,7 @@ fn screenshot(
                     width,
                     height,
                 })
-                .ok_or_else(|| to_py_err(xa11y::Error::NoElementBounds))?
+                .ok_or_else(|| to_py_err(xa11y::Error::no_element_bounds()))?
                 .into(),
         ),
         None => rect,
@@ -3555,6 +3613,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_exception::<SelectorNotMatchedError>(m, "SelectorNotMatchedError")?;
     register_exception::<ElementStaleError>(m, "ElementStaleError")?;
     register_exception::<ActionNotSupportedError>(m, "ActionNotSupportedError")?;
+    register_exception::<UnsupportedError>(m, "UnsupportedError")?;
+    m.add("InvalidConfigError", invalid_config_error(m.py())?)?;
+    m.add("NoElementBoundsError", no_element_bounds_error(m.py())?)?;
     register_exception::<TimeoutError>(m, "TimeoutError")?;
     register_exception::<InvalidSelectorError>(m, "InvalidSelectorError")?;
     register_exception::<InvalidActionDataError>(m, "InvalidActionDataError")?;

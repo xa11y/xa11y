@@ -111,6 +111,7 @@ export default defineConfig({
             { label: "Locator & Element", slug: "reference/locator" },
             { label: "Events", slug: "reference/events" },
             { label: "Errors", slug: "reference/errors" },
+            { label: "Compatibility", slug: "reference/compatibility" },
             { label: "CLI", slug: "reference/cli" },
             { label: "Shell surfaces", slug: "reference/shell" },
             { label: "pytest plugin", slug: "reference/pytest" },

@@ -136,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 wait_result?;
             }
         }
-        Err(Error::TextValueNotSupported) => {
+        Err(Error::TextValueNotSupported { .. }) => {
             println!(
                 "note: set_value not supported by this provider (e.g. Linux AT-SPI on AccessKit)"
             );

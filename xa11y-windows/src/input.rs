@@ -133,19 +133,23 @@ impl WindowsInputProvider {
     }
 
     fn down_locked(&self, dpi: &crate::dpi::DpiScope, button: MouseButton) -> Result<()> {
-        let (down, _) = button_down_up(button);
+        let (down, _) = button_down_up(button)?;
         self.send_locked(dpi, &[mouse_input(down, 0, 0, 0)], Target::PointerHere)?;
-        self.buttons_down
-            .fetch_or(button_bit(button), std::sync::atomic::Ordering::AcqRel);
+        self.buttons_down.fetch_or(
+            u32::from(button.held_bit()),
+            std::sync::atomic::Ordering::AcqRel,
+        );
         Ok(())
     }
 
     fn up_locked(&self, dpi: &crate::dpi::DpiScope, button: MouseButton) -> Result<()> {
-        let (_, up) = button_down_up(button);
+        let (_, up) = button_down_up(button)?;
         let sent = self.send_locked(dpi, &[mouse_input(up, 0, 0, 0)], Target::Unchecked);
         if sent.is_ok() {
-            self.buttons_down
-                .fetch_and(!button_bit(button), std::sync::atomic::Ordering::AcqRel);
+            self.buttons_down.fetch_and(
+                !u32::from(button.held_bit()),
+                std::sync::atomic::Ordering::AcqRel,
+            );
         }
         sent
     }
@@ -158,8 +162,10 @@ impl WindowsInputProvider {
     ) -> Result<()> {
         match outcome {
             Ok(()) => {
-                self.buttons_down
-                    .fetch_and(!button_bit(button), std::sync::atomic::Ordering::AcqRel);
+                self.buttons_down.fetch_and(
+                    !u32::from(button.held_bit()),
+                    std::sync::atomic::Ordering::AcqRel,
+                );
                 Ok(())
             }
             Err((error, sent)) => {
@@ -167,11 +173,15 @@ impl WindowsInputProvider {
                     // A short paired batch may have posted only the down.
                     // Mark ownership before cleanup, and retain it if up
                     // fails. Never replace the original native failure.
-                    self.buttons_down
-                        .fetch_or(button_bit(button), std::sync::atomic::Ordering::AcqRel);
+                    self.buttons_down.fetch_or(
+                        u32::from(button.held_bit()),
+                        std::sync::atomic::Ordering::AcqRel,
+                    );
                     if release().is_ok() {
-                        self.buttons_down
-                            .fetch_and(!button_bit(button), std::sync::atomic::Ordering::AcqRel);
+                        self.buttons_down.fetch_and(
+                            !u32::from(button.held_bit()),
+                            std::sync::atomic::Ordering::AcqRel,
+                        );
                     }
                 }
                 Err(error)
@@ -461,6 +471,9 @@ fn vk_for(key: &Key) -> Result<(VIRTUAL_KEY, bool)> {
             (vk, false)
         }
         Key::Char(c) => (vk_for_char(*c)?, false),
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => return Err(Error::unsupported(format!("key {key:?} on this platform"))),
     };
     Ok(v)
 }
@@ -528,12 +541,10 @@ fn vk_on_active_layout(c: char) -> Result<VIRTUAL_KEY> {
     let mut units = [0u16; 2];
     let encoded = c.encode_utf16(&mut units);
     if encoded.len() != 1 {
-        return Err(Error::Unsupported {
-            feature: format!(
-                "Key::Char('{c}') is outside the Basic Multilingual Plane, so no key on a \
+        return Err(Error::unsupported(format!(
+            "Key::Char('{c}') is outside the Basic Multilingual Plane, so no key on a \
                  Windows layout produces it; use Keyboard::type_text"
-            ),
-        });
+        )));
     }
     // SAFETY: plain Win32 calls; a null foreground window yields thread id 0,
     // which GetKeyboardLayout reads as the calling thread. With no foreground
@@ -557,12 +568,10 @@ fn vk_on_active_layout(c: char) -> Result<VIRTUAL_KEY> {
 /// key of its own.
 fn decode_vk_scan(c: char, scan: i16, layout: usize) -> Result<VIRTUAL_KEY> {
     if scan == -1 {
-        return Err(Error::Unsupported {
-            feature: format!(
-                "Key::Char('{c}') is on no key of the active keyboard layout \
+        return Err(Error::unsupported(format!(
+            "Key::Char('{c}') is on no key of the active keyboard layout \
                  (HKL {layout:#x}); use Keyboard::type_text for arbitrary characters"
-            ),
-        });
+        )));
     }
     let [vk, shift_state] = (scan as u16).to_le_bytes();
     if shift_state != 0 {
@@ -579,32 +588,29 @@ fn decode_vk_scan(c: char, scan: i16, layout: usize) -> Result<VIRTUAL_KEY> {
         if needs.is_empty() {
             needs.push("a layout-specific modifier");
         }
-        return Err(Error::Unsupported {
-            feature: format!(
-                "Key::Char('{c}') needs {} on the active keyboard layout (HKL {layout:#x}), \
+        return Err(Error::unsupported(format!(
+            "Key::Char('{c}') needs {} on the active keyboard layout (HKL {layout:#x}), \
                  so it is not a key of its own there; chord the base key with those \
                  modifiers, or use Keyboard::type_text",
-                needs.join("+")
-            ),
-        });
+            needs.join("+")
+        )));
     }
     Ok(VIRTUAL_KEY(u16::from(vk)))
 }
 
-fn button_down_up(button: MouseButton) -> (u32, u32) {
-    match button {
+fn button_down_up(button: MouseButton) -> Result<(u32, u32)> {
+    Ok(match button {
         MouseButton::Left => (MOUSEEVENTF_LEFTDOWN.0, MOUSEEVENTF_LEFTUP.0),
         MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN.0, MOUSEEVENTF_RIGHTUP.0),
         MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN.0, MOUSEEVENTF_MIDDLEUP.0),
-    }
-}
-
-fn button_bit(button: MouseButton) -> u32 {
-    match button {
-        MouseButton::Left => 1,
-        MouseButton::Right => 2,
-        MouseButton::Middle => 4,
-    }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "mouse button {button:?} on this platform"
+            )))
+        }
+    })
 }
 
 #[cfg(test)]
@@ -660,7 +666,7 @@ mod partial_click_tests {
             .unwrap_err();
         assert!(!provider.pointer_buttons_down());
         provider.buttons_down.store(
-            button_bit(MouseButton::Right),
+            u32::from(MouseButton::Right.held_bit()),
             std::sync::atomic::Ordering::Release,
         );
         provider
@@ -756,9 +762,9 @@ impl InputProvider for WindowsInputProvider {
         }
         let dpi = crate::dpi::DpiScope::enter()?;
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (down, up) = button_down_up(button)?;
         self.validate_point(&dpi, at)?;
         self.move_locked(&dpi, at)?;
-        let (down, up) = button_down_up(button);
         for _ in 0..count {
             // A preflight refusal posts nothing and must not alter held state.
             self.preflight(&dpi, Target::PointerAt(at))?;
@@ -1060,9 +1066,9 @@ mod tests {
             let mut submitted = Vec::new();
             let error = submit_typed_events(typed_events("abc"), |event| {
                 if submitted.len() == accepted {
-                    return Err(Error::PermissionDenied {
-                        instructions: "foreground window requires elevation".into(),
-                    });
+                    return Err(Error::permission_denied(
+                        "foreground window requires elevation",
+                    ));
                 }
                 submitted.push(event);
                 Ok(())

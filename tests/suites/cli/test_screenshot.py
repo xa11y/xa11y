@@ -146,8 +146,8 @@ def test_annotate_legend_json_is_parseable(run_cli, app_pid, tmp_path):
     assert isinstance(doc["truncated"], int)
     for entry in doc["legend"]:
         # The round trip the feature exists for.
-        assert entry["selector"] == f"button:nth({entry['index']})"
-        assert entry["tag"] == f"A{entry['index']}"
+        assert entry["selector"] == f"button:nth({entry['nth']})"
+        assert entry["tag"] == f"A{entry['nth']}"
         assert entry["group"] == 1
         assert set(entry["bounds"]) == {"x", "y", "width", "height"}
     for omission in doc["omitted"]:
@@ -170,7 +170,7 @@ def test_repeated_annotate_makes_two_groups(run_cli, app_pid, tmp_path):
     assert doc["groups"][0]["color"] != doc["groups"][1]["color"]
     for entry in doc["legend"]:
         letter = "A" if entry["group"] == 1 else "B"
-        assert entry["tag"] == f"{letter}{entry['index']}"
+        assert entry["tag"] == f"{letter}{entry['nth']}"
 
 
 def test_annotate_without_a_target_is_a_usage_error(run_cli, tmp_path):

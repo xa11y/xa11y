@@ -502,11 +502,10 @@ impl std::fmt::Display for StaleReason {
 /// Structured error type for xa11y operations.
 /// Designed to be informative across FFI boundaries.
 ///
-/// Construct [`SelectorNotMatched`](Error::SelectorNotMatched),
-/// [`Timeout`](Error::Timeout) and
-/// [`InvalidActionData`](Error::InvalidActionData) through
-/// [`Error::selector_not_matched`] / [`Error::timeout`] /
-/// [`Error::invalid_action_data`] and attach context with [`Error::diagnose`] — see the
+/// Every variant is `#[non_exhaustive]` too, so an error can gain context in a
+/// minor release. Build one with its constructor
+/// ([`Error::timeout`], [`Error::unsupported`], ...), match one with a
+/// trailing `..`, and attach context with [`Error::diagnose`] — see the
 /// [module docs](self) for the diagnosis pattern.
 ///
 /// `#[non_exhaustive]`: new failure modes arrive with every backend and
@@ -521,6 +520,7 @@ impl std::fmt::Display for StaleReason {
 pub enum Error {
     /// Accessibility permissions not granted.
     #[error("Permission denied: {instructions}")]
+    #[non_exhaustive]
     PermissionDenied { instructions: String },
 
     /// The target application advertises an accessibility tree but its
@@ -528,6 +528,7 @@ pub enum Error {
     /// (Chromium/Electron on Linux without `--force-renderer-accessibility`,
     /// for example).
     #[error("Accessibility not enabled for {app}: {instructions}")]
+    #[non_exhaustive]
     AccessibilityNotEnabled { app: String, instructions: String },
 
     /// No element matched the selector.
@@ -535,6 +536,7 @@ pub enum Error {
     /// Doubles as the "not yet" retry signal inside poll loops, so bare
     /// construction stays cheap; terminal sites attach a [`Diagnosis`].
     #[error("No element matched selector: {selector}{}", diagnosis_suffix(.diagnosis))]
+    #[non_exhaustive]
     SelectorNotMatched {
         selector: String,
         diagnosis: Option<Box<Diagnosis>>,
@@ -549,6 +551,7 @@ pub enum Error {
     /// all the provider still has); `reason` says why it is stale. Re-resolve
     /// with a selector to act on whatever is there now.
     #[error("Element stale ({reason}): {element}")]
+    #[non_exhaustive]
     ElementStale {
         /// Why the element is stale: removed from the tree, its process
         /// exited or restarted, its identity changed, or its handle was
@@ -562,10 +565,12 @@ pub enum Error {
 
     /// The requested action is not supported by this element.
     #[error("Action {action} not supported on {role}")]
+    #[non_exhaustive]
     ActionNotSupported { action: String, role: Role },
 
     /// Text value input is not supported for this element on this platform.
     #[error("Text value input not supported for this element")]
+    #[non_exhaustive]
     TextValueNotSupported,
 
     /// A wait operation exceeded its timeout.
@@ -573,6 +578,7 @@ pub enum Error {
     /// Always carries what the wait was for via its [`Diagnosis`] — a bare
     /// "Timeout after Ns" tells the consumer nothing actionable (tenet 6).
     #[error("Timeout after {elapsed:.1?}{}", diagnosis_suffix(.diagnosis))]
+    #[non_exhaustive]
     Timeout {
         elapsed: std::time::Duration,
         diagnosis: Option<Box<Diagnosis>>,
@@ -580,6 +586,7 @@ pub enum Error {
 
     /// The selector string could not be parsed.
     #[error("Invalid selector '{selector}': {message}")]
+    #[non_exhaustive]
     InvalidSelector { selector: String, message: String },
 
     /// Invalid argument to an action method.
@@ -589,6 +596,7 @@ pub enum Error {
     /// in the argument alone: an off-display pointer target carries
     /// [`Diagnosis::pointer_target`], the geometry it was checked against.
     #[error("Invalid action data: {message}{}", diagnosis_suffix(.diagnosis))]
+    #[non_exhaustive]
     InvalidActionData {
         message: String,
         diagnosis: Option<Box<Diagnosis>>,
@@ -600,6 +608,7 @@ pub enum Error {
     /// when the check knew it, so a range made stale by an edit says how long
     /// the text is now.
     #[error("Invalid text range {start}..{end}{}: {message}", length.map(|l| format!(" (text length {l})")).unwrap_or_default())]
+    #[non_exhaustive]
     InvalidTextRange {
         /// Start of the rejected range, in UTF-16 code units. 0-based.
         start: u32,
@@ -617,23 +626,25 @@ pub enum Error {
     /// Process-wide configuration is invalid (e.g. an unparsable
     /// `XA11Y_DEFAULT_TIMEOUT` environment variable).
     #[error("Invalid configuration: {message}")]
+    #[non_exhaustive]
     InvalidConfig { message: String },
 
     /// The element has no bounds (e.g. an off-screen or virtual node), so a
     /// screen point can't be computed for input simulation.
     #[error("Element has no bounds")]
+    #[non_exhaustive]
     NoElementBounds,
 
     /// The requested operation has no implementation on this platform/session
     /// (e.g. pointer warp on Wayland without a portal grant).
     #[error("Unsupported: {feature}")]
+    #[non_exhaustive]
     Unsupported { feature: String },
 
     /// A platform-specific error occurred.
     ///
-    /// Construct through [`Error::platform`]: the variant is
-    /// `#[non_exhaustive]`, so it can grow context without breaking every
-    /// backend that reports one. Match it with `Error::Platform { code, .. }`.
+    /// Construct through [`Error::platform`]; match it with
+    /// `Error::Platform { code, .. }`.
     #[error("Platform error ({code}): {message}{}", diagnosis_suffix(.diagnosis))]
     #[non_exhaustive]
     Platform {
@@ -678,6 +689,85 @@ impl Error {
             code,
             message: message.into(),
             diagnosis: None,
+        }
+    }
+
+    /// Construct an [`Error::PermissionDenied`]. `instructions` says how to
+    /// grant the permission.
+    pub fn permission_denied(instructions: impl Into<String>) -> Self {
+        Self::PermissionDenied {
+            instructions: instructions.into(),
+        }
+    }
+
+    /// Construct an [`Error::AccessibilityNotEnabled`] for `app`.
+    /// `instructions` says how to turn its accessibility bridge on.
+    pub fn accessibility_not_enabled(
+        app: impl Into<String>,
+        instructions: impl Into<String>,
+    ) -> Self {
+        Self::AccessibilityNotEnabled {
+            app: app.into(),
+            instructions: instructions.into(),
+        }
+    }
+
+    /// Construct an [`Error::ActionNotSupported`]: an element of `role` does
+    /// not offer `action`.
+    pub fn action_not_supported(action: impl Into<String>, role: Role) -> Self {
+        Self::ActionNotSupported {
+            action: action.into(),
+            role,
+        }
+    }
+
+    /// Construct an [`Error::InvalidSelector`]. `message` says what about
+    /// `selector` could not be parsed.
+    pub fn invalid_selector(selector: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::InvalidSelector {
+            selector: selector.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Construct an [`Error::InvalidTextRange`]. Offsets and `length` are
+    /// 0-based UTF-16 code units; `message` says which rule the range broke.
+    pub fn invalid_text_range(
+        start: u32,
+        end: u32,
+        length: Option<u32>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::InvalidTextRange {
+            start,
+            end,
+            length,
+            message: message.into(),
+        }
+    }
+
+    /// Construct an [`Error::InvalidConfig`].
+    pub fn invalid_config(message: impl Into<String>) -> Self {
+        Self::InvalidConfig {
+            message: message.into(),
+        }
+    }
+
+    /// Construct an [`Error::TextValueNotSupported`].
+    pub fn text_value_not_supported() -> Self {
+        Self::TextValueNotSupported
+    }
+
+    /// Construct an [`Error::NoElementBounds`].
+    pub fn no_element_bounds() -> Self {
+        Self::NoElementBounds
+    }
+
+    /// Construct an [`Error::Unsupported`]. `feature` names what this
+    /// platform or session cannot do, and why where that is known.
+    pub fn unsupported(feature: impl Into<String>) -> Self {
+        Self::Unsupported {
+            feature: feature.into(),
         }
     }
 

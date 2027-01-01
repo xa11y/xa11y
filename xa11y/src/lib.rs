@@ -148,9 +148,8 @@ pub fn capabilities_for_backend(
         Some(p) => Capabilities::for_platform(p, os_version)?,
         None => match os_version {
             Some(v) => Capabilities::for_platform(
-                Platform::current().ok_or_else(|| Error::Unsupported {
-                    feature: "capabilities on this operating system".into(),
-                })?,
+                Platform::current()
+                    .ok_or_else(|| Error::unsupported("capabilities on this operating system"))?,
                 Some(v),
             )?,
             None => Capabilities::current()?,
@@ -348,7 +347,7 @@ pub fn screenshot_region(rect: impl Into<CaptureRegion>) -> Result<Screenshot> {
 /// Returns [`Error::NoElementBounds`] if the element has no bounds. The target
 /// window is **not** raised or activated — see the `screenshot` module docs.
 pub fn screenshot_element(element: &Element) -> Result<Screenshot> {
-    let rect = element.bounds.ok_or(Error::NoElementBounds)?;
+    let rect = element.bounds.ok_or(Error::no_element_bounds())?;
     screenshot_region(rect)
 }
 
@@ -399,7 +398,7 @@ pub const MAX_ANNOTATIONS: usize = 100;
 /// Each locator is one **group**: it gets one palette colour
 /// (`ANNOTATION_PALETTE[(group - 1) % 7]`, cycling past the seventh) and one
 /// tag letter, so `groups[1]`'s third match is tagged `B3` and its legend
-/// entry reads `group = 2, index = 3`.
+/// entry reads `group = 2, nth = 3`.
 ///
 /// Every group must be **scoped to an application** — `app.locator(..)`, or
 /// anything derived from one. A rootless locator (`xa11y::locator("button")`)
@@ -586,7 +585,7 @@ fn reconcile_skipped(
 #[derive(Debug)]
 struct Resolved {
     group: usize,
-    index: usize,
+    nth: usize,
     selector: String,
     role: String,
     name: Option<String>,
@@ -610,19 +609,14 @@ fn resolve_groups(groups: &[Locator]) -> Result<(Vec<Resolved>, usize)> {
         let scheme = numbering_scheme(base)?;
         let elements = locator.elements()?;
 
-        // `elements()` ignores the locator's own `nth`, so a caller who wrote
-        // `app.locator("button").first()` would otherwise get every button
-        // boxed. Honour it: the selection is what the locator says it is.
-        let selected: Vec<usize> = match locator.nth_index() {
-            // Out of range is not an error here: `elements()` already returned
-            // everything the selector matched, and a locator asking for a
-            // match that does not exist simply annotates nothing. See
-            // "Groups that describe nothing" on `screenshot_annotated`.
-            Some(k) => (0..elements.len()).filter(|&i| i == k).collect(),
-            None => (0..elements.len()).collect(),
-        };
+        // `elements()` honours the locator's own `nth`, so an indexed group
+        // holds at most one element. Its entry is still numbered by its place
+        // among all the matches, because that is what `:nth(n)` resolves to.
+        // Out of range is not an error: it annotates nothing. See "Groups
+        // that describe nothing" on `screenshot_annotated`.
+        let first_index = locator.nth_index().unwrap_or(0);
 
-        for i in selected {
+        for (i, element) in (first_index..).zip(&elements) {
             if out.len() >= MAX_ANNOTATIONS {
                 // Counted, not described — and deliberately before
                 // `entry_at`, so the cap bounds the selector building too
@@ -630,11 +624,10 @@ fn resolve_groups(groups: &[Locator]) -> Result<(Vec<Resolved>, usize)> {
                 truncated += 1;
                 continue;
             }
-            let element = &elements[i];
-            let (index, selector) = entry_at(base, scheme, i);
+            let (nth, selector) = entry_at(base, scheme, i);
             out.push(Resolved {
                 group,
-                index,
+                nth,
                 selector,
                 role: element.role.to_snake_case().to_string(),
                 name: element.name.clone(),
@@ -669,9 +662,9 @@ fn require_scoped(locator: &Locator, base: &str) -> Result<()> {
     if locator.root().is_some() {
         return Ok(());
     }
-    Err(Error::InvalidSelector {
-        selector: base.to_string(),
-        message: format!(
+    Err(Error::invalid_selector(
+        base.to_string(),
+        format!(
             "annotation groups must be scoped to an application: a rootless locator is \
              resolved once per application and the results concatenated, so the `:nth(n)` \
              every legend entry carries would count within one application while the legend \
@@ -679,7 +672,7 @@ fn require_scoped(locator: &Locator, base: &str) -> Result<()> {
              element than the box beside it. Scope the group, e.g. \
              `app.locator({base:?})`"
         ),
-    })
+    ))
 }
 
 /// Validate `base` as an annotation selector and return how its matches are
@@ -693,15 +686,15 @@ fn require_scoped(locator: &Locator, base: &str) -> Result<()> {
 fn numbering_scheme(base: &str) -> Result<Option<usize>> {
     let group = SelectorGroup::parse(base)?;
     if group.clauses.len() > 1 {
-        return Err(Error::InvalidSelector {
-            selector: base.to_string(),
-            message: format!(
+        return Err(Error::invalid_selector(
+            base.to_string(),
+            format!(
                 "annotation selectors cannot be comma-separated alternations: every legend \
                  entry names one element as `<selector>:nth(n)`, and `{base}:nth(n)` would \
                  bind to the last clause alone. Pass one annotation group per clause — each \
                  then also gets its own colour"
             ),
-        });
+        ));
     }
 
     // A trailing `:nth(k)` has already collapsed the match set to that one
@@ -765,11 +758,11 @@ fn plan_annotations(
         match drawable {
             Ok(bounds) => {
                 // The entry owns the tag — `LegendEntry::new` derives it from
-                // the same group/index pair, so the box and its legend line
+                // the same group/nth pair, so the box and its legend line
                 // cannot disagree about what is drawn in it.
                 let entry = LegendEntry::new(
                     r.group,
-                    r.index,
+                    r.nth,
                     r.selector.clone(),
                     r.role.clone(),
                     r.name.clone(),
@@ -869,12 +862,10 @@ pub fn provider_for_backend(backend: &str) -> Result<Arc<dyn Provider>> {
 fn create_provider_for_backend(source: &str) -> Result<Box<dyn Provider>> {
     #[cfg(not(target_os = "windows"))]
     if source != "native" {
-        return Err(Error::Unsupported {
-            feature: format!(
-                "accessibility source {source:?} is unavailable on {}; use native",
-                std::env::consts::OS
-            ),
-        });
+        return Err(Error::unsupported(format!(
+            "accessibility source {source:?} is unavailable on {}; use native",
+            std::env::consts::OS
+        )));
     }
 
     #[cfg(target_os = "macos")]
@@ -942,7 +933,7 @@ mod app_ext {
         /// Resolve the application that currently holds the system foreground,
         /// using the global singleton provider, polling until one exists or
         /// `timeout` elapses. Pass `Duration::ZERO` for a single attempt with
-        /// no waiting. Unlike [`find`](Self::find) with a `|d| d.states.focused`
+        /// no waiting. Unlike [`find`](Self::find) with a `|d| d.states.foreground`
         /// predicate, this queries the platform foreground mechanism directly,
         /// so the result is the foreground *process*'s Application node — not
         /// the exact window holding the foreground; on Windows that is the
@@ -1081,11 +1072,11 @@ mod annotated_tests {
         }
     }
 
-    fn resolved(group: usize, index: usize, bounds: Option<Rect>) -> Resolved {
+    fn resolved(group: usize, nth: usize, bounds: Option<Rect>) -> Resolved {
         Resolved {
             group,
-            index,
-            selector: format!("button:nth({index})"),
+            nth,
+            selector: format!("button:nth({nth})"),
             role: "button".to_string(),
             name: Some("Back".to_string()),
             bounds,
@@ -1332,9 +1323,7 @@ mod annotated_tests {
     }
 
     fn unsupported_in_fixture() -> Error {
-        Error::Unsupported {
-            feature: "TwoAppProvider is a read-only tree fixture".to_string(),
-        }
+        Error::unsupported("TwoAppProvider is a read-only tree fixture")
     }
 
     fn names(elements: &[Element]) -> Vec<String> {
@@ -1399,7 +1388,9 @@ mod annotated_tests {
         let err = entry_numbering("button, text_field", 2)
             .expect_err("an alternation cannot produce a round-tripping :nth");
         match err {
-            Error::InvalidSelector { selector, message } => {
+            Error::InvalidSelector {
+                selector, message, ..
+            } => {
                 assert_eq!(selector, "button, text_field");
                 assert!(
                     message.contains("one annotation group per clause"),
@@ -1428,8 +1419,8 @@ mod annotated_tests {
         assert!(all.len() >= 2, "fixture must have several buttons");
 
         let numbering = entry_numbering("button", all.len()).expect("numbering");
-        for (i, (index, selector)) in numbering.iter().enumerate() {
-            assert_eq!(*index, i + 1);
+        for (i, (nth, selector)) in numbering.iter().enumerate() {
+            assert_eq!(*nth, i + 1);
             let resolved = Locator::new(Arc::clone(&provider), Some(root.clone()), selector)
                 .element()
                 .unwrap_or_else(|e| panic!("{selector} must resolve: {e}"));
@@ -1449,15 +1440,15 @@ mod annotated_tests {
         assert_eq!(truncated, 0);
 
         let buttons: Vec<_> = out.iter().filter(|r| r.group == 1).collect();
-        assert_eq!(buttons[0].index, 1);
+        assert_eq!(buttons[0].nth, 1);
         assert_eq!(buttons[0].selector, "button:nth(1)");
         assert_eq!(buttons[0].role, "button");
-        assert_eq!(buttons[1].index, 2);
+        assert_eq!(buttons[1].nth, 2);
         assert_eq!(buttons[1].selector, "button:nth(2)");
 
         let fields: Vec<_> = out.iter().filter(|r| r.group == 2).collect();
         assert_eq!(fields.len(), 1);
-        assert_eq!(fields[0].index, 1);
+        assert_eq!(fields[0].nth, 1);
         assert_eq!(fields[0].selector, "text_field:nth(1)");
         assert_eq!(fields[0].name.as_deref(), Some("Search"));
     }
@@ -1487,7 +1478,7 @@ mod annotated_tests {
         let (out, truncated) = resolve_groups(&[locator("button").nth(2)]).expect("resolve");
         assert_eq!(truncated, 0);
         assert_eq!(out.len(), 1, "nth(2) selects one element, not all of them");
-        assert_eq!(out[0].index, 2);
+        assert_eq!(out[0].nth, 2);
         assert_eq!(out[0].selector, "button:nth(2)");
         assert_eq!(out[0].name.as_deref(), Some("Forward"));
     }
@@ -1576,7 +1567,9 @@ mod annotated_tests {
         let err = resolve_groups(&[Locator::new(provider, None, "button")])
             .expect_err("a rootless group cannot produce a round-tripping selector");
         match err {
-            Error::InvalidSelector { selector, message } => {
+            Error::InvalidSelector {
+                selector, message, ..
+            } => {
                 assert_eq!(selector, "button");
                 assert!(
                     message.contains("scoped to an application"),
@@ -1672,7 +1665,7 @@ mod annotated_tests {
         assert_eq!(legend.len(), 1);
         assert_eq!(legend[0].tag, "B7");
         assert_eq!(legend[0].group, 2);
-        assert_eq!(legend[0].index, 7);
+        assert_eq!(legend[0].nth, 7);
         assert_eq!(legend[0].bounds, rect(10, 20, 30, 40));
     }
 
@@ -1789,7 +1782,7 @@ mod annotated_tests {
         draw_and_reconcile(&shot, &physical, &mut legend, &mut omitted).expect("annotate");
 
         assert_eq!(legend.len(), 1);
-        assert_eq!(legend[0].index, 2);
+        assert_eq!(legend[0].nth, 2);
         assert_eq!(omitted.len(), 2);
         assert!(omitted
             .iter()
@@ -1811,7 +1804,7 @@ mod annotated_tests {
         let json: serde_json::Value =
             serde_json::to_value(&legend[0]).expect("a legend entry must serialize");
         for key in [
-            "tag", "group", "index", "selector", "role", "name", "bounds", "color",
+            "tag", "group", "nth", "selector", "role", "name", "bounds", "color",
         ] {
             assert!(json.get(key).is_some(), "missing {key} in {json}");
         }
@@ -1831,9 +1824,7 @@ mod cached_error_tests {
         let mut init = || {
             attempts += 1;
             if attempts == 1 {
-                Err(Error::PermissionDenied {
-                    instructions: "grant Accessibility".to_string(),
-                })
+                Err(Error::permission_denied("grant Accessibility"))
             } else {
                 Ok(42)
             }
@@ -1860,9 +1851,7 @@ mod cached_error_tests {
     fn a_construction_error_keeps_its_variant() {
         let cell: Mutex<Option<()>> = Mutex::new(None);
         let err = cached(&cell, || {
-            Err(Error::PermissionDenied {
-                instructions: "grant Accessibility".to_string(),
-            })
+            Err(Error::permission_denied("grant Accessibility"))
         })
         .expect_err("the cached construction error must come back out");
         assert!(

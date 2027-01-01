@@ -96,9 +96,9 @@ fn length(t: &AccessibleText) -> Result<u32> {
 }
 fn substring(t: &AccessibleText, start: u32, end: u32) -> Result<String> {
     if end.saturating_sub(start) > 1024 * 1024 {
-        return Err(Error::Unsupported {
-            feature: "IA2 text read exceeds 1 Mi UTF-16 units; page the read".into(),
-        });
+        return Err(Error::unsupported(
+            "IA2 text read exceeds 1 Mi UTF-16 units; page the read",
+        ));
     }
     let mut value = BSTR::default();
     unsafe {
@@ -128,12 +128,9 @@ fn read(t: &AccessibleText, r: TextRange) -> Result<String> {
         },
     )
     .map_err(|error| match error {
-        Error::InvalidTextRange { message, .. } => Error::InvalidTextRange {
-            start: r.start,
-            end: r.end,
-            length: Some(len),
-            message,
-        },
+        Error::InvalidTextRange { message, .. } => {
+            Error::invalid_text_range(r.start, r.end, Some(len), message)
+        }
         error => error,
     })
 }
@@ -289,6 +286,13 @@ impl State {
             TextUnit::Word => 1,
             TextUnit::Paragraph => 3,
             TextUnit::Line => 4,
+            // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+            // before this can ship.
+            _ => {
+                return Err(Error::unsupported(format!(
+                    "text unit {unit:?} on this platform"
+                )))
+            }
         };
         let mut start = 0;
         let mut end = 0;
@@ -306,9 +310,9 @@ impl State {
         available(status, "IA2 text boundary")?;
         let mut range = checked_range(start, end, len)?;
         if value.len() > 1024 * 1024 {
-            return Err(Error::Unsupported {
-                feature: "IA2 text boundary exceeds 1 Mi UTF-16 units".into(),
-            });
+            return Err(Error::unsupported(
+                "IA2 text boundary exceeds 1 Mi UTF-16 units",
+            ));
         }
         if matches!(unit, TextUnit::Line | TextUnit::Paragraph) {
             let observed = substring(&t, range.start, range.end.saturating_add(2).min(len))?;
@@ -326,12 +330,12 @@ impl State {
         // A run is the one holding the character at `offset`, so there must
         // be one: the end of the text is refused, as on Linux and macOS.
         if offset >= len {
-            return Err(Error::InvalidTextRange {
-                start: offset,
-                end: offset,
-                length: Some(len),
-                message: "no text at or after this offset".to_string(),
-            });
+            return Err(Error::invalid_text_range(
+                offset,
+                offset,
+                Some(len),
+                "no text at or after this offset",
+            ));
         }
         // Refuses an offset that splits a surrogate pair.
         read(
@@ -379,9 +383,9 @@ impl State {
         let t = text(&self.node(e)?, e)?;
         check_in_bounds(r, length(&t)?)?;
         if r.len() > 4096 {
-            return Err(Error::Unsupported {
-                feature: "IA2 geometry is limited to 4096 UTF-16 units per rendered line".into(),
-            });
+            return Err(Error::unsupported(
+                "IA2 geometry is limited to 4096 UTF-16 units per rendered line",
+            ));
         }
         let observed = read(&t, r)?;
         let mut scalar_offsets = Vec::new();
@@ -635,11 +639,9 @@ impl State {
                     HeaderKind::Column => (step, line),
                     HeaderKind::Row => (line, step),
                 };
-                let object = table_cell(&t, row, column)?.ok_or_else(|| Error::Unsupported {
-                    feature: format!(
+                let object = table_cell(&t, row, column)?.ok_or_else(|| Error::unsupported(format!(
                         "IA2 table-wide {line_name} header discovery: the table reports no cell at row {row}, column {column}; read headers per cell with cell_headers"
-                    ),
-                })?;
+                    )))?;
                 // A role string is not a ROLE_SYSTEM_*HEADER id, so such a
                 // cell is not a header.
                 let role =
@@ -711,9 +713,7 @@ fn table_cell(t: &AccessibleTable2, row: usize, column: usize) -> Result<Option<
 fn available(status: windows::core::HRESULT, feature: &str) -> Result<()> {
     status.ok().map_err(native)?;
     if status == windows::Win32::Foundation::S_FALSE {
-        return Err(Error::Unsupported {
-            feature: feature.into(),
-        });
+        return Err(Error::unsupported(feature));
     }
     Ok(())
 }

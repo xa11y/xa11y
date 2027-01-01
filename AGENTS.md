@@ -100,6 +100,20 @@ Integration tests use shared helpers from `xa11y/tests/integ/mod.rs`:
 
 7. **Callers provide geometry.** Preserve fractional coordinates through transforms and round for the operation only at the native boundary.
 
+8. **Public types are open unless their domain is closed.** A public struct, enum, or struct variant is `#[non_exhaustive]` unless the complete set of its members is known and cannot change. From 1.0 this decides whether growth is a minor release or a major one.
+
+   Closed means the domain itself is finite: `Toggled` (off, on, mixed), `Point` (x, y), `HeaderKind` (a table has two axes). "These are all the ones we support" and "I can't think of another" are open. When in doubt, choose open: closing a type later is compatible, opening it is not.
+
+   "A backend must translate every variant" is a reason for a guard, not for a closed type. List the backend's file under `[[types.variant_coverage]]`, which fails the check when a variant is not named there.
+
+   **Anti-patterns that violate this tenet:**
+   - An exhaustive public enum whose stated reason is that growth should break our own backends. It breaks every caller's build along with them.
+   - A `#[non_exhaustive]` struct with no constructor. Nobody outside the crate can build it.
+   - A struct variant left closed inside a `#[non_exhaustive]` enum. The attribute on the enum covers new variants, not new fields.
+   - A `_` arm in a backend that guesses. It returns `Error::unsupported`, naming the variant.
+
+   Mechanics and the exceptions for internal types are under [Public API Extensibility](#public-api-extensibility).
+
 ### Breaking a tenet
 
 These tenets are firm defaults, not absolutes. If a situation genuinely requires breaking one:
@@ -277,7 +291,7 @@ does not reach them.
 | | `pytest-xa11y/` | `strands-xa11y/` |
 |---|---|---|
 | What it is | pytest fixtures, markers, failure diagnostics | a `use_desktop` tool for [Strands](https://strandsagents.com) agents |
-| xa11y dependency | a floor (`>=0.13.0`) | a bounded minor range (`>=0.13.0,<0.18.0`) |
+| xa11y dependency | a floor (`>=0.13.0`) | a bounded range (`>=0.13.0,<0.19.0`) |
 | Tests need a desktop? | no — `App.find` is faked | no — the whole `xa11y` module is faked |
 | CI | rides along in the `python` job | `strands` matrix; lint and packaging share Python 3.10 |
 | Release notes | `RELEASING.md` in the package | `RELEASING.md` in the package |
@@ -320,31 +334,46 @@ either carries `#[non_exhaustive]` or an `#[allow(..., reason = "...")]` naming
 the closed domain that makes growth impossible. This is the same discipline the
 parity allowlist applies at the bindings boundary, one level down.
 
-**Default to `#[non_exhaustive]`.** Take the `allow` when the type is a closed
-domain in the mathematical sense — `Rect` (an origin and a size), `Point`,
-`ScrollDelta`, `Toggled` (off/on/indeterminate), `RecvStatus`
+**Default to `#[non_exhaustive]`** (tenet 8). Take the `allow` when the type is a
+closed domain in the mathematical sense — `Rect` (an origin and a size),
+`Point`, `ScrollDelta`, `Toggled` (off/on/indeterminate), `RecvStatus`
 (value/timeout/disconnected). "I can't think of a new field right now" is not a
 closed domain.
 
-**Capability enums are the second reason to stay exhaustive, and it is not
-about closedness.** If a backend must translate every variant into an OS
-primitive, growth *should* break the build: the compile error in each backend
-is the only thing that forces a per-platform decision. `#[non_exhaustive]`
-converts that into a `_` arm and a runtime `Error::Unsupported` from a library
-whose type system advertises the capability — strictly worse than a build
-failure at the point the variant is added.
+Clippy does not look at variants, so `check-bindings-parity` does: a struct
+variant of a `#[non_exhaustive]` enum must carry the attribute itself, or be
+listed under `[types] closed_variants` with a reason. An open variant cannot be
+built from another crate, so it needs a constructor (`Error::timeout`,
+`Error::unsupported`). The field-less `Error` variants carry it too, because an
+error is likely to gain context later. Match it with a trailing `..`.
 
-The test is "does a new variant require work in another crate?"
+### What it costs
+
+| | Caller | Us |
+|---|---|---|
+| Open enum | A `_` arm when matching. Naming a variant is unaffected, so an enum callers only pass in (`Key`, `MouseButton`) costs them nothing. | The compiler accepts an unmapped variant in a backend or binding. `[[types.variant_coverage]]` is the replacement guard. |
+| Open struct variant | `..` in patterns, a constructor instead of a literal. | One constructor per variant. |
+| Open struct | No literals, no functional update, no exhaustive destructuring. | A constructor or setters, and a `Parts` twin where completeness matters. |
+
+Structs are where the cost is real, which is why the small geometric ones that
+callers write literally are closed.
+
+### Internal types stay exhaustive
+
+A type that is not public API has no callers to protect, so there the compile
+error is worth more than the openness. This covers the `*Parts` writers and the
+selector AST, both `#[doc(hidden)]` in `xa11y`: a provider fast path that
+matched `Combinator` with a `_` arm would silently return the wrong match set.
 
 | Enum | | Why |
 |---|---|---|
-| `Key`, `MouseButton` | exhaustive | Four input backends map each to a keysym / VK / evdev code / `MOUSEEVENTF_*` flag. |
-| `Combinator`, `RoleMatch`, and the rest of the selector AST | exhaustive | Provider fast-paths match on it — `RoleMatch` in the Linux and macOS matchers, `Combinator` in the Windows push-down — and a `_` arm silently returns the wrong match set. |
+| `Key`, `MouseButton`, `TextUnit`, `RelationKind` | `#[non_exhaustive]` | Open sets. Backends map each variant to a native code, held to it by `[[types.variant_coverage]]`; an unmapped one is `Error::Unsupported`. |
 | `Role` | `#[non_exhaustive]` | Backends map platform → `Role`, never the reverse, and `Unknown` is the documented fallback. |
-| `Anchor` | `#[non_exhaustive]` | `anchor_point` resolves it in core; no backend sees it. |
+| `Anchor`, `ClickTarget`, `ElementState` | `#[non_exhaustive]` | Resolved in core; no backend sees them. |
 | `Error`, `EventKind`, `StateFlag` | `#[non_exhaustive]` | Only the bindings map them, and `[[types.variant_coverage]]` guards that. |
-| `ElementState` | `#[non_exhaustive]` | Resolved in core by `ElementState::is_met`; no binding or backend maps it, so nothing needs a coverage entry. |
 | `HiddenReason` | `#[non_exhaustive]` | Backends map platform facts to a reason, never the reverse, and `Unknown` is the documented fallback; the bindings' string spelling is guarded by `[[types.variant_coverage]]`. |
+| `Toggled`, `HeaderKind`, `Politeness`, `TextScript`, `TextChangeKind`, `Count`, `RecvStatus`, `RelationTarget` | exhaustive | Closed domains. |
+| `Combinator`, `RoleMatch`, and the rest of the selector AST | exhaustive | Internal. |
 
 `#[non_exhaustive]` forbids struct expressions from *other crates*, including
 functional-update syntax — `Diagnosis { .., ..Default::default() }` does not
@@ -470,17 +499,20 @@ strip and a quoted-token match instead. Entries are checked for staleness (a
 type that left core, or that is not an enum) the same way `[types]` entries
 are.
 
-`Anchor`, `MouseButton`, and `Toggled` are covered for the *binding* side
-only. They cross as snake_case strings through hand-written parsers whose
-catch-all arm would otherwise swallow a new variant; `MouseButton` and
-`Toggled` stay exhaustive in core, so the backends are still guarded by the
-compiler. A variant with a payload rather than a name (`Anchor::Offset`) has
+`Key`, `MouseButton`, `TextUnit`, and `RelationKind` list the platform backends
+as well as the bindings: each backend's `match` has a `_` arm returning
+`Error::unsupported`, so this check is the only thing that forces a
+per-platform decision. The scan looks for the literal `Type::Variant`, so a
+listed file must not alias the enum (`use RelationKind as K`).
+
+`Anchor` and `Toggled` are covered for the *binding* side only. They cross as
+snake_case strings through hand-written parsers whose catch-all arm would
+otherwise swallow a new variant. A variant with a payload rather than a name (`Anchor::Offset`) has
 no string spelling, so a file entry can `exclude` it — and a stale exclude is
 reported like any other.
 
-`Role` and `Key` are deliberately **not** covered: `Role` converts
-mechanically via `to_snake_case`, and `Key` is parsed from a string by a
-binding-side parser that already rejects unknown names loudly.
+`Role` is deliberately **not** covered: it converts mechanically via
+`to_snake_case`.
 
 ## Index Bases
 
@@ -491,9 +523,8 @@ Ranges are half-open, `[start, end)`.
 
 The one exception is `nth`: the selector's `:nth(n)` and `Locator.nth(n)` are
 1-based, following CSS `:nth-child`. Things defined as "the `nth` argument"
-follow it, which is why screenshot tags (`B7`) and `LegendEntry.index` count
-from 1. `LegendEntry.index` predates this rule and breaks the naming half of
-it; renaming it is a separate, breaking change.
+follow it, which is why screenshot tags (`B7`) and `LegendEntry.nth` count
+from 1.
 
 - **Names carry the base.** `index`, `row`, `column`, `depth`, `offset`,
   `start` and `end` are 0-based; `nth` is 1-based. Do not give a new 1-based
@@ -593,11 +624,45 @@ Generating `_native.pyi` instead (with `pyo3-stub-gen`) is blocked: every versio
 - Public **methods** on `mirrored` types must carry a doc comment; the binding stubs and the docs site are generated from them.
 - When rustdoc bumps its JSON format, the check fails loudly with the new version number. Verify the field reads in `xtask/src/rustdoc_api.rs` still hold, then add the version to `SUPPORTED_FORMAT_VERSIONS`.
 
+## Compatibility
+
+`docs/site/src/content/docs/reference/compatibility.mdx` is the promise made to
+users: what needs a major version, and what is not covered. Read it before
+changing anything public. Its test is whether code that was getting the *right*
+result stops getting it.
+
+Two checks run in the `lint` CI job. Neither is part of `cargo xtask check`,
+because each needs a separately installed tool (the error prints the pinned
+install command):
+
+- **`cargo xtask check-semver`** runs `cargo-semver-checks` against the tag of
+  the current version. It knows which changes are breaking but does not compare
+  types.
+- **`cargo xtask check-public-api`** compares every public signature with the
+  snapshot in `bindings/public-api/`. Any API change fails it until you run it
+  with `--bless` and commit the result, so a changed type appears in the diff.
+  A removed line there needs the same scrutiny as a semver failure.
+
+Neither sees Python, JavaScript, the CLI, MCP, or behaviour. Those are on the
+reviewer.
+
+**Landing a breaking change** needs a maintainer's agreement to a breaking
+release: a minor while the version is 0.x, a major from 1.0. Record it by
+setting `allow-breaking-since` in the workspace `Cargo.toml` to the current
+version. `check-semver` then reports breaks without failing, and `publish.yml`
+refuses a smaller level. The marker stops matching once that release bumps the
+version, so nobody has to remember to remove it.
+
+Prefer deprecating: add the new name, mark the old one deprecated in Rust,
+Python (`DeprecationWarning`) and JS (`@deprecated`), and remove it in the next
+breaking release.
+
 ## New Public API Review Checklist
 
 When a PR adds new public API, review it by:
 
-- API changes are modeled reasonably and backward compatible
+- API changes are modeled reasonably and backward compatible (see [Compatibility](#compatibility))
+- each new type is open, or closed for a reason tenet 8 accepts
 - exposed on all interfaces: Rust, Python, JS, CLI, MCP
 - an end-to-end test for each interface, and at least one interface tested on
   all three platforms — X11 and Wayland both, if it makes a difference
@@ -616,6 +681,7 @@ CI runs with `RUSTFLAGS: -Dwarnings`, so all warnings are errors. Individual che
 5. **Python bindings** — `cargo xtask test-python`
 6. **pytest plugin** (if touching `pytest-xa11y/`) — `cargo xtask test-pytest-plugin`
 6b. **MCP interop** (if touching `xa11y/src/mcp/`) — `cargo xtask test-mcp-client`. Not part of `cargo xtask check`: it installs the MCP SDK's dependency tree (pydantic and friends), which the rest of the checks don't need.
+6c. **Compatibility** (if changing public Rust API) — `cargo xtask check-public-api` and `cargo xtask check-semver`. Not part of `cargo xtask check`: each needs its own tool.
 7. **Strands tool** (if touching `strands-xa11y/`, or xa11y's Python error surface) — `cargo xtask test-strands`
 8. **Docs prose** (if touching `README.md` or `docs/site/src/content/docs/`) — `cargo xtask lint-docs`
 9. **Docs site** (if touching `docs/site/src/content/docs/`) — `python docs/check_page_types.py`, `docs/check_tables.py`, `docs/check_links.py`
@@ -653,6 +719,8 @@ cargo xtask test-tauri                        # Tauri integration tests
 cargo xtask test-winforms                     # WinForms integration tests (Windows only)
 cargo xtask test-wpf                          # WPF integration tests (Windows only)
 cargo xtask test-apps                         # all Python integration test suites
+cargo xtask check-public-api                  # compare the Rust API with its snapshot (--bless to update)
+cargo xtask check-semver                      # compare the Rust API with the last release
 cargo xtask fuzz                              # provider fuzzer
 
 # Wire-level input-backend tests (no app launched; both are #[ignore]d)

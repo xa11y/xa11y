@@ -99,7 +99,7 @@ def test_enable_web_accessibility_is_idempotent(electron_only, app):
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS takes the request")
 def test_enable_web_accessibility_is_refused_with_guidance(electron_only, app):
-    with pytest.raises(xa11y.ActionNotSupportedError) as refused:
+    with pytest.raises(xa11y.UnsupportedError) as refused:
         app.enable_web_accessibility(timeout=0)
     message = str(refused.value)
     if sys.platform.startswith("linux"):

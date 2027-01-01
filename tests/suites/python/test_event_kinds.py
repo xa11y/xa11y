@@ -28,7 +28,7 @@ def test_an_undeliverable_kind_fails_at_subscribe(app):
     unsupported = [name for name, support in _event_rows() if support == "unsupported"]
     if not unsupported:
         pytest.skip("this platform delivers every event kind")
-    with pytest.raises(xa11y.ActionNotSupportedError, match=unsupported[0]):
+    with pytest.raises(xa11y.UnsupportedError, match=unsupported[0]):
         app.subscribe(kinds=[unsupported[0]])
 
 

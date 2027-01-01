@@ -6,8 +6,6 @@ Exercises the real binding (not the mock) for:
   foreground; the returned app reports ``is_foreground == True``.
 - ``App.list()`` — every listed app carries an ``is_foreground`` bool, and the
   fixture app is present.
-- ``App.is_foreground`` vs. the deprecated ``App.focused`` alias — same value,
-  and reading ``focused`` emits a ``DeprecationWarning``.
 - ``Element.active`` — the active top-level window reports ``active == True``
   (and matches the ``window[active="true"]`` selector); a non-window
   descendant reports ``False``; at most one window is ever active.
@@ -132,15 +130,8 @@ def test_list_contains_app_and_exposes_foreground_flag(app):
 
 
 # ---------------------------------------------------------------------------
-# App.is_foreground / App.focused (deprecated)
+# App.is_foreground
 # ---------------------------------------------------------------------------
-
-
-def test_focused_is_deprecated_alias_of_is_foreground(app):
-    """``App.focused`` mirrors ``App.is_foreground`` and warns on access."""
-    with pytest.warns(DeprecationWarning):
-        focused = app.focused
-    assert focused == app.is_foreground
 
 
 def test_is_foreground_is_a_plain_bool(app):

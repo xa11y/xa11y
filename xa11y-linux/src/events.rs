@@ -1493,69 +1493,32 @@ pub(crate) fn signal_to_kinds(
                     if value {
                         vec![
                             EventKind::FocusChanged,
-                            EventKind::StateChanged {
-                                flag: StateFlag::Focused,
-                                value,
-                            },
+                            EventKind::state_changed(StateFlag::Focused, value),
                         ]
                     } else {
-                        vec![EventKind::StateChanged {
-                            flag: StateFlag::Focused,
-                            value,
-                        }]
+                        vec![EventKind::state_changed(StateFlag::Focused, value)]
                     }
                 }
-                "checked" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Checked,
-                    value,
-                }],
+                "checked" => vec![EventKind::state_changed(StateFlag::Checked, value)],
                 // AT-SPI exposes both `enabled` and `sensitive`; xa11y
                 // collapses them onto `Enabled` so consumers don't have to
                 // deal with the (historical) distinction.
-                "enabled" | "sensitive" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Enabled,
-                    value,
-                }],
-                "visible" | "showing" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Visible,
-                    value,
-                }],
-                "expanded" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Expanded,
-                    value,
-                }],
-                "selected" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Selected,
-                    value,
-                }],
-                "busy" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Busy,
-                    value,
-                }],
-                "editable" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Editable,
-                    value,
-                }],
-                "focusable" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Focusable,
-                    value,
-                }],
-                "modal" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Modal,
-                    value,
-                }],
-                "required" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Required,
-                    value,
-                }],
+                "enabled" | "sensitive" => {
+                    vec![EventKind::state_changed(StateFlag::Enabled, value)]
+                }
+                "visible" | "showing" => vec![EventKind::state_changed(StateFlag::Visible, value)],
+                "expanded" => vec![EventKind::state_changed(StateFlag::Expanded, value)],
+                "selected" => vec![EventKind::state_changed(StateFlag::Selected, value)],
+                "busy" => vec![EventKind::state_changed(StateFlag::Busy, value)],
+                "editable" => vec![EventKind::state_changed(StateFlag::Editable, value)],
+                "focusable" => vec![EventKind::state_changed(StateFlag::Focusable, value)],
+                "modal" => vec![EventKind::state_changed(StateFlag::Modal, value)],
+                "required" => vec![EventKind::state_changed(StateFlag::Required, value)],
                 // The AT-SPI state for "this window was iconified/restored".
                 // Not emitted by every toolkit, but wiring it here is the only
                 // way a subscriber learns of a window minimization — without
                 // it the public StateFlag::Minimized is dead on Linux.
-                "iconified" => vec![EventKind::StateChanged {
-                    flag: StateFlag::Minimized,
-                    value,
-                }],
+                "iconified" => vec![EventKind::state_changed(StateFlag::Minimized, value)],
                 _ => vec![],
             }
         }
@@ -2012,6 +1975,8 @@ pub(crate) fn states_from_bits(
         // AT-SPI `ACTIVE` = foreground window/frame; kept in sync with
         // `LinuxProvider::parse_states`.
         active: (bits & ACTIVE) != 0,
+        // Core tags the foreground application; no backend sets it.
+        foreground: false,
         checked,
         selected: (bits & SELECTED) != 0,
         expanded,
@@ -2066,7 +2031,8 @@ mod tests {
             k,
             EventKind::StateChanged {
                 flag: StateFlag::Focused,
-                value: true
+                value: true,
+                ..
             }
         )));
     }
@@ -2084,10 +2050,7 @@ mod tests {
         );
         assert_eq!(
             kinds,
-            vec![EventKind::StateChanged {
-                flag: StateFlag::Focused,
-                value: false
-            }]
+            vec![EventKind::state_changed(StateFlag::Focused, false)]
         );
     }
 
@@ -2100,13 +2063,7 @@ mod tests {
             1,
             None,
         );
-        assert_eq!(
-            on,
-            vec![EventKind::StateChanged {
-                flag: StateFlag::Checked,
-                value: true
-            }]
-        );
+        assert_eq!(on, vec![EventKind::state_changed(StateFlag::Checked, true)]);
         let off = signal_to_kinds(
             "org.a11y.atspi.Event.Object",
             "StateChanged",
@@ -2116,10 +2073,7 @@ mod tests {
         );
         assert_eq!(
             off,
-            vec![EventKind::StateChanged {
-                flag: StateFlag::Checked,
-                value: false
-            }]
+            vec![EventKind::state_changed(StateFlag::Checked, false)]
         );
     }
 
@@ -2132,10 +2086,7 @@ mod tests {
                 signal_to_kinds("org.a11y.atspi.Event.Object", "StateChanged", name, 1, None);
             assert_eq!(
                 kinds,
-                vec![EventKind::StateChanged {
-                    flag: StateFlag::Enabled,
-                    value: true
-                }],
+                vec![EventKind::state_changed(StateFlag::Enabled, true)],
                 "state '{name}' should map to Enabled"
             );
         }
@@ -2156,10 +2107,7 @@ mod tests {
             );
             assert_eq!(
                 kinds,
-                vec![EventKind::StateChanged {
-                    flag: StateFlag::Minimized,
-                    value: value != 0,
-                }],
+                vec![EventKind::state_changed(StateFlag::Minimized, value != 0)],
                 "iconified={value}"
             );
         }

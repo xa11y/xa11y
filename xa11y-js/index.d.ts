@@ -129,7 +129,7 @@ export interface SubscribeOptions {
   signal?: AbortSignal;
   /**
    * Keep only these event types (`'announcement'`, `'focusChanged'`). A
-   * type this platform never sends rejects with `ActionNotSupportedError`
+   * type this platform never sends rejects with `UnsupportedError`
    * at once rather than never arriving.
    */
   kinds?: EventTypeName[];
@@ -182,7 +182,11 @@ export interface ShellSurfaceLookupOptions {
 export interface WaitForEventOptions {
   /** Only resolve for events matching this predicate. */
   predicate?: (event: Event) => boolean;
-  /** Timeout in milliseconds. Default: 5000. Rejects with `TimeoutError`. */
+  /**
+   * Timeout in milliseconds. Defaults to the process-wide default timeout
+   * (see {@link setDefaultTimeout}; 5000ms unless overridden). Pass `0` to
+   * accept only an event that is already queued. Rejects with `TimeoutError`.
+   */
   timeout?: number;
   /** Abort signal for cancellation. Rejects with `AbortError`. */
   signal?: AbortSignal;
@@ -358,14 +362,6 @@ export declare class App {
    */
   get isForeground(): boolean;
 
-  /**
-   * Whether this application is the foreground application.
-   *
-   * @deprecated Use {@link App.isForeground}. "focused" refers to element
-   * keyboard focus elsewhere in the API.
-   */
-  get focused(): boolean;
-
   /** Create a `Locator` scoped to this application's accessibility tree. */
   locator(selector: string): Locator;
   /** Get direct children (typically windows) of this application. */
@@ -407,7 +403,7 @@ export declare class App {
    * restored. It then waits up to `options.timeout` ms until some
    * `web_area` has
    * a child, rejecting with `TimeoutError` and a diagnosis otherwise. On
-   * Linux and Windows it rejects with `ActionNotSupportedError` saying what
+   * Linux and Windows it rejects with `UnsupportedError` saying what
    * to do instead: on Linux, launch the app with
    * `--force-renderer-accessibility`.
    */
@@ -792,6 +788,14 @@ export class ElementStaleError extends SelectorNotMatchedError {
 export class ActionNotSupportedError extends XA11yError {}
 
 /**
+ * This platform or session cannot do the operation at all, whatever the
+ * element: no capture backend, a text unit the toolkit has no boundaries for,
+ * a window verb the desktop has no API for. A subclass of
+ * {@link ActionNotSupportedError}, so existing handlers keep catching it.
+ */
+export class UnsupportedError extends ActionNotSupportedError {}
+
+/**
  * An operation exceeded its timeout.
  *
  * Carries a structured diagnosis: what the wait was for (`condition` +
@@ -877,6 +881,12 @@ export class InvalidTextRangeError extends InvalidActionDataError {
    */
   length: number | null;
 }
+
+/** Process-wide configuration is invalid, such as `XA11Y_DEFAULT_TIMEOUT`. */
+export class InvalidConfigError extends InvalidActionDataError {}
+
+/** The element has no bounds, so no screen point can be computed for it. */
+export class NoElementBoundsError extends InvalidActionDataError {}
 
 /** An OS-level accessibility error occurred. */
 export class PlatformError extends XA11yError {}

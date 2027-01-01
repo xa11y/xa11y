@@ -46,6 +46,9 @@ pub enum EventKind {
     ///   AXWindowMiniaturized / AXWindowDeminiaturized). Enabled is NOT
     ///   deliverable via any public app-level macOS notification and will
     ///   never fire on macOS.
+    ///
+    /// Build one with [`EventKind::state_changed`].
+    #[non_exhaustive]
     StateChanged { flag: StateFlag, value: bool },
 
     /// Children were added to or removed from an element, or the tree
@@ -154,6 +157,11 @@ pub enum EventKind {
 }
 
 impl EventKind {
+    /// A [`StateChanged`](Self::StateChanged) event: `flag` now has `value`.
+    pub const fn state_changed(flag: StateFlag, value: bool) -> Self {
+        Self::StateChanged { flag, value }
+    }
+
     /// The `snake_case` name of this kind, without its payload:
     /// `"focus_changed"`, `"state_changed"`, `"announcement"`, ... The
     /// capability table names each kind `event:<name>`, and

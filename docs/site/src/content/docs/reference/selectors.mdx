@@ -260,6 +260,20 @@ position property counts from 0.
 Requesting an index past the end produces a diagnosis naming both numbers, for
 example `selector matched 2 element(s); nth(5) requested`.
 
+## Order of matches
+
+Matches are in document order: a parent before its children, and siblings in
+the order the platform reports them. `elements()`, `nth()` and `:nth(n)` all
+use this order, and an action on a locator with no index uses the first match.
+
+`A > B` has one exception. Its matches are grouped by their `A`, so the order
+differs from document order when one `A` contains another. With a `group`
+holding a nested `group` followed by a button, `group > button` returns the
+outer group's button before the inner group's. `group button` doesn't do this.
+
+A locator that searches every app takes each app in the order the platform
+lists them.
+
 ## Alternation (selector groups)
 
 A top-level comma separates *alternation clauses*, with the same semantics CSS

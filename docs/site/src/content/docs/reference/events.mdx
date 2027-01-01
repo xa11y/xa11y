@@ -246,6 +246,10 @@ before acting on it.
   </TabItem>
 </Tabs>
 
+In Python and JavaScript the event waits use the process-wide
+[default timeout](/reference/locator/#default-timeout) when you pass none. A
+timeout of `0` accepts an event that is already queued and doesn't wait. Rust takes the timeout as an argument.
+
 ## Buffering
 
 Each subscription buffers up to 4,096 events. When the buffer is full the

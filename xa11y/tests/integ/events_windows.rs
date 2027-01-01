@@ -300,6 +300,7 @@ mod tests {
             EventKind::StateChanged {
                 flag: StateFlag::Checked,
                 value,
+                ..
             } => {
                 assert_eq!(value, !was_on, "checked flag must flip");
             }

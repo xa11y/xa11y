@@ -172,6 +172,11 @@ impl CaptureMapping {
 /// - [`Error::Unsupported`] when the current session has no capture path
 ///   (e.g. Linux with neither X11 DISPLAY nor a working Wayland portal).
 /// - [`Error::Platform`] for raw OS / FFI failures.
+///
+/// # Compatibility
+///
+/// You can implement this trait outside xa11y. A method added in a minor
+/// release comes with a default body, so your implementation keeps compiling.
 pub trait ScreenshotProvider: Send + Sync {
     /// Capture everything this backend treats as "the screen", and report
     /// **where** those pixels are.

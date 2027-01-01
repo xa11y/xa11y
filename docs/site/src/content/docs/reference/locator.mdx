@@ -117,9 +117,20 @@ place.
 | Method | Returns |
 | --- | --- |
 | `element()` | The first match in document order, or the `nth()` index when one is set. Raises `SelectorNotMatched` when there is none. Several matches is not an error. |
-| `elements()` | Every match |
+| `elements()` | Every match, in the same order |
 | `exists()` | Boolean |
 | `count()` | Number of matches |
+
+Everything that needs one element uses the first match when no index is set:
+the actions, the waits, `element()`, `tree()`, `capture()` and `dump()`.
+`locator.press()` is `locator.first().press()`. A selector that matches more
+than you meant still acts, with no error. Narrow it or check
+`count()` when the choice matters. See
+[Order of matches](/reference/selectors/#order-of-matches).
+
+After `first()` or `nth(n)` the locator names one match, and the queries follow
+it: `count()` is 1 and `elements()` holds that element. Past the last match,
+`count()` is 0, `elements()` is empty and `exists()` is false.
 
 ### Chaining
 
@@ -127,6 +138,11 @@ place.
 
 `child()` and `descendant()` distribute over every clause of an alternation
 selector. See [Selectors](/reference/selectors/#alternation-selector-groups).
+
+Chaining keeps an index set with `nth()` or `first()`:
+`rows.nth(3).descendant("button")` searches the third row. The locator raises
+`InvalidSelector` on use if the index came after an alternation selector, or if
+it searches every app.
 
 ## Element
 
@@ -323,12 +339,17 @@ difference is what they act on:
 
 ## Default timeout
 
-Auto-waiting actions, the `wait_*` family, and application lookup share one
+Auto-waiting actions, the `wait_*` family, event waits in Python and
+JavaScript, and application lookup share one
 process-wide default of **5 seconds**. Resolution runs from most to least
-specific: an explicit per-call `timeout` argument, then
-`set_default_timeout()`, then the `XA11Y_DEFAULT_TIMEOUT` environment variable
-(seconds, read once at startup), then the built-in 5 seconds. A timeout of `0`
-means a single attempt with no polling.
+specific: an explicit `timeout` argument, then `set_default_timeout()`, then the
+`XA11Y_DEFAULT_TIMEOUT` environment variable (seconds, read once at startup),
+then the built-in 5 seconds. A timeout of `0` means a single attempt with no
+polling.
+
+The waits and application lookup take a `timeout`. Actions do not: they use the
+process-wide default. In Rust, `Locator::with_timeout` overrides it for one
+locator.
 
 In JavaScript the setter takes the same options object as the waits,
 `setDefaultTimeout({ timeout: 30000 })`, and `getDefaultTimeout()` returns

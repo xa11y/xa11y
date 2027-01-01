@@ -104,6 +104,18 @@ class ActionNotSupportedError extends XA11yError {
   }
 }
 
+/**
+ * This platform or session cannot do the operation at all, whatever the
+ * element. A subclass of `ActionNotSupportedError`, so existing handlers keep
+ * catching it.
+ */
+class UnsupportedError extends ActionNotSupportedError {
+  constructor(message) {
+    super(message);
+    this.name = 'UnsupportedError';
+  }
+}
+
 class TimeoutError extends XA11yError {
   constructor(message) {
     super(message);
@@ -164,6 +176,22 @@ class InvalidTextRangeError extends InvalidActionDataError {
   }
 }
 
+/** Process-wide configuration is invalid, such as `XA11Y_DEFAULT_TIMEOUT`. */
+class InvalidConfigError extends InvalidActionDataError {
+  constructor(message) {
+    super(message);
+    this.name = 'InvalidConfigError';
+  }
+}
+
+/** The element has no bounds, so no screen point can be computed for it. */
+class NoElementBoundsError extends InvalidActionDataError {
+  constructor(message) {
+    super(message);
+    this.name = 'NoElementBoundsError';
+  }
+}
+
 class PlatformError extends XA11yError {
   constructor(message) {
     super(message);
@@ -183,12 +211,12 @@ const CODE_TO_CLASS = {
   XA11Y_INVALID_ACTION_DATA: InvalidActionDataError,
   XA11Y_INVALID_TEXT_RANGE: InvalidTextRangeError,
   XA11Y_PLATFORM: PlatformError,
-  XA11Y_NO_ELEMENT_BOUNDS: InvalidActionDataError,
-  XA11Y_UNSUPPORTED: ActionNotSupportedError,
+  XA11Y_NO_ELEMENT_BOUNDS: NoElementBoundsError,
+  XA11Y_UNSUPPORTED: UnsupportedError,
   // Invalid process-wide configuration (e.g. a malformed
   // XA11Y_DEFAULT_TIMEOUT environment variable) -- an invalid-value error,
   // same family as a bad per-call timeout argument.
-  XA11Y_INVALID_CONFIG: InvalidActionDataError,
+  XA11Y_INVALID_CONFIG: InvalidConfigError,
 
   // Fallback tag emitted by `map_err` for a core error variant this build of
   // the binding does not know. `xa11y::Error` is `#[non_exhaustive]`; a
@@ -498,13 +526,21 @@ class Subscription extends EventEmitter {
    * @param {string} type - Event type name (e.g. `'focusChanged'`) or `'event'`
    * @param {object} [opts]
    * @param {(ev: object) => boolean} [opts.predicate] - Filter function
-   * @param {number} [opts.timeout=5000] - Timeout in milliseconds
+   * @param {number} [opts.timeout] - Timeout in milliseconds. Defaults to the
+   *   process-wide default timeout; `0` accepts only an event already queued.
    * @param {AbortSignal} [opts.signal] - Abort signal for cancellation
    * @returns {Promise<object>} The matching event
    */
   waitForEvent(type, opts = {}) {
-    const { predicate, timeout = 5000, signal } = opts;
     return new Promise((resolve, reject) => {
+      // Default resolves from the process-wide setting (setDefaultTimeout /
+      // XA11Y_DEFAULT_TIMEOUT, else 5s); an explicit opts.timeout wins. Read
+      // in here so an invalid environment value rejects like any failure.
+      const {
+        predicate,
+        timeout = getDefaultTimeout().timeout,
+        signal,
+      } = opts;
       if (this._closed) {
         reject(this._failure ?? new PlatformError('Subscription is closed'));
         return;
@@ -547,18 +583,18 @@ class Subscription extends EventEmitter {
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      if (timeout > 0) {
-        timer = setTimeout(() => {
-          cleanup();
-          reject(
-            diagnosedError(TimeoutError, `Timeout after ${timeout}ms`, {
-              condition: predicate ? `event '${type}' matching predicate` : `event '${type}'`,
-              lastObserved: `${seen} event(s) received, none matched`,
-              elapsedMs: timeout,
-            }),
-          );
-        }, timeout);
-      }
+      // Armed for 0 too: as everywhere else, 0 means "do not wait", never
+      // "wait forever".
+      timer = setTimeout(() => {
+        cleanup();
+        reject(
+          diagnosedError(TimeoutError, `Timeout after ${timeout}ms`, {
+            condition: predicate ? `event '${type}' matching predicate` : `event '${type}'`,
+            lastObserved: `${seen} event(s) received, none matched`,
+            elapsedMs: timeout,
+          }),
+        );
+      }, timeout);
 
       this.on(sourceFailure, onFailure);
       this.on(type, onEvent);
@@ -572,7 +608,7 @@ class Subscription extends EventEmitter {
    *
    * @param {(ev: object) => boolean} predicate
    * @param {object} [opts]
-   * @param {number} [opts.timeout=5000]
+   * @param {number} [opts.timeout] - Milliseconds, as for `waitForEvent`
    * @param {AbortSignal} [opts.signal]
    * @returns {Promise<object>}
    */
@@ -824,7 +860,7 @@ class App extends native.App {
    * @param {string} type - Event type name (e.g. `'focusChanged'`) or `'event'`
    * @param {object} [opts]
    * @param {(ev: object) => boolean} [opts.predicate]
-   * @param {number} [opts.timeout=5000]
+   * @param {number} [opts.timeout] - Milliseconds, as for `waitForEvent`
    * @param {AbortSignal} [opts.signal]
    * @returns {Promise<object>}
    */
@@ -1086,6 +1122,9 @@ module.exports = {
   SelectorNotMatchedError,
   ElementStaleError,
   ActionNotSupportedError,
+  UnsupportedError,
+  InvalidConfigError,
+  NoElementBoundsError,
   TimeoutError,
   InvalidSelectorError,
   InvalidActionDataError,

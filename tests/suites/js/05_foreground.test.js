@@ -113,12 +113,7 @@ test('App.list() contains the app and exposes an isForeground flag', async () =>
   }
 });
 
-// ── App.isForeground / App.focused (deprecated) ─────────────────────────────
-
-test('App.focused is a deprecated alias equal to isForeground', async () => {
-  const app = await getApp();
-  assert.equal(app.focused, app.isForeground);
-});
+// ── App.isForeground ─────────────────────────────────────────────────────────
 
 test('App.isForeground is a plain boolean', async () => {
   const app = await getApp();

@@ -2562,10 +2562,7 @@ fn action_error(
     fallback_msg: &str,
 ) -> Error {
     if call == AX_ERROR_ACTION_UNSUPPORTED {
-        Error::ActionNotSupported {
-            action: action.to_string(),
-            role,
-        }
+        Error::action_not_supported(action.to_string(), role)
     } else if call == AX_ERROR_CANNOT_COMPLETE {
         // An action is a terminal call, not a retry signal, so the app name
         // lookup is affordable here.
@@ -2944,10 +2941,7 @@ fn read_switch(el_ptr: AXUIElementRef, attr_name: &str) -> SwitchReadBack {
 fn enable_web_accessibility_for(app: &ElementData) -> Result<()> {
     const ACTION: &str = "enable_web_accessibility";
     if app.role != Role::Application {
-        return Err(Error::ActionNotSupported {
-            action: ACTION.to_string(),
-            role: app.role,
-        });
+        return Err(Error::action_not_supported(ACTION.to_string(), app.role));
     }
     let Some(pid) = app.pid else {
         return Err(Error::platform(
@@ -2978,10 +2972,10 @@ fn enable_web_accessibility_for(app: &ElementData) -> Result<()> {
         return Ok(());
     }
     let name = app.name.clone().unwrap_or_default();
-    Err(Error::AccessibilityNotEnabled {
-        app: format!("{name} (pid={pid})"),
-        instructions: web_accessibility_refused(set.code, &read),
-    })
+    Err(Error::accessibility_not_enabled(
+        format!("{name} (pid={pid})"),
+        web_accessibility_refused(set.code, &read),
+    ))
 }
 
 /// The guidance of the error `enable_web_accessibility` returns when the app
@@ -4108,23 +4102,25 @@ fn landmark_from_subrole(subrole: &str) -> Option<xa11y_core::Landmark> {
 /// (`AXTitleUIElement`) rather than an array. `None` for a kind AX does not
 /// report (see the capability table).
 fn ax_relation_attribute(kind: xa11y_core::RelationKind) -> Option<(&'static str, bool)> {
-    use xa11y_core::RelationKind as K;
+    use xa11y_core::RelationKind;
     Some(match kind {
-        K::LabelledBy => ("AXTitleUIElement", true),
-        K::LabelFor => ("AXServesAsTitleForUIElements", false),
-        K::Details => ("AXDetailsElements", false),
-        K::ErrorMessage => ("AXErrorMessageElements", false),
-        K::Owns => ("AXOwns", false),
-        K::Linked => ("AXLinkedUIElements", false),
-        K::DescribedBy
-        | K::DescriptionFor
-        | K::DetailsFor
-        | K::Controls
-        | K::ControlledBy
-        | K::FlowsTo
-        | K::FlowsFrom
-        | K::ErrorFor
-        | K::MemberOf => return None,
+        RelationKind::LabelledBy => ("AXTitleUIElement", true),
+        RelationKind::LabelFor => ("AXServesAsTitleForUIElements", false),
+        RelationKind::Details => ("AXDetailsElements", false),
+        RelationKind::ErrorMessage => ("AXErrorMessageElements", false),
+        RelationKind::Owns => ("AXOwns", false),
+        RelationKind::Linked => ("AXLinkedUIElements", false),
+        RelationKind::DescribedBy
+        | RelationKind::DescriptionFor
+        | RelationKind::DetailsFor
+        | RelationKind::Controls
+        | RelationKind::ControlledBy
+        | RelationKind::FlowsTo
+        | RelationKind::FlowsFrom
+        | RelationKind::ErrorFor
+        | RelationKind::MemberOf => return None,
+        // `[[types.variant_coverage]]` holds this map to naming every kind.
+        _ => return None,
     })
 }
 
@@ -4745,9 +4741,7 @@ impl Drop for ShellProbeBound<'_> {
 impl MacOSProvider {
     pub fn new() -> Result<Self> {
         if !unsafe { safe_ax_is_process_trusted() } {
-            return Err(Error::PermissionDenied {
-                instructions: accessibility_grant_instructions(),
-            });
+            return Err(Error::permission_denied(accessibility_grant_instructions()));
         }
 
         // On macOS 26+, Screen Recording permission is required to read
@@ -4757,9 +4751,9 @@ impl MacOSProvider {
         // does not demand it there (the screenshot backend always does).
         let version = macos_major_version();
         if screen_recording_gates_ax(&version) && !Self::has_screen_recording_permission() {
-            return Err(Error::PermissionDenied {
-                instructions: screen_recording_instructions(&version),
-            });
+            return Err(Error::permission_denied(screen_recording_instructions(
+                &version,
+            )));
         }
 
         // Bound every AX message, so one busy or hung app cannot stall a
@@ -5117,6 +5111,8 @@ fn build_snapshot(
                 .then_some(HiddenReason::NotShowing),
             focused: attrs.focused.unwrap_or(false),
             active,
+            // Core tags the foreground application; no backend sets it.
+            foreground: false,
             focusable,
             modal: attrs.modal.unwrap_or(false),
             minimized: if matches!(role, Role::Window | Role::Dialog) {
@@ -5200,11 +5196,16 @@ fn build_snapshot(
         if attrs.focused.is_some() && !actions.contains(&focus_str) {
             actions.push(focus_str);
         }
-        let set_value_str = "set_value".to_string();
-        if matches!(role, Role::TextField | Role::TextArea | Role::Slider)
-            && !actions.contains(&set_value_str)
-        {
-            actions.push(set_value_str);
+        // A slider's AXValue is a number, so its verb is the numeric one.
+        let set_verb = match role {
+            Role::TextField | Role::TextArea => Some("set_value"),
+            Role::Slider => Some("set_numeric_value"),
+            _ => None,
+        };
+        if let Some(verb) = set_verb {
+            if !actions.iter().any(|a| a == verb) {
+                actions.push(verb.to_string());
+            }
         }
         // `toggle` is a cross-platform semantic verb; macOS implements it via
         // AXPress for toggleable roles. Advertise it alongside `press` when
@@ -6303,14 +6304,12 @@ impl Provider for MacOSProvider {
         let attributes = kinds
             .iter()
             .map(|k| {
-                ax_relation_attribute(*k)
-                    .map(|a| (*k, a))
-                    .ok_or_else(|| Error::Unsupported {
-                        feature: format!(
-                            "relation {k} on macOS: AX does not report it (controls and flows-to \
+                ax_relation_attribute(*k).map(|a| (*k, a)).ok_or_else(|| {
+                    Error::unsupported(format!(
+                        "relation {k} on macOS: AX does not report it (controls and flows-to \
                          arrive together as `linked`)"
-                        ),
-                    })
+                    ))
+                })
             })
             .collect::<Result<Vec<_>>>()?;
         let ax = self.get_cached(element.handle)?;
@@ -6567,6 +6566,18 @@ impl Provider for MacOSProvider {
         // only first, 1-based `:nth`). Reject it before traversal.
         group.validate()?;
 
+        // The narrowing below takes one head at a time, which cannot count a
+        // `:nth` that follows it.
+        if group.has_tail_nth() {
+            return xa11y_core::selector::find_elements_in_tree_group(
+                |parent| self.get_children(parent),
+                Some(root),
+                group,
+                limit,
+                max_depth,
+            );
+        }
+
         let max_depth_val = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);
@@ -6646,18 +6657,13 @@ impl Provider for MacOSProvider {
             let clause = &group.clauses[clause_idx];
             let first = &clause.segments[0].simple;
 
+            // Per-clause `:nth` handling, before any narrowing. The outer
+            // limit waits for the merge, which can re-order across clauses.
+            if let Some(nth) = first.nth {
+                phase1_data = phase1_data.into_iter().skip(nth - 1).take(1).collect();
+            }
+
             if clause.segments.len() == 1 {
-                // Per-clause `:nth` and limit handling — but we can't apply
-                // outer limit here (cross-clause merge can re-order).
-                if let Some(nth) = first.nth {
-                    if nth <= phase1_data.len() {
-                        let kept = phase1_data.remove(nth - 1);
-                        phase1_data.clear();
-                        phase1_data.push(kept);
-                    } else {
-                        phase1_data.clear();
-                    }
-                }
                 merged.extend(phase1_data);
                 continue;
             }
@@ -6993,10 +6999,7 @@ impl Provider for MacOSProvider {
         // NSPopUpButton lists `press` and opens its menu), so gating here keeps
         // the advertised and the dispatchable surfaces the same (tenet 3).
         if !element.actions.iter().any(|a| a == "press") {
-            return Err(Error::ActionNotSupported {
-                action: "press".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("press", element.role));
         }
         let ax = self.get_cached(element.handle)?;
         // The snapshot's `press` cannot say which AX action it came from
@@ -7014,10 +7017,7 @@ impl Provider for MacOSProvider {
             element.role,
             Role::CheckBox | Role::Switch | Role::RadioButton
         ) {
-            return Err(Error::ActionNotSupported {
-                action: "toggle".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("toggle", element.role));
         }
         let ax = self.get_cached(element.handle)?;
         perform_ax_action(ax.as_ptr(), "AXPress", "toggle", element.role)
@@ -7059,10 +7059,7 @@ impl Provider for MacOSProvider {
         // and silently no-ops in every bridge — check settability first so
         // unsupported expand surfaces as ActionNotSupported (tenet 1).
         if !is_attr_settable(ax.as_ptr(), "AXExpanded")? {
-            return Err(Error::ActionNotSupported {
-                action: "expand".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("expand", element.role));
         }
         set_bool_attr(ax.as_ptr(), "AXExpanded", true, "expand", element.role)
     }
@@ -7071,10 +7068,7 @@ impl Provider for MacOSProvider {
         let ax = self.get_cached(element.handle)?;
         // See expand(): unsupported AXExpanded sets are silent no-ops.
         if !is_attr_settable(ax.as_ptr(), "AXExpanded")? {
-            return Err(Error::ActionNotSupported {
-                action: "collapse".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("collapse", element.role));
         }
         set_bool_attr(ax.as_ptr(), "AXExpanded", false, "collapse", element.role)
     }
@@ -7095,10 +7089,10 @@ impl Provider for MacOSProvider {
             .iter()
             .any(|a| a == "AXScrollToVisible")
         {
-            return Err(Error::ActionNotSupported {
-                action: "scroll_into_view".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported(
+                "scroll_into_view",
+                element.role,
+            ));
         }
         perform_ax_action(
             ax.as_ptr(),
@@ -7176,10 +7170,7 @@ impl Provider for MacOSProvider {
         // check.
         let state = WindowState::probe(ax.as_ptr(), "minimize", element.role)?;
         if !minimize_supported(&state) {
-            return Err(Error::ActionNotSupported {
-                action: "minimize".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("minimize", element.role));
         }
         let mut target = ax;
         let left_fullscreen = state.fullscreen == Some(true);
@@ -7247,12 +7238,10 @@ impl Provider for MacOSProvider {
         // `Unsupported` consistently with Windows/Linux `enter_fullscreen`
         // and Linux `maximize`. The `actions` advertisement never lists
         // `maximize` here (tenet 1, tenet 3).
-        Err(Error::Unsupported {
-            feature: format!(
-                "maximize on {}: macOS Accessibility has no readable or writable zoom state",
-                element.role.to_snake_case()
-            ),
-        })
+        Err(Error::unsupported(format!(
+            "maximize on {}: macOS Accessibility has no readable or writable zoom state",
+            element.role.to_snake_case()
+        )))
     }
 
     fn enter_fullscreen(&self, element: &ElementData) -> Result<()> {
@@ -7265,10 +7254,10 @@ impl Provider for MacOSProvider {
         // no-op on a stale `true` read.
         let state = WindowState::probe(ax.as_ptr(), "enter_fullscreen", element.role)?;
         if !enter_fullscreen_supported(&state) {
-            return Err(Error::ActionNotSupported {
-                action: "enter_fullscreen".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported(
+                "enter_fullscreen",
+                element.role,
+            ));
         }
         // AXMinimized and fullscreen are independent states: setting
         // fullscreen on a minimized window returns success while the window
@@ -7305,10 +7294,7 @@ impl Provider for MacOSProvider {
         // deterministically reject here (tenet 3).
         let state = WindowState::probe(ax.as_ptr(), "restore", element.role)?;
         if !restore_supported(&state) {
-            return Err(Error::ActionNotSupported {
-                action: "restore".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("restore", element.role));
         }
         if state.minimized_settable {
             set_bool_attr(ax.as_ptr(), "AXMinimized", false, "restore", element.role)?;
@@ -7345,10 +7331,7 @@ impl Provider for MacOSProvider {
         let ax = self.get_cached(element.handle)?;
         let btn = find_close_button(ax.as_ptr(), element.role)?;
         let Some(btn) = btn else {
-            return Err(Error::ActionNotSupported {
-                action: "close".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("close", element.role));
         };
         perform_ax_action(btn.as_ptr(), "AXPress", "close", element.role)
     }
@@ -7356,10 +7339,7 @@ impl Provider for MacOSProvider {
     fn move_to(&self, element: &ElementData, x: i32, y: i32) -> Result<()> {
         let ax = self.get_cached(element.handle)?;
         if !is_attr_settable(ax.as_ptr(), "AXPosition")? {
-            return Err(Error::ActionNotSupported {
-                action: "move_to".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("move_to", element.role));
         }
         settle_window_position(ax.as_ptr(), x, y, "move_to", element.role)
     }
@@ -7367,10 +7347,7 @@ impl Provider for MacOSProvider {
     fn resize_to(&self, element: &ElementData, width: u32, height: u32) -> Result<()> {
         let ax = self.get_cached(element.handle)?;
         if !is_attr_settable(ax.as_ptr(), "AXSize")? {
-            return Err(Error::ActionNotSupported {
-                action: "resize_to".to_string(),
-                role: element.role,
-            });
+            return Err(Error::action_not_supported("resize_to", element.role));
         }
         set_window_size(ax.as_ptr(), width, height, "resize_to", element.role)?;
         settle_window_size(ax.as_ptr(), width, height, "resize_to", element.role)
@@ -7614,10 +7591,10 @@ impl Provider for MacOSProvider {
                     return Ok(());
                 }
 
-                Err(Error::ActionNotSupported {
-                    action: action.to_string(),
-                    role: element.role,
-                })
+                Err(Error::action_not_supported(
+                    action.to_string(),
+                    element.role,
+                ))
             }
         }
     }
@@ -7823,9 +7800,9 @@ fn handle_ax_notification(
     for emission in emissions {
         let kind = match emission {
             Emission::Always(kind) => kind.clone(),
-            Emission::State(flag) => EventKind::StateChanged {
-                flag: *flag,
-                value: match flag {
+            Emission::State(flag) => EventKind::state_changed(
+                *flag,
+                match flag {
                     // Source of truth is the target snapshot, which already
                     // resolves the AXValue across CFBoolean / CFNumber shapes
                     // (AccessKit's macOS bridge uses CFBoolean for checkbox
@@ -7840,7 +7817,7 @@ fn handle_ax_notification(
                         continue;
                     }
                 },
-            },
+            ),
             Emission::NameUnlessTitled => {
                 if has_title_derived_name(target.as_ref()) {
                     continue;
@@ -8206,10 +8183,7 @@ mod tests {
 
     #[test]
     fn a_failure_after_a_completed_step_is_never_not_delivered() {
-        let refused = Error::ActionNotSupported {
-            action: "minimize".to_string(),
-            role: Role::Window,
-        };
+        let refused = Error::action_not_supported("minimize", Role::Window);
         assert_eq!(refused.delivery(), xa11y_core::Delivery::NotDelivered);
         let e = unknown_after_step(refused, "leaving fullscreen");
         assert_eq!(e.delivery(), xa11y_core::Delivery::Unknown);
@@ -8225,7 +8199,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                Error::Unsupported { ref feature }
+                Error::Unsupported { ref feature, .. }
                     if feature.starts_with("maximize on window:")
             ),
             "got {err:?}"
@@ -8275,10 +8249,10 @@ mod tests {
             AX_ERROR_ATTRIBUTE_UNSUPPORTED
         )));
         assert!(!fullscreen_set_retryable(&code(AX_ERROR_NOT_IMPLEMENTED)));
-        assert!(!fullscreen_set_retryable(&Error::ActionNotSupported {
-            action: "restore".to_string(),
-            role: Role::Window,
-        }));
+        assert!(!fullscreen_set_retryable(&Error::action_not_supported(
+            "restore",
+            Role::Window
+        )));
     }
 
     #[test]

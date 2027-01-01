@@ -78,6 +78,18 @@ An error must contain enough context to understand the failure without re-runnin
 
 The structured carrier is the `Diagnosis` struct in `xa11y-core/src/error.rs`. Its module docs describe the pattern. Enrich at the terminal failure site. Bound every payload. Never let diagnosis collection mask the original error. What this produces for a consumer is described in [Errors & Diagnosis](/explanation/errors-and-diagnosis/).
 
+### 7. Callers provide geometry
+
+Fractional coordinates are preserved through every transform. Rounding happens once, for the operation, at the native boundary.
+
+### 8. Public types are open unless their domain is closed
+
+Mark a public type `#[non_exhaustive]` unless its complete set of members is known and cannot change. A toggle is on, off, or mixed, and a point is an x and a y, so those are closed. Keys, roles, and errors are lists of what xa11y knows about so far, so those are open. The same applies to an enum variant that has fields.
+
+Openness is what lets a role, a key, or a piece of error context arrive in a minor release. It costs a caller a `_` arm when matching an enum, and struct literals when building a struct, so an open struct needs a constructor.
+
+It also costs xa11y a compile error, because a `match` with a `_` arm in a backend accepts a variant nobody mapped. `cargo xtask check-bindings-parity` stands in for it: each hand-mapped enum lists the files that must name every variant. What this promises to a consumer is in [Compatibility](/reference/compatibility/).
+
 ### Breaking a tenet
 
 These are firm defaults. A real exception has to clear three bars:

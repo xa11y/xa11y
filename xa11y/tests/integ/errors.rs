@@ -226,7 +226,7 @@ mod tests {
         assert!(start.elapsed() < SHORT_TIMEOUT_CEILING, "{err}");
         match err {
             #[cfg(target_os = "linux")]
-            Error::Unsupported { feature } => {
+            Error::Unsupported { feature, .. } => {
                 assert!(
                     feature.contains("--force-renderer-accessibility"),
                     "{feature}"
@@ -234,7 +234,7 @@ mod tests {
                 assert!(feature.contains("ACCESSIBILITY_ENABLED=1"), "{feature}");
             }
             #[cfg(target_os = "windows")]
-            Error::Unsupported { feature } => {
+            Error::Unsupported { feature, .. } => {
                 assert!(feature.contains("UI Automation"), "{feature}");
             }
             // Outcome 1: the app refused the switch.

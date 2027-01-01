@@ -215,7 +215,7 @@ In code, the legend is a list of entries in draw order.
     #   B1  text_field   'Display'        text_field:nth(1)
     ```
 
-    An entry carries `tag`, `group`, `index`, `selector`, `role`, `name`,
+    An entry carries `tag`, `group`, `nth`, `selector`, `role`, `name`,
     `bounds`, and `color`.
   </TabItem>
   <TabItem label="JavaScript">
@@ -225,17 +225,17 @@ In code, the legend is a list of entries in draw order.
     }
     ```
 
-    An entry carries `tag`, `group`, `index`, `selector`, `role`, `name`,
+    An entry carries `tag`, `group`, `nth`, `selector`, `role`, `name`,
     `bounds`, and `color`.
   </TabItem>
 </Tabs>
 
-`group` and `index` are the same two numbers the tag spells, as integers. Code
+`group` and `nth` are the same two numbers the tag spells, as integers. Code
 that filters by group compares `group` rather than decoding a letter.
 
 ## Act on a box
 
-`index` is exactly the `:nth(n)` argument, and `selector` is built from it
+`nth` is exactly the `:nth(n)` argument, and `selector` is built from it
 already. A model reads a tag off the PNG, and the caller hands the matching
 entry's selector straight back to a locator against the same scope.
 

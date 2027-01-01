@@ -355,7 +355,7 @@ impl Element {
     /// The elements this one is related to, by kind, in the order asked for:
     /// `[{ kind, elements }]`. No `kinds` asks for every kind this platform
     /// reports. A kind it never reports rejects with
-    /// `ActionNotSupportedError` naming it; a reported kind with no targets
+    /// `UnsupportedError` naming it; a reported kind with no targets
     /// has an empty `elements`.
     #[napi(ts_return_type = "Promise<Relation[]>")]
     pub fn relations(
@@ -413,7 +413,7 @@ impl Element {
     /// with the same options and result as `App.subscribe`: resolves to an
     /// EventEmitter `Subscription`. `options.kinds` keeps only those event
     /// types (`'announcement'`, `'focusChanged'`); a type this platform never
-    /// sends rejects with `ActionNotSupportedError` at once. `options.buffer`
+    /// sends rejects with `UnsupportedError` at once. `options.buffer`
     /// bounds the queue (default 4096 events, oldest dropped first).
     /// `options.signal` closes the subscription when aborted.
     ///
@@ -818,7 +818,7 @@ impl Element {
     /// Maximize this window.
     ///
     /// Distinct from `enterFullscreen`: this drives the platform's maximized
-    /// state, not native fullscreen. Rejects with `ActionNotSupportedError`
+    /// state, not native fullscreen. Rejects with `UnsupportedError`
     /// where no accessible maximize exists (macOS).
     #[napi(ts_return_type = "Promise<void>")]
     pub fn maximize(&self) -> AsyncTask<ElementActionTask> {
@@ -832,7 +832,7 @@ impl Element {
     /// Put this window in native fullscreen (macOS `AXFullScreen`).
     ///
     /// Distinct from `maximize`; `restore` leaves fullscreen. Rejects with
-    /// `ActionNotSupportedError` where the platform has no fullscreen
+    /// `UnsupportedError` where the platform has no fullscreen
     /// accessibility API (Windows/Linux).
     #[napi(ts_return_type = "Promise<void>")]
     pub fn enter_fullscreen(&self) -> AsyncTask<ElementActionTask> {

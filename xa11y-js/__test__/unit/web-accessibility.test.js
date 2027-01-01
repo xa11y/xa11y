@@ -7,12 +7,12 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { _makeTestApp, ActionNotSupportedError } = require('../../index.js');
+const { _makeTestApp, UnsupportedError } = require('../../index.js');
 
-test('the mock provider refuses with ActionNotSupportedError', async () => {
+test('the mock provider refuses with UnsupportedError', async () => {
   const app = _makeTestApp(false);
   await assert.rejects(app.enableWebAccessibility({ timeout: 0 }), (err) => {
-    assert.ok(err instanceof ActionNotSupportedError, `${err}`);
+    assert.ok(err instanceof UnsupportedError, `${err}`);
     assert.match(err.message, /enable_web_accessibility/);
     return true;
   });
@@ -20,5 +20,5 @@ test('the mock provider refuses with ActionNotSupportedError', async () => {
 
 test('options are optional', async () => {
   const app = _makeTestApp(false);
-  await assert.rejects(app.enableWebAccessibility(), ActionNotSupportedError);
+  await assert.rejects(app.enableWebAccessibility(), UnsupportedError);
 });

@@ -268,9 +268,9 @@ fn read_param(element: AXUIElementRef, attribute: &str, parameter: CFTypeRef) ->
 fn require_param(element: AXUIElementRef, attribute: &str, parameter: CFTypeRef) -> Result<Owned> {
     match read_param(element, attribute, parameter)? {
         Read::Value(v) => Ok(v),
-        Read::NoValue | Read::Unsupported => Err(Error::Unsupported {
-            feature: format!("this element does not answer {attribute}"),
-        }),
+        Read::NoValue | Read::Unsupported => Err(Error::unsupported(format!(
+            "this element does not answer {attribute}"
+        ))),
     }
 }
 
@@ -379,11 +379,9 @@ fn text_leaves(ax: AXUIElementRef, length: u32, until: u32) -> Result<Vec<TextLe
         }
         visited += 1;
         if visited > TEXT_LEAF_NODE_LIMIT {
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "text bounds in an element with more than {TEXT_LEAF_NODE_LIMIT} descendants"
-                ),
-            });
+            return Err(Error::unsupported(format!(
+                "text bounds in an element with more than {TEXT_LEAF_NODE_LIMIT} descendants"
+            )));
         }
         let is_static_text = match read(node.as_ptr(), "AXRole")? {
             Read::Value(v) => cf_utf16(v.ptr()).as_deref() == Some(STATIC_TEXT),
@@ -580,9 +578,9 @@ fn attribute_element_at(
         }
         // Past the end of the array.
         AX_ERROR_ILLEGAL_ARGUMENT | AX_ERROR_NO_VALUE => Ok(None),
-        AX_ERROR_ATTRIBUTE_UNSUPPORTED => Err(Error::Unsupported {
-            feature: format!("this element has no {attribute} to index"),
-        }),
+        AX_ERROR_ATTRIBUTE_UNSUPPORTED => Err(Error::unsupported(format!(
+            "this element has no {attribute} to index"
+        ))),
         code => Err(platform(attribute, code)),
     }
 }
@@ -807,12 +805,12 @@ fn is_line_terminator(u: u16) -> bool {
 }
 
 fn splits_pair(range: TextRange, length: u32, at: u32) -> Error {
-    Error::InvalidTextRange {
-        start: range.start,
-        end: range.end,
-        length: Some(length),
-        message: format!("offset {at} splits a surrogate pair"),
-    }
+    Error::invalid_text_range(
+        range.start,
+        range.end,
+        Some(length),
+        format!("offset {at} splits a surrogate pair"),
+    )
 }
 
 fn ax_text_length(ax: AXUIElementRef, element: &ElementData) -> Result<u32> {
@@ -822,10 +820,7 @@ fn ax_text_length(ax: AXUIElementRef, element: &ElementData) -> Result<u32> {
             .ok_or_else(|| {
                 Error::platform(-1, "AXNumberOfCharacters is not a non-negative number")
             }),
-        Read::NoValue | Read::Unsupported => Err(Error::ActionNotSupported {
-            action: "text".to_string(),
-            role: element.role,
-        }),
+        Read::NoValue | Read::Unsupported => Err(Error::action_not_supported("text", element.role)),
     }
 }
 
@@ -1007,10 +1002,7 @@ impl MacOSProvider {
 
     fn require_table(&self, table: &ElementData) -> Result<AXElement> {
         if !has_table_api(table.role, ax_role_of(table)) {
-            return Err(Error::ActionNotSupported {
-                action: "table".to_string(),
-                role: table.role,
-            });
+            return Err(Error::action_not_supported("table", table.role));
         }
         self.get_cached(table.handle)
     }
@@ -1095,12 +1087,10 @@ impl MacOSProvider {
             return Ok(Some(self.build_element_data(&child, table.pid)?));
         }
         if has_children && !any_ranged {
-            return Err(Error::Unsupported {
-                feature: format!(
-                    "cell_at({row}, {column}) on a cell-based table: its cells have no index \
+            return Err(Error::unsupported(format!(
+                "cell_at({row}, {column}) on a cell-based table: its cells have no index \
                      ranges (row {row} has children, none reporting AXColumnIndexRange)"
-                ),
-            });
+            )));
         }
         Ok(None)
     }
@@ -1143,10 +1133,7 @@ impl MacOSProvider {
         if cell.role != Role::TableCell {
             // Named for the operation, as Linux and Windows name it: a
             // non-cell lacks the cell interface, not the table one.
-            return Err(Error::ActionNotSupported {
-                action: "cell_headers".to_string(),
-                role: cell.role,
-            });
+            return Err(Error::action_not_supported("cell_headers", cell.role));
         }
         let ax = self.get_cached(cell.handle)?;
         let attribute = match kind {
@@ -1169,10 +1156,9 @@ impl MacOSProvider {
             // Without its column the header cannot be found, which is not
             // the same answer as "this column has no header".
             (HeaderKind::Column, None) => {
-                return Err(Error::Unsupported {
-                    feature: "column headers of a cell that reports no AXColumnIndexRange"
-                        .to_string(),
-                })
+                return Err(Error::unsupported(
+                    "column headers of a cell that reports no AXColumnIndexRange",
+                ))
             }
         };
         let mut ancestor = ax.clone();
@@ -1200,11 +1186,9 @@ impl MacOSProvider {
             }
             ancestor = parent;
         }
-        Err(Error::Unsupported {
-            feature: format!(
-                "column headers of a cell with no table within {TABLE_ANCESTOR_LIMIT} ancestors"
-            ),
-        })
+        Err(Error::unsupported(format!(
+            "column headers of a cell with no table within {TABLE_ANCESTOR_LIMIT} ancestors"
+        )))
     }
 
     pub(super) fn rich_selected_items(&self, container: &ElementData) -> Result<Vec<ElementData>> {
@@ -1217,10 +1201,10 @@ impl MacOSProvider {
         };
         match read(ax.as_ptr(), attribute)? {
             // Named for the operation, as Linux and Windows name it.
-            Read::Unsupported => Err(Error::ActionNotSupported {
-                action: "selected_items".to_string(),
-                role: container.role,
-            }),
+            Read::Unsupported => Err(Error::action_not_supported(
+                "selected_items",
+                container.role,
+            )),
             Read::NoValue => Ok(Vec::new()),
             Read::Value(_) => {
                 let items = ax_element_list_strict(ax.as_ptr(), attribute)?;
@@ -1251,10 +1235,9 @@ impl MacOSProvider {
             Read::Unsupported => {
                 // A non-text element is refused as every text read is.
                 ax_text_length(ax.as_ptr(), element)?;
-                return Err(Error::Unsupported {
-                    feature: "a caret on a text element that reports no AXSelectedTextRange"
-                        .to_string(),
-                });
+                return Err(Error::unsupported(
+                    "a caret on a text element that reports no AXSelectedTextRange",
+                ));
             }
         };
         // AppKit keeps the last selection of a text view that lost focus,
@@ -1263,11 +1246,10 @@ impl MacOSProvider {
             Some(true) => {}
             Some(false) => return Ok(None),
             None => {
-                return Err(Error::Unsupported {
-                    feature: "a caret on a text element that does not report AXFocused, so \
-                              whether it holds the caret is unknown"
-                        .to_string(),
-                })
+                return Err(Error::unsupported(
+                    "a caret on a text element that does not report AXFocused, so \
+                              whether it holds the caret is unknown",
+                ))
             }
         }
         Ok(selection.filter(|r| r.is_empty()).map(|r| r.start))
@@ -1303,11 +1285,10 @@ impl MacOSProvider {
                     // a text element without either attribute cannot say
                     // what is selected, which is not "nothing".
                     ax_text_length(ax.as_ptr(), element)?;
-                    return Err(Error::Unsupported {
-                        feature: "text selections on a text element that reports neither \
-                                  AXSelectedTextRanges nor AXSelectedTextRange"
-                            .to_string(),
-                    });
+                    return Err(Error::unsupported(
+                        "text selections on a text element that reports neither \
+                                  AXSelectedTextRanges nor AXSelectedTextRange",
+                    ));
                 }
             },
         };
@@ -1341,11 +1322,13 @@ impl MacOSProvider {
             }
         }
         String::from_utf16(&units[(range.start - lo) as usize..(range.end - lo) as usize]).map_err(
-            |e| Error::InvalidTextRange {
-                start: range.start,
-                end: range.end,
-                length: Some(length),
-                message: format!("the range holds a lone surrogate: {e}"),
+            |e| {
+                Error::invalid_text_range(
+                    range.start,
+                    range.end,
+                    Some(length),
+                    format!("the range holds a lone surrogate: {e}"),
+                )
             },
         )
     }
@@ -1421,12 +1404,12 @@ impl MacOSProvider {
                 }
                 self.with_line_terminator(ax.as_ptr(), line, length)
             }
-            TextUnit::Word | TextUnit::Paragraph => Err(Error::Unsupported {
-                feature: format!(
-                    "macOS accessibility reports no {} boundaries for text elements",
-                    unit.to_snake_case()
-                ),
-            }),
+            // `_` is a unit added since; the answer is the same, and
+            // `[[types.variant_coverage]]` holds this match to naming it.
+            TextUnit::Word | TextUnit::Paragraph | _ => Err(Error::unsupported(format!(
+                "macOS accessibility reports no {} boundaries for text elements",
+                unit.to_snake_case()
+            ))),
         }
     }
 
@@ -1440,12 +1423,12 @@ impl MacOSProvider {
         length: u32,
     ) -> Result<TextRange> {
         if line.end > length {
-            return Err(Error::InvalidTextRange {
-                start: line.start,
-                end: line.end,
-                length: Some(length),
-                message: "the line ends past the end of the text".to_string(),
-            });
+            return Err(Error::invalid_text_range(
+                line.start,
+                line.end,
+                Some(length),
+                "the line ends past the end of the text",
+            ));
         }
         if line.end == length {
             return Ok(line);
@@ -1511,12 +1494,12 @@ impl MacOSProvider {
         let ax = self.get_cached(element.handle)?;
         let length = ax_text_length(ax.as_ptr(), element)?;
         if offset >= length {
-            return Err(Error::InvalidTextRange {
-                start: offset,
-                end: offset,
-                length: Some(length),
-                message: "no text at or after this offset".to_string(),
-            });
+            return Err(Error::invalid_text_range(
+                offset,
+                offset,
+                Some(length),
+                "no text at or after this offset",
+            ));
         }
         let position = number_param(offset);
         let v = require_param(
@@ -1580,10 +1563,9 @@ impl MacOSProvider {
         match validate(ax.as_ptr(), element, TextRange::new(start, end)?) {
             Ok(_) => Ok(()),
             // Name the action the caller asked for, not the read under it.
-            Err(Error::ActionNotSupported { role, .. }) => Err(Error::ActionNotSupported {
-                action: "set_text_selection".to_string(),
-                role,
-            }),
+            Err(Error::ActionNotSupported { role, .. }) => {
+                Err(Error::action_not_supported("set_text_selection", role))
+            }
             Err(e) => Err(e),
         }
     }

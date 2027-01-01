@@ -9,6 +9,8 @@ const {
   _makeDisconnectedSubscription,
   _Subscription,
   TimeoutError,
+  getDefaultTimeout,
+  setDefaultTimeout,
 } = require('../../index.js');
 
 test('a failed source rejects pending and subsequent waits', async () => {
@@ -89,6 +91,26 @@ test('waitFor resolves with the first event matching the predicate', async () =>
     const got = await promise;
     assert.equal(got, wanted);
   } finally {
+    sub.close();
+  }
+});
+
+test('event waits use the process-wide default timeout', async () => {
+  const before = getDefaultTimeout();
+  const sub = new _Subscription(_makeDisconnectedSubscription());
+  try {
+    for (const timeout of [40, 0]) {
+      setDefaultTimeout({ timeout });
+      for (const wait of [() => sub.waitForEvent('focusChanged'), () => sub.waitFor(() => true)]) {
+        await assert.rejects(wait(), (err) => {
+          assert.ok(err instanceof TimeoutError);
+          assert.equal(err.elapsedMs, timeout);
+          return true;
+        });
+      }
+    }
+  } finally {
+    setDefaultTimeout(before);
     sub.close();
   }
 });

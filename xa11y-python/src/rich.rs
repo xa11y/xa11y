@@ -519,8 +519,7 @@ impl Text {
     /// The caret offset. ``None`` when the element is not focused. While a
     /// range is selected, the selection's active end (``None`` on macOS, which
     /// does not say which end is active; read ``selections()`` for the range).
-    /// Raises ``ActionNotSupportedError`` (``code`` ``"XA11Y_UNSUPPORTED"``)
-    /// when the element cannot report a caret.
+    /// Raises ``UnsupportedError`` when the element cannot report a caret.
     fn caret(&self, py: Python<'_>) -> PyResult<Option<u32>> {
         let t = self.inner.clone();
         py.detach(move || t.caret()).map_err(to_py_err)

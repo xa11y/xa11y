@@ -2,6 +2,7 @@
 
 import pytest
 import xa11y
+from xa11y._native import _make_test_action_probe, _make_test_app
 
 # ── Construction ─────────────────────────────────────────────────────────────
 
@@ -40,6 +41,19 @@ def test_descendant_chain(test_app):
     loc = test_app.descendant("window").descendant("button")
     assert "window button" in loc.selector
     assert loc.count() == 2
+
+
+def test_chaining_after_nth_searches_only_that_match():
+    app = _make_test_app()
+    toolbar = app.locator("toolbar")
+    assert toolbar.first().child("button").count() == 2
+    assert toolbar.nth(2).child("button").count() == 0
+
+
+def test_chaining_after_nth_of_an_alternation_is_an_error():
+    chained = _make_test_app().locator("toolbar, group").nth(2).child("button")
+    with pytest.raises(xa11y.InvalidSelectorError, match=r"nth\(2\)"):
+        chained.count()
 
 
 # ── Queries ──────────────────────────────────────────────────────────────────
@@ -227,3 +241,27 @@ def test_wait_until_predicate_false_times_out(test_app):
         test_app.wait_until(lambda _el: False, timeout=0.3)
     # The custom predicate's timeout still carries a diagnosis.
     assert exc_info.value.condition == "custom predicate"
+
+
+# ── One element, or every match ──────────────────────────────────────────────
+
+
+def test_count_and_elements_honour_first_and_nth(test_app):
+    buttons = test_app.descendant("button")
+    assert buttons.count() == 2
+    assert buttons.nth(2).count() == 1
+    assert [e.name for e in buttons.nth(2).elements()] == ["Forward"]
+    assert buttons.nth(99).count() == 0
+    assert buttons.nth(99).elements() == []
+    assert buttons.nth(99).exists() is False
+
+
+def test_a_locator_without_an_index_acts_on_the_first_match():
+    probe = _make_test_action_probe()
+    buttons = probe.locator("button")
+    assert buttons.count() == 2
+    buttons.press()
+    buttons.first().press()
+    (implicit, _, _), (explicit, _, _) = [a for a in probe.actions() if a[1] == "press"]
+    assert implicit == explicit
+    assert buttons.element().name == buttons.elements()[0].name == "Back"

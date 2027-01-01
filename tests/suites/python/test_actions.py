@@ -237,6 +237,15 @@ def test_slider_set_numeric_value(app, app_config):
     time.sleep(ACTION_SETTLE)
 
 
+@pytest.mark.skipif(sys.platform == "linux", reason="AT-SPI lists only an app's own actions")
+def test_slider_advertises_the_numeric_setter(app, app_config):
+    """A slider takes a number, so the verb it lists is set_numeric_value."""
+    sel = app_config.get("slider_selector")
+    if not sel:
+        pytest.skip("app has no slider widget")
+    assert "set_numeric_value" in app.locator(sel).element().actions
+
+
 # ---------------------------------------------------------------------------
 # Spin button: increment / decrement
 # ---------------------------------------------------------------------------

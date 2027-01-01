@@ -1664,7 +1664,7 @@ fn screenshot_description() -> String {
          entry carries the finished selector: `legend[i].selector` goes straight to \
          `action` or `find` with the same target.\n\n\
          With `annotate`, the result gains `legend` (one entry per drawn box: `tag`, \
-         `group`, `index`, `selector`, `role`, `name`, `bounds`, `color`), `omitted` \
+         `group`, `nth`, `selector`, `role`, `name`, `bounds`, `color`), `omitted` \
          (elements that matched a selector but could not be drawn, each with a \
          `reason` of `no_bounds`, `zero_area` or `outside_capture`), and `truncated`. \
          At most {cap} elements are described in total; `truncated` counts the \
@@ -3634,7 +3634,9 @@ pub(crate) fn describe_failure(tool: &str, err: &CliError) -> (String, Value) {
         // The range and the text's current length as fields, so a caller
         // holding a stale range sees how long the text is now without
         // parsing the message (tenet 6).
-        CliError::Xa11y(crate::Error::ElementStale { reason, element }) => {
+        CliError::Xa11y(crate::Error::ElementStale {
+            reason, element, ..
+        }) => {
             structured.insert("stale_reason".into(), json!(reason.to_snake_case()));
             structured.insert("element".into(), json!(element));
         }
@@ -3766,13 +3768,13 @@ fn failure_kind(err: &CliError) -> &'static str {
         crate::Error::SelectorNotMatched { .. } => "no_match",
         crate::Error::ElementStale { .. } => "element_stale",
         crate::Error::ActionNotSupported { .. } => "action_not_supported",
-        crate::Error::TextValueNotSupported => "text_value_not_supported",
+        crate::Error::TextValueNotSupported { .. } => "text_value_not_supported",
         crate::Error::Timeout { .. } => "timeout",
         crate::Error::InvalidSelector { .. } => "invalid_selector",
         crate::Error::InvalidActionData { .. } => "invalid_action_data",
         crate::Error::InvalidTextRange { .. } => "invalid_text_range",
         crate::Error::InvalidConfig { .. } => "invalid_config",
-        crate::Error::NoElementBounds => "no_element_bounds",
+        crate::Error::NoElementBounds { .. } => "no_element_bounds",
         crate::Error::Unsupported { .. } => "unsupported",
         crate::Error::Platform { .. } => "platform",
         _ => "unknown",
@@ -4803,7 +4805,7 @@ mod tests {
         );
         assert_eq!(failure_kind(&CliError::NotFound("x".into())), "no_match");
         assert_eq!(
-            failure_kind(&CliError::Xa11y(crate::Error::NoElementBounds)),
+            failure_kind(&CliError::Xa11y(crate::Error::no_element_bounds())),
             "no_element_bounds"
         );
         assert_eq!(
@@ -5048,15 +5050,14 @@ mod tests {
 
     #[test]
     fn a_diagnosis_reaches_the_structured_payload() {
-        let err = CliError::Xa11y(crate::Error::SelectorNotMatched {
-            selector: "button[name=\"Ok\"]".into(),
-            diagnosis: Some(Box::new(
+        let err = CliError::Xa11y(
+            crate::Error::selector_not_matched("button[name=\"Ok\"]").diagnose(
                 crate::Diagnosis::new()
                     .condition("visible")
                     .last_observed("selector never matched")
                     .candidates(vec!["button \"OK\"".to_string()]),
-            )),
-        });
+            ),
+        );
         let (text, structured) = describe_failure("find", &err);
         assert!(text.contains("button"), "{text}");
         assert_eq!(structured["kind"], "no_match");
@@ -6205,7 +6206,7 @@ mod tests {
 
     #[test]
     fn errors_without_a_diagnosis_omit_the_field() {
-        let err = CliError::Xa11y(crate::Error::NoElementBounds);
+        let err = CliError::Xa11y(crate::Error::no_element_bounds());
         let (_, structured) = describe_failure("click", &err);
         assert!(structured.get("diagnosis").is_none());
     }

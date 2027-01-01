@@ -617,7 +617,7 @@ fn text_on_a_button_is_refused() {
     let app = fixture();
     let button = one(&app, r#"button[name="Plain button"]"#);
     match button.text().length() {
-        Err(Error::ActionNotSupported { action, role }) => {
+        Err(Error::ActionNotSupported { action, role, .. }) => {
             assert_eq!(action, "text");
             assert_eq!(role, Role::Button);
         }

@@ -258,6 +258,7 @@ mod tests {
         let Error::SelectorNotMatched {
             selector,
             diagnosis,
+            ..
         } = err
         else {
             panic!("expected SelectorNotMatched, got {err:?}");

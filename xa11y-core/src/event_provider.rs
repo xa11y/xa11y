@@ -112,6 +112,8 @@ impl Subscription {
     }
 
     /// Block until an event matching `predicate` arrives or the timeout expires.
+    /// Events already queued are checked first, so a zero `timeout` accepts
+    /// one of those and does not wait.
     ///
     /// If the event stream disconnects (all senders dropped) before a match
     /// arrives, `wait_for` short-circuits with `Error::Timeout` carrying the
@@ -122,7 +124,13 @@ impl Subscription {
         let mut seen: usize = 0;
         loop {
             let remaining = timeout.saturating_sub(start.elapsed());
-            if remaining.is_zero() {
+            // The receive comes first, so that an expired (or zero) timeout
+            // still sees what was queued. At most a full buffer of it: a
+            // stream that outruns `predicate` must not hold the call open.
+            let received = self.rx.recv_timeout_status(remaining);
+            if remaining.is_zero()
+                && (matches!(received, RecvStatus::Timeout) || seen >= DEFAULT_EVENT_BUFFER)
+            {
                 return Err(Error::timeout(start.elapsed()).diagnose(Diagnosis {
                     condition: Some("event matching predicate".to_string()),
                     last_observed: Some(format!("{seen} event(s) received, none matched")),
@@ -132,7 +140,7 @@ impl Subscription {
             }
             // The receiver wakes on both delivery and disconnect, and bounds
             // its own wait. No periodic wakeups are needed while it is idle.
-            match self.rx.recv_timeout_status(remaining) {
+            match received {
                 RecvStatus::Event(event) => {
                     if predicate(&event) {
                         return Ok(*event);
@@ -796,6 +804,19 @@ mod tests {
             RecvStatus::Timeout => panic!("expected Disconnected, got Timeout"),
             RecvStatus::Event(_) => panic!("unexpected event"),
         }
+    }
+
+    #[test]
+    fn wait_for_with_no_time_left_still_checks_what_is_queued() {
+        let (tx, rx) = event_channel();
+        let sub = Subscription::new(rx, CancelHandle::noop());
+        tx.send(make_event()).expect("queued");
+        tx.send(Event::new(EventKind::NameChanged, "app", 1))
+            .expect("queued");
+        let named = |e: &Event| e.kind == EventKind::NameChanged;
+        sub.wait_for(named, Duration::ZERO).expect("queued match");
+        let err = sub.wait_for(named, Duration::ZERO).expect_err("empty");
+        assert!(matches!(err, Error::Timeout { .. }), "{err}");
     }
 
     #[test]

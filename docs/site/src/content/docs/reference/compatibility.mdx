@@ -1,0 +1,81 @@
+---
+title: Compatibility
+description: What a xa11y version number promises from 1.0 on, and which changes can arrive in a patch, minor, or major release.
+pageType: reference
+---
+
+{/* DIATAXIS: reference — a factual description of the machinery, structured for
+    lookup rather than for reading through. Neutral and complete. No task
+    narratives, no rationale, no teaching. */}
+
+From 1.0, xa11y follows [Semantic Versioning](https://semver.org). The Rust crate, the Python and JavaScript packages, the CLI, and the MCP server share one version number. A breaking change to any of them needs a new major version.
+
+Until 1.0, read "major" on this page as "minor": 0.18 can break code written for 0.17, and the release notes list each break. A patch release (0.18.0 to 0.18.1) never does.
+
+## The rule
+
+A change is **breaking** when it stops correct code from getting the right result. That includes code that no longer compiles.
+
+A change that replaces a wrong result with a right one is a fix, even when code had come to depend on the wrong result. The release notes describe each one.
+
+## What each release can contain
+
+| Change | Release |
+| --- | --- |
+| Remove or rename a public function, method, property, or type | Major |
+| Remove or rename an exception class, an error code, a role, or an event kind | Major |
+| Remove or rename an action, a key, a mouse button, a capability, or any other name you pass as a string | Major |
+| Remove or change selector syntax | Major |
+| Remove or rename a CLI flag or command, an MCP tool, or a field in their JSON output | Major |
+| Change what a CLI exit code means, or rename an MCP failure `kind` | Major |
+| Remove or rename a documented environment variable, or the `cli` Cargo feature | Major |
+| Change which element is used when a selector matches several | Major |
+| Change what an action does, a default value, or a unit | Major |
+| Refuse a call that used to work correctly | Major |
+| Add a function, a type, an optional parameter, or a field on a result | Minor |
+| Add a role, an event kind, an error, a key, or any other value to an open set | Minor |
+| Raise a new subclass of an exception that was already raised | Minor |
+| Add a method with a default body to `InputProvider` or `ScreenshotProvider` | Minor |
+| Report a property, a state, or an event on a platform that did not report it | Minor |
+| Deprecate something | Minor |
+| Raise the minimum Rust, Python, or Node.js version, or drop an operating system release | Minor |
+| Correct a role, a state, a name, or a value that was reported wrongly | Minor or patch |
+| Refuse a call that used to do the wrong thing silently | Minor or patch |
+| Fix a crash, a hang, or a leak | Patch |
+| Make something faster | Patch |
+
+A deprecated item keeps working until the next major version.
+
+## When a selector matches several elements
+
+An action, a wait, or `element()` on a locator uses the first match, so `locator.press()` is `locator.first().press()`. `elements()` returns the matches in the same order. That order is document order, with one exception for `A > B` described in [Selectors](/reference/selectors/#order-of-matches). It is part of this promise. The order of an application's own tree is not, because the application and its toolkit decide it.
+
+The MCP `action` tool refuses a selector that matches several elements.
+
+## Values you should expect to grow
+
+Roles, event kinds, error types, keys, actions, and capabilities are open sets. A minor release can add to them.
+
+A name xa11y adds takes priority over a platform's own. If a selector uses a raw platform role or attribute and a later release adds a normalized one with the same spelling, the selector means the normalized one.
+
+| Language | How to handle a new value |
+| --- | --- |
+| Rust | Open sets are `#[non_exhaustive]` enums, so a `match` needs a `_` arm. An `Error` variant with fields needs a trailing `..` in its pattern. |
+| Python | `except XA11yError` catches exceptions added later. |
+| JavaScript | `instanceof XA11yError` matches errors added later. |
+| TypeScript | String unions such as `EventTypeName` gain members, so an exhaustive `switch` needs a `default`. |
+
+## What is not covered
+
+| Item | Status |
+| --- | --- |
+| The contents of `raw` | Passed through from the platform. Keys and values follow the operating system and the toolkit. |
+| The text of an error message, `dump()` output, and CLI output not printed as JSON | Written for people. Use the structured fields. |
+| The accessibility tree of an application | Set by that application and its toolkit. |
+| `xa11y-core`, `xa11y-linux`, `xa11y-macos`, `xa11y-windows` | Published so that `xa11y` can depend on them. Use the same items through `xa11y`. |
+| Your own `Provider` | The trait gains required methods in minor releases. The types and constructors that only a provider uses, such as `ElementParts` and `Event::new`, change the same way. |
+| Rust items marked `#[doc(hidden)]`, and Python or JavaScript names that start with an underscore | Internal. |
+| The `testing`, `test-support`, and `strict-roles` Cargo features | For xa11y's own tests. |
+| The number behind a `Role`, and the serialized form of Rust types | Use `Role::to_snake_case()`, or the JSON output of the CLI. |
+| The contents of `stable_id` | Compare it. Don't parse it. |
+| `pytest-xa11y` and `strands-xa11y` | Versioned separately. |

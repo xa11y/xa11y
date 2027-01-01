@@ -137,11 +137,16 @@ pub(super) fn relation_name(kind: RelationKind) -> Result<&'static str> {
         RelationKind::ErrorFor => "errorFor",
         RelationKind::MemberOf => "memberOf",
         RelationKind::Owns | RelationKind::Linked => {
-            return Err(Error::Unsupported {
-                feature: format!(
+            return Err(Error::unsupported(format!(
                 "IA2 relation {kind}: ownership is in the tree; controls and flows are separate"
-            ),
-            })
+            )))
+        }
+        // Not named here, so not mapped; `[[types.variant_coverage]]` fails
+        // before this can ship.
+        _ => {
+            return Err(Error::unsupported(format!(
+                "IA2 relation {kind} on this platform"
+            )))
         }
     })
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import Callable, Iterable, Iterator
 from types import TracebackType
 from typing import Literal, TypedDict
@@ -92,10 +93,8 @@ class XA11yError(Exception):
     """The core error variant as an ``XA11Y_*`` tag, spelled as the JS
     binding's ``XA11yError.code``: for example ``'XA11Y_UNSUPPORTED'`` (the
     platform cannot do this at all) versus ``'XA11Y_ACTION_NOT_SUPPORTED'``
-    (this element does not offer the action), which both raise
-    :class:`ActionNotSupportedError`. Always set on errors xa11y raises,
-    including the ``ValueError`` raised for ``XA11Y_INVALID_CONFIG`` and
-    ``XA11Y_NO_ELEMENT_BOUNDS``. ``'XA11Y_UNKNOWN'`` only for a core error
+    (this element does not offer the action). Always set on errors xa11y
+    raises. ``'XA11Y_UNKNOWN'`` only for a core error
     this build of the binding does not know."""
 
 class PermissionDeniedError(XA11yError):
@@ -180,6 +179,19 @@ class ElementStaleError(SelectorNotMatchedError):
 
 class ActionNotSupportedError(XA11yError):
     """The requested action is not supported on the target element."""
+
+class UnsupportedError(ActionNotSupportedError):
+    """This platform or session cannot do the operation at all, whatever the
+    element: no capture backend, a text unit the toolkit has no boundaries
+    for, a window verb the desktop has no API for. A subclass of
+    :class:`ActionNotSupportedError`, so existing handlers keep catching it."""
+
+class InvalidConfigError(XA11yError, ValueError):
+    """Process-wide configuration is invalid, such as an unparsable
+    ``XA11Y_DEFAULT_TIMEOUT``."""
+
+class NoElementBoundsError(XA11yError, ValueError):
+    """The element has no bounds, so no screen point can be computed for it."""
 
 class TimeoutError(XA11yError):
     """An operation exceeded its timeout.
@@ -750,8 +762,7 @@ class Text:
         """The caret offset. ``None`` when the element is not focused. While a
         range is selected, the selection's active end (``None`` on macOS, which
         does not say which end is active; read ``selections()`` for the range).
-        Raises ``ActionNotSupportedError`` (``code`` ``"XA11Y_UNSUPPORTED"``)
-        when the element cannot report a caret."""
+        Raises ``UnsupportedError`` when the element cannot report a caret."""
     def selections(self) -> list[TextRange]:
         """The selected ranges in document order; empty when nothing is selected."""
     def read(self, range: RangeLike) -> str:
@@ -887,12 +898,17 @@ class Subscription:
         while another thread waits in ``recv``, and still answers after
         ``close`` with the final count."""
     def try_recv(self) -> Event | None: ...
-    def recv(self, timeout: float = 5.0) -> Event: ...
+    def recv(self, timeout: float | None = None) -> Event:
+        """Block until the next event. ``timeout`` is in seconds and defaults to
+        the process-wide default timeout (see ``set_default_timeout()``)."""
     def wait_for(
         self,
         predicate: Callable[[Event], bool],
-        timeout: float = 5.0,
-    ) -> Event: ...
+        timeout: float | None = None,
+    ) -> Event:
+        """Block until an event satisfies ``predicate``. ``timeout`` is in
+        seconds and defaults to the process-wide default timeout (see
+        ``set_default_timeout()``)."""
     def close(self) -> None: ...
     def __enter__(self) -> Subscription: ...
     def __exit__(
@@ -931,15 +947,6 @@ class App:
         ``is_foreground``. Use :meth:`foreground` to resolve the foreground
         application directly, then pick the exact foreground window from its
         ``windows()``.
-        """
-    @property
-    def focused(self) -> bool:
-        """Deprecated alias for :attr:`is_foreground`.
-
-        .. deprecated::
-            Use :attr:`is_foreground`. "focused" refers to element keyboard
-            focus elsewhere in the API; accessing this property emits a
-            :class:`DeprecationWarning`.
         """
     @staticmethod
     def by_name(name: str, *, timeout: float | None = None, backend: str | None = None) -> App:
@@ -1009,7 +1016,7 @@ class App:
         ``is_foreground == True``.
         """
     @staticmethod
-    def list(*, backend: str | None = None) -> list[App]:
+    def list(*, backend: str | None = None) -> builtins.list[App]:
         """List all running applications.
 
         Single enumeration, no polling. To wait for an app that is still
@@ -1030,13 +1037,13 @@ class App:
 
         ``kinds`` keeps only those event kinds (``["announcement",
         "focus_changed"]``); a kind this platform never sends raises
-        :class:`ActionNotSupportedError` at once rather than never arriving.
+        :class:`UnsupportedError` at once rather than never arriving.
         ``buffer`` bounds the queue (default 4096 events, oldest dropped
         first; see ``Subscription.dropped``).
         """
-    def children(self) -> list[Element]:
+    def children(self) -> builtins.list[Element]:
         """Get direct children (typically windows) of this application."""
-    def windows(self) -> list[Element]:
+    def windows(self) -> builtins.list[Element]:
         """List the top-level windows of this application.
 
         Each call queries the provider; results are not cached. The windows
@@ -1072,7 +1079,7 @@ class App:
         ``timeout`` seconds (default: the
         process-wide default timeout) until some ``web_area`` has a child,
         raising ``TimeoutError`` with a diagnosis otherwise. On Linux and
-        Windows it raises ``ActionNotSupportedError`` saying what to do
+        Windows it raises ``UnsupportedError`` saying what to do
         instead: on Linux, launch the app with
         ``--force-renderer-accessibility``.
         """
@@ -1154,7 +1161,7 @@ class ShellSurface:
         this is the shell *host* (explorer.exe), because UIA carries no
         per-icon owner — documented as the host, never faked."""
     @staticmethod
-    def list() -> list[ShellSurface]:
+    def list() -> builtins.list[ShellSurface]:
         """List the OS shell surfaces currently on screen.
 
         Single enumeration, no polling. The listing is live: ``flyout``
@@ -1188,7 +1195,7 @@ class ShellSurface:
         """
     def locator(self, selector: str) -> Locator:
         """Create a Locator scoped to this surface's accessibility tree."""
-    def children(self) -> list[Element]:
+    def children(self) -> builtins.list[Element]:
         """Get direct children of the surface root."""
     def as_element(self) -> Element:
         """Get an :class:`Element` handle for the surface root.
@@ -1410,7 +1417,7 @@ class Element:
 
         ``kinds`` keeps only those event kinds (``["announcement",
         "focus_changed"]``); a kind this platform never sends raises
-        :class:`ActionNotSupportedError` at once rather than never arriving.
+        :class:`UnsupportedError` at once rather than never arriving.
         ``buffer`` bounds the queue (default 4096 events, oldest dropped
         first; see ``Subscription.dropped``).
         """
@@ -1487,7 +1494,7 @@ class Element:
         (``kind`` such as ``"labelled_by"`` or ``"controls"``, and its
         ``elements``), in the order asked for. ``kinds=None`` asks for every
         kind this platform reports. A kind it never reports raises
-        :class:`ActionNotSupportedError` (``Unsupported``) naming it; a
+        :class:`UnsupportedError` naming it; a
         reported kind with no targets has ``elements == []``."""
     def text(self) -> Text:
         """This element's text, read by range (UTF-16 offsets). Reads nothing
@@ -1518,14 +1525,14 @@ class Element:
 
         Distinct from ``enter_fullscreen``: this drives the platform's
         maximized state, not native fullscreen. Raises
-        ``ActionNotSupportedError`` on a platform without an accessible
+        ``UnsupportedError`` on a platform without an accessible
         maximize (macOS exposes no readable or writable zoom state).
         """
     def enter_fullscreen(self) -> None:
         """Put this window in native fullscreen (macOS ``AXFullScreen``).
 
         Distinct from ``maximize``; ``restore`` leaves fullscreen. Raises
-        ``ActionNotSupportedError`` on platforms with no fullscreen
+        ``UnsupportedError`` on platforms with no fullscreen
         accessibility API (Windows/Linux).
         """
     def restore(self) -> None:
@@ -1563,19 +1570,32 @@ class Locator:
     def nth(self, n: int) -> Locator:
         """Return a new Locator that selects the *n*-th match (1-based)."""
     def first(self) -> Locator:
-        """Return a new Locator that selects the first match."""
+        """Return a new Locator that selects the first match.
+
+        Actions, waits and ``element()`` already use the first match in
+        document order when no index is set, so ``locator.press()`` is
+        ``locator.first().press()``. This also narrows ``count()`` and
+        ``elements()`` to that one element."""
     def child(self, selector: str) -> Locator:
-        """Return a new Locator scoped to direct children matching *selector*."""
+        """Return a new Locator scoped to direct children matching *selector*.
+
+        An index set with ``nth()`` or ``first()`` is kept:
+        ``rows.nth(3).child("button")`` searches the third row only."""
     def descendant(self, selector: str) -> Locator:
-        """Return a new Locator scoped to descendants matching *selector*."""
+        """Return a new Locator scoped to descendants matching *selector*.
+
+        Keeps an index set earlier, as :meth:`child` does."""
     def exists(self) -> bool:
         """Check if a matching element exists."""
     def count(self) -> int:
-        """Count matching elements."""
+        """Count matching elements. After ``first()`` or ``nth()`` this is
+        ``1``, or ``0`` when the index is out of range."""
     def element(self) -> Element:
-        """Get a single Element handle for the matched element."""
+        """Get a single Element handle: the first match in document order, or
+        the one an index selects."""
     def elements(self) -> list[Element]:
-        """Get all matching elements."""
+        """Get all matching elements, in document order. After ``first()`` or
+        ``nth()`` this holds at most that one element."""
     def capture(
         self,
         *,
@@ -1780,7 +1800,7 @@ class InputSim:
         corner. ``anchor`` is ignored when ``target`` is a raw tuple.
 
         On a Linux Wayland session an ``Element`` target raises
-        ``ActionNotSupportedError``: Wayland clients do not know their global
+        ``UnsupportedError``: Wayland clients do not know their global
         position, so accessibility bounds are not screen coordinates. Use a
         semantic action (``press``, ``focus``) or pass a raw ``(x, y)``.
         """
@@ -1867,13 +1887,13 @@ class LegendEntry:
     @property
     def tag(self) -> str:
         """What is drawn in the box — ``"B7"``. A group letter and a 1-based
-        index, with no separator that downscaling could lose."""
+        number, with no separator that downscaling could lose."""
     @property
     def group(self) -> int:
         """1-based, matching the position of this element's locator in
         ``annotate=``."""
     @property
-    def index(self) -> int:
+    def nth(self) -> int:
         """1-based, and exactly the ``:nth(n)`` argument in :attr:`selector`."""
     @property
     def selector(self) -> str:

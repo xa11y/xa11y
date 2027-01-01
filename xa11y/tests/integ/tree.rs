@@ -177,13 +177,13 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn find_by_focused_resolves_foreground_app() {
-        // `App::find(|d| d.states.focused)` selects the foreground app — the
+    fn find_by_foreground_resolves_foreground_app() {
+        // `App::find(|d| d.states.foreground)` selects the foreground app — the
         // predicate sees the foreground flag the core tags onto each candidate
         // before evaluating it.
         let app = h::app_root();
-        let focused = App::find(std::time::Duration::from_secs(2), |d| d.states.focused)
-            .expect("find(|a| a.focused) must resolve the foreground app");
+        let focused = App::find(std::time::Duration::from_secs(2), |d| d.states.foreground)
+            .expect("find(|d| d.states.foreground) must resolve the foreground app");
         assert_eq!(
             focused.pid, app.pid,
             "the focused app must be the test app, got {:?}",
@@ -1614,7 +1614,82 @@ mod tests {
         assert_eq!(first.len(), 1);
     }
 
-    #[cfg(target_os = "linux")]
+    /// As above, with a prefix of several segments: the index then lands in
+    /// the middle of the selector, which the native resolvers used to ignore.
+    #[test]
+    #[ignore]
+    fn chaining_after_nth_of_a_combinator_stays_inside_that_match() {
+        let app = h::app_root();
+        for prefix in ["window *", "* > *"] {
+            let parents = app.locator(prefix);
+            let found = parents.elements().unwrap();
+            let mut searched = 0;
+            for (i, parent) in found.iter().enumerate() {
+                let expected: Vec<_> = parent.children().unwrap();
+                if expected.is_empty() {
+                    continue;
+                }
+                let indexed = parents.clone().nth(i + 1);
+                let children = indexed.clone().child("*");
+                let got = children.elements().unwrap();
+                assert_eq!(got.len(), expected.len(), "{prefix} match {}", i + 1);
+                for (got, expected) in got.iter().zip(&expected) {
+                    assert!(got.same_as(expected).unwrap(), "{prefix} match {}", i + 1);
+                }
+                assert_eq!(children.count().unwrap(), expected.len());
+                // Two indexes in one selector.
+                let last = indexed.child("*").nth(expected.len());
+                assert!(last
+                    .element()
+                    .unwrap()
+                    .same_as(&expected[expected.len() - 1])
+                    .unwrap());
+                searched += 1;
+                if searched == 4 {
+                    break;
+                }
+            }
+            assert!(searched >= 2, "{prefix} has several matches with children");
+            // `:nth(n)` and `nth(n)` name the same match.
+            for n in [1, 2, found.len()] {
+                let written = app
+                    .locator(&format!("{prefix}:nth({n})"))
+                    .elements()
+                    .unwrap();
+                assert_eq!(written.len(), 1, "{prefix}:nth({n})");
+                assert!(
+                    written[0].same_as(&found[n - 1]).unwrap(),
+                    "{prefix}:nth({n})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn chaining_after_nth_stays_inside_that_match() {
+        let app = h::app_root();
+        let parents = app.locator("*");
+        let mut searched = 0;
+        for (i, parent) in parents.elements().unwrap().iter().enumerate() {
+            let expected = parent.children().unwrap().len();
+            if expected == 0 {
+                continue;
+            }
+            assert_eq!(
+                parents.clone().nth(i + 1).child("*").count().unwrap(),
+                expected,
+                "children of match {}",
+                i + 1
+            );
+            searched += 1;
+            if searched == 5 {
+                break;
+            }
+        }
+        assert!(searched >= 2, "the app has several nodes with children");
+    }
+
     #[test]
     #[ignore]
     fn missing_head_ordinal_does_not_match_descendants() {
@@ -1662,6 +1737,10 @@ mod tests {
                 !app.locator(selector).nth(count + 1).exists().unwrap(),
                 "{selector}"
             );
+            // An index narrows the counting queries to the match it names.
+            let beyond = app.locator(selector).nth(count + 1);
+            assert_eq!(beyond.count().unwrap(), 0, "{selector}");
+            assert!(beyond.elements().unwrap().is_empty(), "{selector}");
             if count > 0 {
                 assert!(
                     app.locator(selector).nth(count).exists().unwrap(),

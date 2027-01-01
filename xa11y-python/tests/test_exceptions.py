@@ -15,6 +15,9 @@ _PUBLIC_EXCEPTIONS = [
     "AccessibilityNotEnabledError",
     "SelectorNotMatchedError",
     "ActionNotSupportedError",
+    "UnsupportedError",
+    "InvalidConfigError",
+    "NoElementBoundsError",
     "TimeoutError",
     "InvalidSelectorError",
     "InvalidActionDataError",
@@ -331,14 +334,35 @@ def test_codes_name_the_core_variant(test_app):
     assert platform.value.code == "XA11Y_PLATFORM"
 
 
-def test_code_tells_unsupported_from_action_not_supported():
-    """Both raise ActionNotSupportedError; only `code` tells them apart."""
+def test_unsupported_is_its_own_class_and_still_an_action_not_supported():
+    """The class and `code` both tell the two apart; the parent catches both."""
     with pytest.raises(xa11y.ActionNotSupportedError) as not_offered:
         _native._make_test_table_locator('list[name="Results"]').element().column_headers()
     assert not_offered.value.code == "XA11Y_ACTION_NOT_SUPPORTED"
+    assert type(not_offered.value) is xa11y.ActionNotSupportedError
     with pytest.raises(xa11y.ActionNotSupportedError) as unsupported:
         xa11y.capabilities("linux", backend="ia2")
     assert unsupported.value.code == "XA11Y_UNSUPPORTED"
+    assert type(unsupported.value) is xa11y.UnsupportedError
+
+
+@pytest.mark.parametrize("name", ["InvalidConfigError", "NoElementBoundsError"])
+def test_value_errors_are_xa11y_errors_too(name):
+    exc = getattr(xa11y, name)
+    assert issubclass(exc, xa11y.XA11yError)
+    assert issubclass(exc, ValueError)
+
+
+def test_an_element_without_bounds_raises_an_xa11y_error():
+    boundless = next(
+        e for e in _native._make_test_locator().descendant("*").elements() if e.bounds is None
+    )
+    with pytest.raises(xa11y.XA11yError) as caught:
+        xa11y.screenshot(element=boundless)
+    assert type(caught.value) is xa11y.NoElementBoundsError
+    assert isinstance(caught.value, ValueError)
+    assert caught.value.code == "XA11Y_NO_ELEMENT_BOUNDS"
+    assert caught.value.delivery == "not_delivered"
 
 
 def test_codes_match_the_js_binding():

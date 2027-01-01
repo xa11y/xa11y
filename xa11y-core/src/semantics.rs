@@ -184,14 +184,9 @@ impl LiveRegionInfo {
 
 /// A relation from one element to others.
 ///
-/// Exhaustive: `Provider::relations` takes the kinds to read, and each backend
-/// turns every variant into a platform query (or an `Unsupported` answer), so
-/// a new kind must break their build.
-#[allow(
-    clippy::exhaustive_enums,
-    reason = "Capability enum: backends translate each variant into a \
-              platform relation query, so growth must break the build."
-)]
+/// `#[non_exhaustive]`: ARIA and the platforms keep adding relations.
+/// `[[types.variant_coverage]]` holds the backends to answering each one.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelationKind {

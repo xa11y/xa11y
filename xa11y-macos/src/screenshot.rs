@@ -41,12 +41,11 @@ pub struct MacOSScreenshot;
 impl MacOSScreenshot {
     pub fn new() -> Result<Self> {
         if !MacOSProvider::has_screen_recording_permission() {
-            return Err(Error::PermissionDenied {
-                instructions: "Enable Screen Recording in System Settings → Privacy & Security → \
+            return Err(Error::permission_denied(
+                "Enable Screen Recording in System Settings → Privacy & Security → \
                  Screen & System Audio Recording, then restart this process (or the terminal \
-                 that launched it): the permission is read once per process."
-                    .to_string(),
-            });
+                 that launched it): the permission is read once per process.",
+            ));
         }
         Ok(Self)
     }
@@ -119,12 +118,11 @@ impl MacOSScreenshot {
             // this binary. macOS 15+ silently denies without prompting once
             // a "no" decision is cached.
             let err = match rc {
-                -1 => Error::PermissionDenied {
-                    instructions: "ScreenCaptureKit could not enumerate displays. Enable Screen \
+                -1 => Error::permission_denied(
+                    "ScreenCaptureKit could not enumerate displays. Enable Screen \
                                    Recording for this binary in System Settings → Privacy & \
-                                   Security → Screen & System Audio Recording."
-                        .to_string(),
-                },
+                                   Security → Screen & System Audio Recording.",
+                ),
                 -2 => Error::platform(-2, "SCScreenshotManager returned no image"),
                 -3 => Error::platform(-3, "pixel buffer allocation failed"),
                 -4 => Error::platform(-4, "bitmap context creation failed"),

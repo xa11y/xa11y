@@ -13,7 +13,7 @@ mod tests {
             // Disconnected RDP sessions / non-interactive CI jobs can't capture
             // the desktop; the backend surfaces that as Unsupported. Skip
             // rather than fail — the construction path is still exercised.
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 return;
             }
@@ -52,7 +52,7 @@ mod tests {
 
         let shot = match xa11y::screenshot_element(&button) {
             Ok(s) => s,
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 return;
             }
@@ -113,7 +113,7 @@ mod tests {
         // gets pixels back at the reported scale.
         let shot = match xa11y::screenshot_region(bounds) {
             Ok(s) => s,
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 return;
             }
@@ -156,7 +156,7 @@ mod tests {
     ) -> Option<xa11y::Annotated> {
         match xa11y::screenshot_annotated(region, groups) {
             Ok(a) => Some(a),
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 None
             }
@@ -196,10 +196,10 @@ mod tests {
             assert_eq!(entry.group, 1, "one --annotate is group 1");
             assert_eq!(
                 entry.selector,
-                format!("button:nth({})", entry.index),
+                format!("button:nth({})", entry.nth),
                 "the selector must be the nth argument spelled out"
             );
-            assert_eq!(entry.tag, format!("A{}", entry.index));
+            assert_eq!(entry.tag, format!("A{}", entry.nth));
 
             let resolved = app
                 .locator(&entry.selector)
@@ -260,7 +260,7 @@ mod tests {
         };
         let plain = match xa11y::screenshot() {
             Ok(s) => s,
-            Err(xa11y::Error::Unsupported { feature }) => {
+            Err(xa11y::Error::Unsupported { feature, .. }) => {
                 eprintln!("skipping: {feature}");
                 return;
             }
@@ -308,7 +308,7 @@ mod tests {
                 xa11y::screenshot::ANNOTATION_PALETTE[entry.group - 1]
             );
             let letter = if entry.group == 1 { "A" } else { "B" };
-            assert_eq!(entry.tag, format!("{letter}{}", entry.index));
+            assert_eq!(entry.tag, format!("{letter}{}", entry.nth));
         }
 
         // Indices preserve the selector's match positions. Off-screen or
@@ -319,7 +319,7 @@ mod tests {
                 .legend
                 .iter()
                 .filter(|e| e.group == group)
-                .map(|e| e.index)
+                .map(|e| e.nth)
                 .collect();
             assert!(indices.iter().all(|i| *i > 0), "group {group} is 1-based");
             assert!(

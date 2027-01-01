@@ -558,7 +558,7 @@ fn offer_accessibility_settings_hint(_command: &str, _error: &CliError) {}
 #[cfg(target_os = "macos")]
 fn is_accessibility_permission_denied(error: &CliError) -> bool {
     match error {
-        CliError::Xa11y(crate::Error::PermissionDenied { instructions }) => {
+        CliError::Xa11y(crate::Error::PermissionDenied { instructions, .. }) => {
             instructions == &xa11y_macos::accessibility_grant_instructions()
         }
         _ => false,
@@ -2624,7 +2624,7 @@ fn warn_skipped_no_bounds(el: &ElementData) {
 // Used in unit tests below; production callers use `format_bounds_opt`.
 #[allow(dead_code)]
 pub(crate) fn format_bounds_line(el: &ElementData) -> Result<String> {
-    let b = el.bounds.ok_or(Error::NoElementBounds)?;
+    let b = el.bounds.ok_or(Error::no_element_bounds())?;
     Ok(format!("{},{},{},{}", b.x, b.y, b.width, b.height))
 }
 
@@ -2638,7 +2638,7 @@ fn format_bounds_opt(el: &ElementData) -> Option<String> {
 // Used in unit tests below; production callers use `format_center_opt`.
 #[allow(dead_code)]
 pub(crate) fn format_center_line(el: &ElementData) -> Result<String> {
-    let b = el.bounds.ok_or(Error::NoElementBounds)?;
+    let b = el.bounds.ok_or(Error::no_element_bounds())?;
     let cx = b.x + (b.width as i32) / 2;
     let cy = b.y + (b.height as i32) / 2;
     Ok(format!("{cx},{cy}"))
@@ -2722,12 +2722,10 @@ pub(crate) fn pointer_center() -> PointerCenter {
 fn check_center_output(capability: Result<bool>) -> CliResult<()> {
     match capability {
         Ok(true) => Ok(()),
-        Ok(false) => Err(CliError::Xa11y(Error::Unsupported {
-            feature: format!(
-                "find -o center: {ELEMENT_BOUNDS_NOT_SCREEN}, e.g. \
+        Ok(false) => Err(CliError::Xa11y(Error::unsupported(format!(
+            "find -o center: {ELEMENT_BOUNDS_NOT_SCREEN}, e.g. \
                  `xa11y action press SELECTOR --app NAME`"
-            ),
-        })),
+        )))),
         Err(e) => Err(CliError::Xa11y(e)),
     }
 }
@@ -3127,15 +3125,12 @@ pub(crate) fn parse_numeric_value(raw: &str) -> CliResult<f64> {
 /// same way; the rest, which is the provider's diagnosis, is kept verbatim.
 fn relabel_action_error(err: CliError, verb: &str) -> CliError {
     match err {
-        CliError::Xa11y(Error::ActionNotSupported { action, role })
+        CliError::Xa11y(Error::ActionNotSupported { action, role, .. })
             if action.replace('_', "-") == verb =>
         {
-            CliError::Xa11y(Error::ActionNotSupported {
-                action: verb.to_string(),
-                role,
-            })
+            CliError::Xa11y(Error::action_not_supported(verb.to_string(), role))
         }
-        CliError::Xa11y(Error::Unsupported { feature }) => {
+        CliError::Xa11y(Error::Unsupported { feature, .. }) => {
             // The method name is the verb with the separator flipped, the
             // same equivalence the `ActionNotSupported` arm uses.
             let method = verb.replace('-', "_");
@@ -3148,12 +3143,10 @@ fn relabel_action_error(err: CliError, verb: &str) -> CliError {
                     .next()
                     .is_none_or(|c| !c.is_alphanumeric() && c != '_')
                 {
-                    return CliError::Xa11y(Error::Unsupported {
-                        feature: format!("{verb}{rest}"),
-                    });
+                    return CliError::Xa11y(Error::unsupported(format!("{verb}{rest}")));
                 }
             }
-            CliError::Xa11y(Error::Unsupported { feature })
+            CliError::Xa11y(Error::unsupported(feature))
         }
         other => other,
     }
@@ -3628,7 +3621,7 @@ pub(crate) fn run_text_op(
                 Ok(caret) => {
                     out.insert("caret".into(), json!(caret));
                 }
-                Err(Error::Unsupported { feature }) => {
+                Err(Error::Unsupported { feature, .. }) => {
                     out.insert("caret".into(), serde_json::Value::Null);
                     out.insert("caret_unsupported".into(), feature.into());
                 }
@@ -4132,10 +4125,7 @@ pub(crate) fn event_kind_names() -> &'static [&'static str] {
         EventKind::FocusChanged,
         EventKind::ValueChanged,
         EventKind::NameChanged,
-        EventKind::StateChanged {
-            flag: StateFlag::Enabled,
-            value: true,
-        },
+        EventKind::state_changed(StateFlag::Enabled, true),
         EventKind::StructureChanged,
         EventKind::WindowOpened,
         EventKind::WindowClosed,
@@ -4184,7 +4174,7 @@ pub(crate) fn format_state_flag(flag: StateFlag) -> &'static str {
 }
 
 pub(crate) fn format_event_detail(event: &Event) -> String {
-    if let EventKind::StateChanged { flag, value } = event.kind {
+    if let EventKind::StateChanged { flag, value, .. } = event.kind {
         return format!(" {flag:?}={value}");
     }
     if let Some(a) = &event.announcement {
@@ -5619,7 +5609,7 @@ mod tests {
 
     #[test]
     fn exit_code_xa11y_error_is_1() {
-        let e = CliError::Xa11y(Error::NoElementBounds);
+        let e = CliError::Xa11y(Error::no_element_bounds());
         assert_eq!(e.exit_code(), 1);
     }
 
@@ -5790,14 +5780,7 @@ mod tests {
 
     #[test]
     fn format_event_detail_state_change() {
-        let event = Event::new(
-            EventKind::StateChanged {
-                flag: StateFlag::Focused,
-                value: true,
-            },
-            "App",
-            1,
-        );
+        let event = Event::new(EventKind::state_changed(StateFlag::Focused, true), "App", 1);
         let detail = format_event_detail(&event);
         assert!(detail.contains("Focused=true"));
     }
@@ -5821,10 +5804,7 @@ mod tests {
     fn format_event_kind_is_snake_case_not_debug() {
         assert_eq!(format_event_kind(&EventKind::FocusChanged), "focus_changed");
         assert_eq!(
-            format_event_kind(&EventKind::StateChanged {
-                flag: StateFlag::Checked,
-                value: true,
-            }),
+            format_event_kind(&EventKind::state_changed(StateFlag::Checked, true)),
             "state_changed"
         );
         assert_eq!(format_event_kind(&EventKind::Announcement), "announcement");
@@ -6297,10 +6277,7 @@ mod tests {
         // error used to tell the user to use `show_menu`, which both surfaces
         // reject.
         let err = relabel_action_error(
-            CliError::Xa11y(Error::ActionNotSupported {
-                action: "show_menu".into(),
-                role: Role::MenuItem,
-            }),
+            CliError::Xa11y(Error::action_not_supported("show_menu", Role::MenuItem)),
             "show-menu",
         );
         assert_eq!(
@@ -6314,10 +6291,7 @@ mod tests {
         // A provider naming some *other* action is reporting something the
         // caller needs to see, not a spelling to normalize.
         let err = relabel_action_error(
-            CliError::Xa11y(Error::ActionNotSupported {
-                action: "activate".into(),
-                role: Role::MenuItem,
-            }),
+            CliError::Xa11y(Error::action_not_supported("activate", Role::MenuItem)),
             "press",
         );
         assert!(err.to_string().contains("activate"), "{err}");
@@ -6329,10 +6303,9 @@ mod tests {
         // method name; the caller typed the kebab verb, so the leading token
         // is respelled while the provider's diagnosis stays verbatim.
         let err = relabel_action_error(
-            CliError::Xa11y(Error::Unsupported {
-                feature: "enter_fullscreen on window: AT-SPI has no API to alter window state"
-                    .into(),
-            }),
+            CliError::Xa11y(Error::unsupported(
+                "enter_fullscreen on window: AT-SPI has no API to alter window state",
+            )),
             "enter-fullscreen",
         );
         assert_eq!(
@@ -6353,12 +6326,7 @@ mod tests {
                 "enter-fullscreen",
             ),
         ] {
-            let err = relabel_action_error(
-                CliError::Xa11y(Error::Unsupported {
-                    feature: feature.into(),
-                }),
-                verb,
-            );
+            let err = relabel_action_error(CliError::Xa11y(Error::unsupported(feature)), verb);
             assert!(err.to_string().contains(feature), "{err}");
         }
     }
@@ -6415,7 +6383,7 @@ mod tests {
         let el = make_element(Role::Button, Some("X"));
         assert!(matches!(
             format_bounds_line(&el),
-            Err(Error::NoElementBounds)
+            Err(Error::NoElementBounds { .. })
         ));
     }
 
@@ -6450,7 +6418,7 @@ mod tests {
         let el = make_element(Role::Button, Some("X"));
         assert!(matches!(
             format_center_line(&el),
-            Err(Error::NoElementBounds)
+            Err(Error::NoElementBounds { .. })
         ));
     }
 
@@ -6465,7 +6433,7 @@ mod tests {
     fn center_output_is_refused_where_bounds_are_not_screen_coordinates() {
         let err = check_center_output(Ok(false)).expect_err("must refuse");
         // An operation failure (exit 1), not a usage error (exit 2).
-        let CliError::Xa11y(Error::Unsupported { feature }) = &err else {
+        let CliError::Xa11y(Error::Unsupported { feature, .. }) = &err else {
             panic!("expected Unsupported, got {err:?}");
         };
         assert!(feature.contains("not screen coordinates"), "{feature}");
@@ -6474,10 +6442,8 @@ mod tests {
 
     #[test]
     fn center_output_propagates_an_input_backend_failure() {
-        let err = check_center_output(Err(Error::PermissionDenied {
-            instructions: "join the input group".into(),
-        }))
-        .expect_err("must propagate");
+        let err = check_center_output(Err(Error::permission_denied("join the input group")))
+            .expect_err("must propagate");
         assert!(
             matches!(err, CliError::Xa11y(Error::PermissionDenied { .. })),
             "{err:?}"
@@ -6996,7 +6962,7 @@ mod tests {
 
         assert_eq!(doc["legend"][0]["tag"], "A1");
         assert_eq!(doc["legend"][0]["selector"], "button:nth(1)");
-        assert_eq!(doc["legend"][0]["index"], 1);
+        assert_eq!(doc["legend"][0]["nth"], 1);
         assert_eq!(doc["legend"][0]["bounds"]["x"], 104);
         assert_eq!(doc["legend"][0]["color"], serde_json::json!([230, 159, 0]));
 
@@ -7051,7 +7017,7 @@ mod tests {
 
         // Provider-init failures reach the CLI as the `PermissionDenied` the
         // provider constructs — the singleton cache preserves the variant.
-        let direct = CliError::Xa11y(crate::Error::PermissionDenied { instructions });
+        let direct = CliError::Xa11y(crate::Error::permission_denied(instructions));
         assert!(
             is_accessibility_permission_denied(&direct),
             "the direct PermissionDenied shape must be recognized"
@@ -7059,11 +7025,10 @@ mod tests {
 
         // Screen Recording is also PermissionDenied, but names a different
         // pane; offering the Accessibility one would be wrong.
-        let recording = CliError::Xa11y(crate::Error::PermissionDenied {
-            instructions: "Enable Screen Recording in System Settings → Privacy & Security → \
-                           Screen & System Audio Recording."
-                .to_string(),
-        });
+        let recording = CliError::Xa11y(crate::Error::permission_denied(
+            "Enable Screen Recording in System Settings → Privacy & Security → \
+                           Screen & System Audio Recording.",
+        ));
         assert!(
             !is_accessibility_permission_denied(&recording),
             "the Screen Recording denial must not open the Accessibility pane"
