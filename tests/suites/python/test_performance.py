@@ -313,6 +313,9 @@ def test_large_tree_queries(app, query_measure):
     query_measure(
         "descendant first", album.element, lambda node: node.name == "Play track 594"
     )
+    # An index after a combinator has to count across the whole tree.
+    fifth = app.locator("group button:nth(5)")
+    query_measure("descendant nth", fifth.elements, lambda nodes: len(nodes) == 1)
     # A 100-sample union can register more handles than the entire
     # macOS cache. Rebind outside timing, including the diagnostic pass.
     pid = app.pid
