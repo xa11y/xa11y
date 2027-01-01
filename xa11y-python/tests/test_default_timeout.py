@@ -14,7 +14,12 @@ import time
 
 import pytest
 import xa11y
-from xa11y._native import _make_disconnected_subscription, _make_test_action_probe
+from xa11y._native import (
+    _make_disconnected_subscription,
+    _make_test_action_probe,
+    _make_test_open_subscription,
+    _make_test_text_event_subscription,
+)
 
 BUILTIN_DEFAULT = 5.0
 
@@ -126,11 +131,21 @@ def test_event_waits_use_the_default():
     assert caught.value.elapsed == pytest.approx(0.05)
     with pytest.raises(ValueError, match="non-negative"):
         sub.wait_for(lambda _: True, timeout=-1.0)
-    # A zero default ends the wait before the source is polled, so this is the
-    # timeout and not the disconnection a longer wait would report.
+
+    idle = _make_test_open_subscription()
+    with pytest.raises(xa11y.TimeoutError):
+        idle.wait_for(lambda _: True)
+
+
+def test_a_zero_event_wait_accepts_only_what_is_queued():
     xa11y.set_default_timeout(0.0)
     with pytest.raises(xa11y.TimeoutError):
-        sub.wait_for(lambda _: True)
+        _make_test_open_subscription().wait_for(lambda _: True)
+    queued = _make_test_text_event_subscription()
+    kinds = []
+    # Every queued event is offered, not just the first.
+    event = queued.wait_for(lambda e: kinds.append(e.event_type) or len(kinds) == 2)
+    assert event.event_type == kinds[1]
 
 
 def test_wait_visible_rejects_negative_timeout():

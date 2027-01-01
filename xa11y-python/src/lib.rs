@@ -1896,7 +1896,18 @@ impl Subscription {
 
         loop {
             let remaining = dur.saturating_sub(start.elapsed());
-            if remaining.is_zero() {
+            let poll = remaining.min(Duration::from_millis(50));
+            let provider = self.provider.clone();
+            // Use recv_status so a sender-disconnect is surfaced explicitly
+            // rather than silently spinning forever (tenet 1).
+            let status = py.detach(|| self.with_sub(|sub| sub.recv_status(poll)))?;
+            // Checked after the receive, so that an expired (or zero) timeout
+            // still sees what was queued, up to a full buffer of it. As in
+            // core's `Subscription::wait_for`.
+            if remaining.is_zero()
+                && (matches!(status, xa11y::RecvStatus::Timeout)
+                    || seen >= xa11y::DEFAULT_EVENT_BUFFER)
+            {
                 return Err(to_py_err(
                     xa11y::Error::timeout(start.elapsed()).diagnose(
                         xa11y::Diagnosis::new()
@@ -1906,11 +1917,6 @@ impl Subscription {
                     ),
                 ));
             }
-            let poll = remaining.min(Duration::from_millis(50));
-            let provider = self.provider.clone();
-            // Use recv_status so a sender-disconnect is surfaced explicitly
-            // rather than silently spinning forever (tenet 1).
-            let status = py.detach(|| self.with_sub(|sub| sub.recv_status(poll)))?;
             let py_event = match status {
                 xa11y::RecvStatus::Event(evt) => Event::from_core(*evt, provider),
                 xa11y::RecvStatus::Timeout => {
