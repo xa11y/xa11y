@@ -25,7 +25,7 @@ models it.
 
 | | |
 |---|---|
-| `plan_query`, `Descendant`, selector parsing, matching, result order | The production code in `xa11y-core` |
+| `plan_query`, `Descendant`, `PathQuery`, selector parsing, matching, result order | The production code in `xa11y-core` |
 | Each provider's traversal, caching and parallelism | A port (`linux.rs`, `macos.rs`, `windows.rs`) |
 | Native calls | A cost: service time in the app, plus latency |
 | Time | A virtual clock with N client workers and one app thread |
@@ -114,11 +114,8 @@ Known gaps:
   time are not separated there.
 - `Collection` costs come from Chromium. GTK 4 and AccessKit do not have the
   interface.
-- An `:nth` past the first segment (`list > row:nth(3) > button`) is priced as
-  native narrowing. The providers now answer it with core's plain tree walk,
-  which costs more.
 - Not modelled: retries, stale nodes, a tree that changes mid-query, slow or
-  hung apps, and unions of compound selectors.
+  hung apps.
 
 `calibrate` refits the Linux and macOS costs to `recorded/fit.json`.
 `recorded/holdout.json` is never fitted.

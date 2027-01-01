@@ -55,6 +55,8 @@ fn agrees(platform: Platform, trees: &[&str]) {
         r#"window > group"#,
         r#"group > group button"#,
         r#"group button:nth(2)"#,
+        r#"group > group:nth(2) > static_text"#,
+        r#"group > button, static_text[name*="1"]"#,
     ];
     for spec in trees {
         let tree = SimTree::parse(spec, platform.flavor()).expect("built-in tree");

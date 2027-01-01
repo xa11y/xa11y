@@ -46,6 +46,8 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# Random trees and selectors, for the tests of this crate's own traversal.
+xa11y-core = { workspace = true, features = ["test-support"] }
 # Hermetic AT-SPI reply tests over a Unix socket pair, without a desktop bus.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
 x11rb = { version = "0.14", default-features = false }
