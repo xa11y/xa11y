@@ -232,6 +232,10 @@ def test_a_ref_and_a_selector_are_exclusive_and_a_stale_ref_is_ref_expired(run_c
     )
     assert both.is_error is True
     assert both.structured_content["kind"] == "invalid_arguments"
+    # On `find` the two go together: the ref is where to search.
+    scoped = run_client(lambda c: c.call_tool("find", {"selector": "button", "ref": "c999:0"}))
+    assert scoped.structured_content["kind"] == "ref_expired"
+
     unheld = run_client(lambda c: c.call_tool("action", {"action": "press", "ref": "c999:0"}))
     assert unheld.is_error is True
     assert unheld.structured_content["kind"] == "ref_expired"

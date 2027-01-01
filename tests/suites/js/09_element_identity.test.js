@@ -54,6 +54,14 @@ test('captured duplicate keeps its identity across reorder and replacement', {
     error instanceof ElementStaleError && error.delivery === 'not_delivered');
   await expectCounts(2, 1, secondCount, 0);
 
+  // A locator inside the replaced control fails at once too (#804). It does
+  // not report "nothing there", or wait for what cannot come back.
+  const inside = captured.locator('static_text');
+  const started = Date.now();
+  await assert.rejects(inside.exists(), ElementStaleError);
+  await assert.rejects(inside.waitVisible({ timeout: 20000 }), ElementStaleError);
+  assert.ok(Date.now() - started < 10000, 'waited for a replaced element');
+
   // The replacement is actionable through a fresh match.
   await duplicates.first().press();
   await expectCounts(2, 1, secondCount, 1);

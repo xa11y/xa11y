@@ -2460,7 +2460,7 @@ fn cmd_find(args: &[String]) -> CliResult<()> {
 
     let target = resolve_target(&opts)?;
     let elements = if opts.stable {
-        match find_stable(&target, selector)? {
+        match find_stable(&target.locator(selector))? {
             Ok(element) => vec![element],
             Err(matches) => {
                 return Err(ambiguous_selector(selector, &matches, 8, |el| {
@@ -2512,7 +2512,7 @@ fn cmd_find(args: &[String]) -> CliResult<()> {
     Ok(())
 }
 
-/// Resolve `selector` under `target` to its single match once that match is
+/// Resolve `locator` to its single match once that match is
 /// visible and its bounds are observed unchanged for at least 750 ms
 /// ([`Locator::wait_stable`]), waiting up to the default timeout.
 ///
@@ -2527,10 +2527,8 @@ fn cmd_find(args: &[String]) -> CliResult<()> {
 /// diagnosed not-found error ([`Locator::element`]'s), the same failure a
 /// plain `find` miss gives; any other timeout keeps its stability diagnosis.
 pub(crate) fn find_stable(
-    target: &Target,
-    selector: &str,
+    locator: &Locator,
 ) -> CliResult<std::result::Result<Element, Vec<Element>>> {
-    let locator = target.locator(selector);
     let before = locator.elements()?;
     if before.len() > 1 {
         return Ok(Err(before));

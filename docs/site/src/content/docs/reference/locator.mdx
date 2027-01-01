@@ -19,9 +19,15 @@ For the model behind the two, see
 
 ## Locator
 
-Created by `app.locator(selector)`, or by the module-level
-`xa11y.locator(selector)` for a search rooted at the system rather than at one
-application. A `Locator` re-resolves its selector on every operation.
+A `Locator` is a place to start and a selector. It searches again from that
+place on every operation. Where it starts depends on what created it:
+
+| Created by | Searches |
+| --- | --- |
+| `app.locator(selector)` | The application |
+| `surface.locator(selector)` | A [shell surface](/reference/shell/) |
+| `element.locator(selector)` | Inside [that element](#searching-inside-an-element) |
+| `xa11y.locator(selector)` | Every application |
 
 ### Actions
 
@@ -325,6 +331,29 @@ units, and a range is half-open, `[start, end)`. Python also accepts a
 The bindings also accept a single range: `select_text(range)` in Python and
 `selectText(range)` in JavaScript.
 
+### Searching inside an element
+
+`element.locator(selector)` returns a `Locator` that searches the element's
+descendants. The element itself is never a match. Matching order, auto-wait,
+`nth()` and chaining work as they do for `app.locator()`.
+
+The selector is searched again on every use. The element is not: the locator
+keeps to one platform node, wherever that node moves. Every search also checks
+that the node is still the one captured. When it isn't:
+
+| Operation | Result |
+| --- | --- |
+| Actions, `element()`, `elements()`, `count()`, `exists()`, and every wait not listed below | Raises `ElementStale` at once, without using up the timeout |
+| `wait_detached()`, `wait_hidden()` | Succeeds if the `reason` is `removed`, `process_exited` or `process_restarted`. Raises `ElementStale` for `identity_changed` and `evicted`, which don't prove that the node is gone. |
+
+`exists()` returns `False` only when the element is live and holds no match.
+
+A virtualized list can reuse one node for another record as it scrolls. The
+node is still live, so the locator then searches the new record.
+
+On Linux one process can register several applications. `app.locator()`
+searches all of them, and `app.as_element().locator()` searches one.
+
 ### Actions
 
 The same action verbs listed for `Locator` are available on `Element`. The
@@ -334,7 +363,7 @@ difference is what they act on:
 | --- | --- | --- |
 | Selector | Re-resolved on every call | Not applicable; the handle is fixed |
 | Auto-wait | Waits for visible and enabled, scrolling a scrolled-out target into view | None |
-| Node went away or was replaced | Re-resolves against the current tree | Raises `ElementStale` with a `reason`, before acting |
+| Matched node went away or was replaced | Re-resolves against the current tree | Raises `ElementStale` with a `reason`, before acting |
 | Same node | Not applicable | `same_as` (Python) / `sameAs` (JS) asks the provider whether two handles are one node. Python `==` is object identity |
 
 ## Default timeout

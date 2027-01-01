@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::element::{Element, ElementData, HiddenReason, Rect};
-use crate::error::{AutoScrollOutcome, Delivery, Diagnosis, Error, Result};
+use crate::error::{AutoScrollOutcome, Delivery, Diagnosis, Error, Result, StaleReason};
 use crate::event::ElementState;
 use crate::provider::Provider;
 use crate::selector::{
@@ -121,6 +121,16 @@ fn truncate_lines(s: &str, max_lines: usize) -> String {
         kept.join("\n")
     } else {
         format!("{}\n… (+{remaining} more lines truncated)", kept.join("\n"))
+    }
+}
+
+/// Whether `reason` proves the node no longer exists, so nothing can be left
+/// inside it. An evicted handle may still name a live node, and a changed
+/// role may be the same node under a new one.
+fn root_is_gone(reason: StaleReason) -> bool {
+    match reason {
+        StaleReason::Removed | StaleReason::ProcessExited | StaleReason::ProcessRestarted => true,
+        StaleReason::IdentityChanged | StaleReason::Evicted => false,
     }
 }
 
@@ -375,9 +385,15 @@ impl AutoScroll {
 /// A lazy element descriptor that re-resolves against a fresh accessibility
 /// tree on every operation.
 ///
-/// Inspired by Playwright's `Locator` pattern: a Locator never holds a live
-/// reference to a UI element. Instead, it stores a selector and resolves it
-/// on demand, making it immune to staleness.
+/// Inspired by Playwright's `Locator` pattern: a Locator does not hold the
+/// element it finds. It stores where to start and a selector, and searches
+/// again on each operation, so a match that was replaced is found again.
+///
+/// The starting point is not searched for again. For [`App::locator`] it is
+/// the application. For [`Element::locator`] it is that one element, and when
+/// that element goes away the locator fails with [`Error::ElementStale`].
+///
+/// [`App::locator`]: crate::App::locator
 ///
 /// # When several elements match
 ///
@@ -422,6 +438,9 @@ pub struct Locator {
     /// Additional native roots in the same application process.
     additional_roots: Vec<ElementData>,
     process_scope: bool,
+    /// `root` is one captured element ([`Element::locator`]), so every search
+    /// must prove it is still that element. See [`Self::check_root`].
+    root_pinned: bool,
     selector: String,
     parsed: Arc<OnceLock<Result<SelectorGroup>>>,
     /// Which match to select (0-based). `None` means first match.
@@ -443,6 +462,7 @@ impl Locator {
             root,
             additional_roots: Vec::new(),
             process_scope: false,
+            root_pinned: false,
             selector: selector.to_string(),
             parsed: Arc::new(OnceLock::new()),
             nth: None,
@@ -464,6 +484,7 @@ impl Locator {
             root,
             additional_roots: roots,
             process_scope: false,
+            root_pinned: false,
             selector: selector.to_string(),
             parsed: Arc::new(OnceLock::new()),
             nth: None,
@@ -476,6 +497,20 @@ impl Locator {
     pub fn new_for_app(provider: Arc<dyn Provider>, root: ElementData, selector: &str) -> Self {
         let mut locator = Self::new(provider, Some(root), selector);
         locator.process_scope = true;
+        locator
+    }
+
+    /// Create a locator that searches inside one captured element and fails
+    /// with [`Error::ElementStale`] once that element is gone. This is
+    /// [`Element::locator`] for the bindings, whose `Element` is not core's.
+    #[doc(hidden)]
+    pub fn new_for_element(
+        provider: Arc<dyn Provider>,
+        element: ElementData,
+        selector: &str,
+    ) -> Self {
+        let mut locator = Self::new(provider, Some(element), selector);
+        locator.root_pinned = true;
         locator
     }
 
@@ -659,9 +694,43 @@ impl Locator {
         )
     }
 
+    /// Every search goes through here, so a pinned root is checked once per
+    /// search whatever the result form.
+    fn resolve_group_with<T>(
+        &self,
+        group: &SelectorGroup,
+        limit: Option<usize>,
+        single_root: impl FnOnce(&ElementData) -> Result<T>,
+        combined: impl FnOnce(Vec<ElementData>) -> T,
+    ) -> Result<T> {
+        let found = self.search_group_with(group, limit, single_root, combined);
+        self.check_root(found)
+    }
+
+    /// Replace the result of a search under a pinned root with
+    /// [`Error::ElementStale`] when the root is gone.
+    ///
+    /// A backend may read a removed root as one with no children, or a reused
+    /// platform id as another node's subtree, so the search result alone
+    /// cannot be trusted. Checking after the search rather than before also
+    /// covers a root that went away during it: a stale element stays stale.
+    fn check_root<T>(&self, found: Result<T>) -> Result<T> {
+        let Some(root) = self.root.as_ref().filter(|_| self.root_pinned) else {
+            return found;
+        };
+        match (found, self.provider.revalidate(root)) {
+            (found, Ok(())) => found,
+            (_, Err(stale @ Error::ElementStale { .. })) => Err(stale),
+            // The search failed first and the root is not known to be stale,
+            // so the search's own error is the one that explains the failure.
+            (Err(search), Err(_)) => Err(search),
+            (Ok(_), Err(check)) => Err(check),
+        }
+    }
+
     // All result forms share scope discovery. Multiple native roots need the
     // combined traversal to apply nth and deduplicate across registrations.
-    fn resolve_group_with<T>(
+    fn search_group_with<T>(
         &self,
         group: &SelectorGroup,
         limit: Option<usize>,
@@ -1088,6 +1157,9 @@ impl Locator {
     // ── Queries (each re-queries the provider) ─────────────────────
 
     /// Check if a matching element exists.
+    ///
+    /// A locator from [`Element::locator`] whose element is gone fails with
+    /// [`Error::ElementStale`] rather than returning `false`.
     pub fn exists(&self) -> Result<bool> {
         let group = self.parsed_selector()?;
         let idx = self.nth.unwrap_or(0);
@@ -1677,6 +1749,10 @@ impl Locator {
     }
 
     /// Wait until the element is removed.
+    ///
+    /// For a locator from [`Element::locator`], the removal of that element
+    /// counts: everything inside it went with it. [`Self::wait_hidden`] does
+    /// the same.
     pub fn wait_detached(&self, timeout: Duration) -> Result<()> {
         self.wait_for_state(ElementState::Detached, timeout)
             .map(|_| ())
@@ -1718,7 +1794,14 @@ impl Locator {
         state: ElementState,
         timeout: Duration,
     ) -> Result<Option<Element>> {
-        self.poll_until(|element| state.is_met(element), timeout, state_label(state))
+        let result = self.poll_until(|element| state.is_met(element), timeout, state_label(state));
+        match (state, result) {
+            (
+                ElementState::Detached | ElementState::Hidden,
+                Err(Error::ElementStale { reason, .. }),
+            ) if self.root_pinned && root_is_gone(reason) => Ok(None),
+            (_, result) => result,
+        }
     }
 
     /// Wait until an arbitrary predicate is satisfied, polling at ~100 ms intervals.

@@ -458,6 +458,28 @@ impl Element {
         })))
     }
 
+    /// Create a `Locator` that searches inside this element. Synchronous:
+    /// nothing is searched until the locator is used.
+    ///
+    /// Matches descendants, never this element itself. The selector is
+    /// searched again on every use, but this element is not: once it is
+    /// removed or replaced, using the locator rejects with
+    /// `ElementStaleError` at once, `exists()` included. `waitDetached` and
+    /// `waitHidden` instead resolve when this element was removed or its
+    /// process is gone.
+    ///
+    /// A virtualized list can reuse one node for another record. The node is
+    /// then still live, so read the element again before acting on it if its
+    /// list may have scrolled or refreshed.
+    #[napi]
+    pub fn locator(&self, selector: String) -> crate::locator::Locator {
+        crate::locator::Locator::from_inner(xa11y::Locator::new_for_element(
+            self.provider.clone(),
+            self.data.clone(),
+            &selector,
+        ))
+    }
+
     /// Capture the subtree rooted at this element as a recursive snapshot.
     ///
     /// `maxDepth` limits traversal depth: `0` = only this node (no children),

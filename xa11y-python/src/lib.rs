@@ -687,6 +687,24 @@ impl Element {
         }
     }
 
+    /// Create a Locator that searches inside this element.
+    ///
+    /// Matches descendants, never this element itself. The selector is
+    /// searched again on every use, but this element is not: once it is
+    /// removed or replaced, using the locator raises
+    /// :class:`ElementStaleError` at once, ``exists()`` included.
+    /// ``wait_detached`` and ``wait_hidden`` instead succeed when this element
+    /// was removed or its process is gone.
+    fn locator(&self, selector: &str) -> Locator {
+        Locator {
+            inner: xa11y::Locator::new_for_element(
+                self.provider.clone(),
+                self.inner_data.clone(),
+                selector,
+            ),
+        }
+    }
+
     /// Subscribe to accessibility events for this element (typically an app).
     ///
     /// ``kinds`` keeps only those event kinds (``["announcement",

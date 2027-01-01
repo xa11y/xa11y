@@ -46,3 +46,48 @@ test('a reused id with another role is identity_changed', async () => {
     );
   }
 });
+
+// ── Element.locator (#804) ──────────────────────────────────────────────────
+
+test('an element locator searches inside the element', async () => {
+  const [toolbar] = _makeTestStaleElements('Navigation', 'none');
+  const buttons = toolbar.locator('button');
+  assert.deepEqual((await buttons.elements()).map((b) => b.name), ['Back', 'Forward']);
+  // Descendants only, never the element itself.
+  assert.equal(await toolbar.locator('toolbar').exists(), false);
+  await buttons.nth(1).press();
+});
+
+test('an element locator rejects stale once the element is gone', async () => {
+  for (const [change, reason] of [['removed', 'removed'], ['replaced', 'identity_changed']]) {
+    const [toolbar] = _makeTestStaleElements('Navigation', change);
+    const buttons = toolbar.locator('button');
+    const started = Date.now();
+    for (const use of [
+      () => buttons.exists(),
+      () => buttons.count(),
+      () => buttons.elements(),
+      () => buttons.press(),
+      () => buttons.waitVisible({ timeout: 10000 }),
+      () => buttons.waitUntil((el) => el === undefined, { timeout: 10000 }),
+    ]) {
+      await assert.rejects(
+        use(),
+        (err) => err instanceof ElementStaleError && err.reason === reason,
+        `${change}: ${use}`,
+      );
+    }
+    assert.ok(Date.now() - started < 5000, 'waited for an element that cannot return');
+  }
+});
+
+test('an element locator counts a removed element as detached', async () => {
+  const [removed] = _makeTestStaleElements('Navigation', 'removed');
+  await removed.locator('button').waitDetached({ timeout: 5000 });
+  await removed.locator('button').waitHidden({ timeout: 5000 });
+  const [replaced] = _makeTestStaleElements('Navigation', 'replaced');
+  await assert.rejects(
+    replaced.locator('button').waitDetached({ timeout: 5000 }),
+    ElementStaleError,
+  );
+});
