@@ -30,6 +30,54 @@ impl Rng {
     }
 }
 
+/// The seeds to test: `XA11Y_RANDOM_SEED` and the ones after it, as many as
+/// `XA11Y_RANDOM_TREES` says, or `trees`.
+pub fn seeds(trees: u64) -> std::ops::Range<u64> {
+    let setting = |name: &str, default| {
+        let value = std::env::var(name).ok().filter(|value| !value.is_empty());
+        value.map_or(default, |value| {
+            let number = value.parse();
+            number.unwrap_or_else(|_| panic!("{name} must be a number, not {value:?}"))
+        })
+    };
+    let first = setting("XA11Y_RANDOM_SEED", 20_270_101);
+    first..first + setting("XA11Y_RANDOM_TREES", trees)
+}
+
+/// Run `check` on `count` random selectors made for `tree`, which `seed` made.
+/// It returns how many nodes matched, or what was wrong, and this returns how
+/// many selectors matched any.
+///
+/// # Panics
+///
+/// On the first problem, with the smallest selector that has one.
+pub fn check_selectors(
+    rng: &mut Rng,
+    tree: &Tree,
+    seed: u64,
+    count: usize,
+    check: impl Fn(&str) -> Result<usize, String>,
+) -> usize {
+    let mut answered = 0;
+    for _ in 0..count {
+        let selector = RandomSelector::new(rng, tree);
+        match check(&selector.to_string()) {
+            Ok(found) => answered += usize::from(found > 0),
+            Err(problem) => {
+                let least = selector.clone().shrink(|s| check(s).is_err()).to_string();
+                let least_problem = check(&least).err().unwrap_or_default();
+                panic!(
+                    "{least}: {least_problem}\nfound as {selector}: {problem}\n\
+                     rerun with XA11Y_RANDOM_SEED={seed} XA11Y_RANDOM_TREES=1\n\
+                     children: {:?}",
+                    tree.children
+                )
+            }
+        }
+    }
+    answered
+}
+
 /// A tree of snapshots. Node 0 is the search root, and a node's `handle` is
 /// its index.
 #[non_exhaustive]
@@ -62,23 +110,42 @@ impl Tree {
         index
     }
 
-    /// Few roles and names, so that matches nest inside matches.
-    pub fn random(rng: &mut Rng, size: usize) -> Self {
-        let mut tree = Tree {
+    fn empty() -> Self {
+        Tree {
             nodes: Vec::new(),
             children: Vec::new(),
-        };
-        for i in 0..size {
+        }
+    }
+
+    /// Few roles and names, so that matches nest inside matches.
+    pub fn random(rng: &mut Rng, size: usize) -> Self {
+        let mut tree = Self::empty();
+        tree.grow(rng, size);
+        tree
+    }
+
+    /// An application with one window, and `size` random nodes in that.
+    pub fn random_app(rng: &mut Rng, size: usize) -> Self {
+        let mut tree = Self::empty();
+        let app = tree.add(None, Role::Application, Some("app".into()));
+        tree.add(Some(app), Role::Window, Some("window".into()));
+        tree.grow(rng, size);
+        tree
+    }
+
+    /// Add `size` nodes below the last one.
+    fn grow(&mut self, rng: &mut Rng, size: usize) {
+        let first = self.nodes.len().saturating_sub(1);
+        for i in self.nodes.len() - first..self.nodes.len() - first + size {
             // Half the time a recent parent, for depth, else any, for width.
             let parent = i.checked_sub(1).map(|last| {
                 let back = if rng.below(2) == 0 { i.min(3) } else { i };
-                last - rng.below(back)
+                first + last - rng.below(back)
             });
             let role = *rng.pick(&[Role::Group, Role::List, Role::Button, Role::StaticText]);
             let name = rng.pick(&["a", "b", "ab"]).to_string();
-            tree.add(parent, role, Some(name));
+            self.add(parent, role, Some(name));
         }
-        tree
     }
 
     /// Load a captured tree.
@@ -91,10 +158,7 @@ impl Tree {
                 .into_iter()
                 .try_for_each(|child| add(tree, Some(index), child))
         }
-        let mut tree = Tree {
-            nodes: Vec::new(),
-            children: Vec::new(),
-        };
+        let mut tree = Self::empty();
         let root = serde_json::from_str(json).map_err(|e| e.to_string())?;
         add(&mut tree, None, root)?;
         Ok(tree)
@@ -107,13 +171,13 @@ impl Tree {
         }
     }
 
-    /// The nodes `group` must return, in order.
-    pub fn expected(&self, group: &SelectorGroup, max_depth: u32) -> Vec<usize> {
+    /// The nodes `group` must return for a search of `root`, in order.
+    pub fn expected(&self, root: usize, group: &SelectorGroup, max_depth: u32) -> Vec<usize> {
         let mut document = Vec::new();
-        self.preorder(0, 0, &mut document);
+        self.preorder(root, 0, &mut document);
         let mut union = Vec::new();
         for clause in &group.clauses {
-            let mut parents = vec![0];
+            let mut parents = vec![root];
             for segment in &clause.segments {
                 let mut next = Vec::new();
                 for parent in parents {

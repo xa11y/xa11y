@@ -43,6 +43,11 @@ pub mod mock;
 #[doc(hidden)]
 pub mod random_trees;
 
+/// Testing a provider against an application with such a tree.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod random_app;
+
 // Re-export primary types at the crate root for convenience.
 pub use app::App;
 pub use capabilities::{Capabilities, Capability, Platform, Support};

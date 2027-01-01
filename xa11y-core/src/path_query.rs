@@ -189,6 +189,7 @@ mod tests {
     use crate::random_trees::{RandomSelector, Rng, Tree};
     use crate::selector::{find_elements_in_tree_group, matches_simple};
     use crate::{ElementData, MAX_TREE_DEPTH};
+    use std::cell::RefCell;
 
     fn walk(
         tree: &Tree,
@@ -218,8 +219,10 @@ mod tests {
     }
 
     fn general_engine(tree: &Tree, group: &SelectorGroup, max: u32) -> Vec<usize> {
+        let read = RefCell::new(HashSet::new());
         let children = |parent: Option<&ElementData>| {
             let parent = parent.map_or(0, |p| p.handle as usize);
+            assert!(read.borrow_mut().insert(parent), "read node {parent} twice");
             let below = tree.children[parent].iter();
             Ok(below.map(|i| tree.nodes[*i].clone()).collect::<Vec<_>>())
         };
@@ -243,7 +246,7 @@ mod tests {
                 let text = RandomSelector::new(&mut rng, &tree).to_string();
                 let group = SelectorGroup::parse(&text).expect("generated selectors are valid");
                 let max = [0, 1, 3, MAX_TREE_DEPTH][rng.below(4)];
-                let expected = tree.expected(&group, max);
+                let expected = tree.expected(0, &group, max);
                 let context = format!("{text} to depth {max} in {:?}", tree.children);
                 assert_eq!(
                     path_query(&tree, &group, max),

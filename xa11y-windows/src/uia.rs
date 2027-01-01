@@ -5984,15 +5984,16 @@ impl Provider for WindowsProvider {
         // Dedup below is by handle; the canonical walk makes that a dedup by
         // UIA identity (issue #571).
         let walk = CanonicalWalk::new(self);
+        // Candidates can nest, and would each search the same elements.
+        let children = xa11y_core::selector::reading_once(|el| walk.children(el));
         for segment in segments {
             let mut next_candidates = Vec::new();
             for candidate in &candidates {
                 match segment.combinator {
                     Combinator::Child => {
-                        let children = walk.children(Some(candidate))?;
-                        for child in children {
-                            if matches_simple(&child, &segment.simple) {
-                                next_candidates.push(child);
+                        for child in children(Some(candidate))?.iter() {
+                            if matches_simple(child, &segment.simple) {
+                                next_candidates.push(child.clone());
                             }
                         }
                     }
@@ -6006,7 +6007,7 @@ impl Provider for WindowsProvider {
                             }],
                         };
                         let mut sub_results = xa11y_core::selector::find_elements_in_tree(
-                            |el| walk.children(el),
+                            |el| children(el).map(|children| children.to_vec()),
                             Some(candidate),
                             &sub_selector,
                             None,
@@ -6407,7 +6408,12 @@ impl Provider for WindowsProvider {
         // The pass below narrows one head at a time. It cannot count a `:nth`
         // that follows one, nor place its results among another clause's.
         let compound = group.clauses.iter().any(|c| c.segments.len() > 1);
-        if !is_hwnd_root || group.has_tail_nth() || (compound && group.clauses.len() > 1) {
+        // Nor does the flat array say how deep an element is.
+        if !is_hwnd_root
+            || max_depth.is_some()
+            || group.has_tail_nth()
+            || (compound && group.clauses.len() > 1)
+        {
             let walk = CanonicalWalk::new(self);
             return xa11y_core::selector::find_elements_in_tree_group(
                 |el| walk.children(el),
@@ -6474,11 +6480,8 @@ impl Provider for WindowsProvider {
         //
         // For all-single-segment groups this is the entire computation —
         // phase 2 is a no-op. For groups with multi-segment clauses we
-        // collect the phase-1 (cached_uia, clause_idx, pos) triples and
-        // narrow each one after the walk.
-        let any_multi_segment = group.clauses.iter().any(|c| c.segments.len() > 1);
-
-        let mut by_clause: Vec<Vec<(usize, ElementData, Option<IUIAutomationElement>)>> =
+        // collect the phase-1 matches and narrow them after the walk.
+        let mut by_clause: Vec<Vec<(usize, ElementData)>> =
             (0..group.clauses.len()).map(|_| Vec::new()).collect();
 
         'walk: for i in 0..count {
@@ -6509,15 +6512,7 @@ impl Provider for WindowsProvider {
 
             for (idx, clause) in group.clauses.iter().enumerate() {
                 if matches_simple(&data, &clause.segments[0].simple) {
-                    // Keep the live UIA element alongside the ElementData
-                    // only when we'll need it for narrowing — saves a clone
-                    // per match on the hot all-single-segment path.
-                    let live = if any_multi_segment && clause.segments.len() > 1 {
-                        Some(el.clone())
-                    } else {
-                        None
-                    };
-                    by_clause[idx].push((i as usize, data.clone(), live));
+                    by_clause[idx].push((i as usize, data.clone()));
                     // N=1 phase-1 limit short-circuit (see comment at the
                     // top of this method). Only safe for single-clause
                     // groups; otherwise cross-clause doc-order would be
@@ -6532,18 +6527,14 @@ impl Provider for WindowsProvider {
         }
 
         // Per-clause phase-2 narrowing (skipped for single-segment clauses).
-        // Each narrowed result keeps its phase-1 ancestor's walk position
-        // for the global doc-order merge.
         let mut merged: Vec<(usize, ElementData)> = Vec::new();
-        for (clause_idx, hits) in by_clause.into_iter().enumerate() {
+        for (clause_idx, mut hits) in by_clause.into_iter().enumerate() {
             if hits.is_empty() {
                 continue;
             }
             let clause = &group.clauses[clause_idx];
             if clause.segments.len() == 1 {
                 // Apply per-clause `:nth` before merging.
-                let mut hits: Vec<(usize, ElementData)> =
-                    hits.into_iter().map(|(p, d, _)| (p, d)).collect();
                 if let Some(nth) = clause.segments[0].simple.nth {
                     if nth <= hits.len() {
                         let kept = hits.remove(nth - 1);
@@ -6561,24 +6552,18 @@ impl Provider for WindowsProvider {
                 Some(nth) => hits.into_iter().skip(nth - 1).take(1).collect(),
                 None => hits,
             };
-            for (anchor_pos, head, _live) in hits {
-                let narrowed = self.narrow_multi_segment(
-                    vec![head],
-                    &clause.segments[1..],
-                    max_depth_val,
-                    None,
-                )?;
-                for n in narrowed {
-                    merged.push((anchor_pos, n));
-                }
-            }
+            // The only clause (see `compound` above), so its own order is the
+            // result's, and the position no longer matters.
+            let heads = hits.into_iter().map(|(_, head)| head).collect();
+            let narrowed =
+                self.narrow_multi_segment(heads, &clause.segments[1..], max_depth_val, None)?;
+            merged.extend(narrowed.into_iter().map(|data| (0, data)));
         }
 
         // Stable sort by walk position keeps doc-order; dedup by UIA
         // RuntimeId so descendants reached via multiple phase-1 anchors
         // (or matched by multiple clauses) collapse to the first one found
-        // (issue #571). Every narrowing above minted its own handles, so the
-        // handle cannot be the key.
+        // (issue #571).
         merged.sort_by_key(|(pos, _)| *pos);
         let mut seen: HashSet<Vec<i32>> = HashSet::new();
         let mut out: Vec<ElementData> = Vec::with_capacity(merged.len());
