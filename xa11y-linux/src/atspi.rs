@@ -3671,6 +3671,18 @@ impl Provider for LinuxProvider {
         // only first, 1-based `:nth`). Reject it before traversal.
         group.validate()?;
 
+        // The narrowing below takes one head at a time, which cannot count a
+        // `:nth` that follows it.
+        if group.has_tail_nth() {
+            return xa11y_core::selector::find_elements_in_tree_group(
+                |parent| self.get_children(parent),
+                Some(root),
+                group,
+                limit,
+                max_depth,
+            );
+        }
+
         let max_depth_val = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);

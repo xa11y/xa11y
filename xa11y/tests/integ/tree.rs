@@ -1614,7 +1614,57 @@ mod tests {
         assert_eq!(first.len(), 1);
     }
 
-    #[cfg(target_os = "linux")]
+    /// As above, with a prefix of several segments: the index then lands in
+    /// the middle of the selector, which the native resolvers used to ignore.
+    #[test]
+    #[ignore]
+    fn chaining_after_nth_of_a_combinator_stays_inside_that_match() {
+        let app = h::app_root();
+        for prefix in ["window *", "* > *"] {
+            let parents = app.locator(prefix);
+            let found = parents.elements().unwrap();
+            let mut searched = 0;
+            for (i, parent) in found.iter().enumerate() {
+                let expected: Vec<_> = parent.children().unwrap();
+                if expected.is_empty() {
+                    continue;
+                }
+                let indexed = parents.clone().nth(i + 1);
+                let children = indexed.clone().child("*");
+                let got = children.elements().unwrap();
+                assert_eq!(got.len(), expected.len(), "{prefix} match {}", i + 1);
+                for (got, expected) in got.iter().zip(&expected) {
+                    assert!(got.same_as(expected).unwrap(), "{prefix} match {}", i + 1);
+                }
+                assert_eq!(children.count().unwrap(), expected.len());
+                // Two indexes in one selector.
+                let last = indexed.child("*").nth(expected.len());
+                assert!(last
+                    .element()
+                    .unwrap()
+                    .same_as(&expected[expected.len() - 1])
+                    .unwrap());
+                searched += 1;
+                if searched == 4 {
+                    break;
+                }
+            }
+            assert!(searched >= 2, "{prefix} has several matches with children");
+            // `:nth(n)` and `nth(n)` name the same match.
+            for n in [1, 2, found.len()] {
+                let written = app
+                    .locator(&format!("{prefix}:nth({n})"))
+                    .elements()
+                    .unwrap();
+                assert_eq!(written.len(), 1, "{prefix}:nth({n})");
+                assert!(
+                    written[0].same_as(&found[n - 1]).unwrap(),
+                    "{prefix}:nth({n})"
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn chaining_after_nth_stays_inside_that_match() {

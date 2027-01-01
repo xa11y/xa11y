@@ -6021,13 +6021,8 @@ impl Provider for WindowsProvider {
             let mut seen = std::collections::HashSet::new();
             next_candidates.retain(|e| seen.insert(e.handle));
             candidates = next_candidates;
-        }
-
-        if let Some(nth) = segments.last().and_then(|s| s.simple.nth) {
-            if nth <= candidates.len() {
-                candidates = vec![candidates.remove(nth - 1)];
-            } else {
-                candidates.clear();
+            if let Some(nth) = segment.simple.nth {
+                candidates = candidates.into_iter().skip(nth - 1).take(1).collect();
             }
         }
 
@@ -6409,7 +6404,9 @@ impl Provider for WindowsProvider {
             .ok()
             .filter(|h| !h.0.is_null());
         let is_hwnd_root = root_hwnd.is_some();
-        if !is_hwnd_root {
+        // The pass below narrows one head at a time, which cannot count a
+        // `:nth` that follows it.
+        if !is_hwnd_root || group.has_tail_nth() {
             let walk = CanonicalWalk::new(self);
             return xa11y_core::selector::find_elements_in_tree_group(
                 |el| walk.children(el),
@@ -6553,6 +6550,10 @@ impl Provider for WindowsProvider {
                 continue;
             }
 
+            let hits = match clause.segments[0].simple.nth {
+                Some(nth) => hits.into_iter().skip(nth - 1).take(1).collect(),
+                None => hits,
+            };
             for (anchor_pos, head, _live) in hits {
                 let narrowed = self.narrow_multi_segment(
                     vec![head],

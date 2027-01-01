@@ -1169,6 +1169,27 @@ pub fn find_elements_in_tree(
     Ok(candidates)
 }
 
+impl SelectorGroup {
+    /// Whether a segment after a clause's first carries `:nth`, as in
+    /// `list > row:nth(3) > button`.
+    ///
+    /// Such an index counts over every match of the clause so far, across all
+    /// of its parents. A resolver that narrows one head at a time would count
+    /// within each head instead, so it must hand the group to
+    /// [`find_elements_in_tree_group`].
+    /// Backend plumbing, not public API: hidden from the docs.
+    #[doc(hidden)]
+    pub fn has_tail_nth(&self) -> bool {
+        self.clauses.iter().any(|clause| {
+            clause
+                .segments
+                .iter()
+                .skip(1)
+                .any(|s| s.simple.nth.is_some())
+        })
+    }
+}
+
 /// Multi-clause variant of [`find_elements_in_tree`].
 ///
 /// Evaluates each clause in `group`, then returns the **union** of matches in
@@ -1193,7 +1214,8 @@ where
     F: Fn(Option<&ElementData>) -> Result<Vec<ElementData>>,
 {
     group.validate()?;
-    if group.clauses.len() == 1 {
+    let tail_nth = group.has_tail_nth();
+    if group.clauses.len() == 1 && !tail_nth {
         return find_elements_in_tree(get_children_fn, root, &group.clauses[0], limit, max_depth);
     }
 
@@ -1223,7 +1245,17 @@ where
         if let Some(children) = children_by_parent.borrow().get(&key) {
             return Ok(Rc::clone(children));
         }
-        let children = get_children_fn(parent)?;
+        let children = match get_children_fn(parent) {
+            // A node that went away since this walk listed it has nothing
+            // below it, as in the native resolvers. The root is the caller's
+            // own element, so its staleness is theirs to see.
+            Err(Error::ElementStale { .. })
+                if tail_nth && parent.map(|p| p.handle) != root.map(|r| r.handle) =>
+            {
+                Vec::new()
+            }
+            children => children?,
+        };
         let children = if children.is_empty() {
             Rc::clone(&empty_children)
         } else {
@@ -1234,6 +1266,19 @@ where
             .insert(key, children.clone());
         Ok(children)
     };
+
+    // One clause with a `:nth` past its first segment. Counting needs each
+    // node once, and several backends mint a handle per read, so nodes are
+    // told apart by path. The result keeps the order `find_elements_in_tree`
+    // gives.
+    if let [clause] = group.clauses.as_slice() {
+        let mut out: Vec<ElementData> = find_with_paths(cached_children, root, clause, max_depth)?
+            .into_iter()
+            .map(|(_, data)| data)
+            .collect();
+        out.truncate(limit.unwrap_or(usize::MAX));
+        return Ok(out);
+    }
 
     // Each clause's path-tracking walker now traverses the same query-local
     // snapshot. The path is the sequence of child indices from `root`.
@@ -3638,6 +3683,59 @@ mod tests {
                 panic!("chain_combinator output {stitched:?} must re-parse, got {e:?}")
             });
         }
+    }
+
+    /// An `:nth` past the first segment counts over all matches so far, each
+    /// node once, whatever handles the backend mints.
+    #[test]
+    fn nth_past_the_first_segment_counts_across_parents() {
+        let tree = group_fixture();
+        let find = |selector: &str| {
+            let group = SelectorGroup::parse(selector).unwrap();
+            let found = find_elements_in_tree_group(
+                fresh_handle_get_children(&tree),
+                None,
+                &group,
+                None,
+                None,
+            )
+            .unwrap();
+            names(&found)
+        };
+        // `*` also matches nested parents, so a button is reached several times.
+        let all = find("* button");
+        assert!(all.len() > 2, "{all:?}");
+        for (i, name) in all.iter().enumerate() {
+            assert_eq!(
+                find(&format!("* button:nth({})", i + 1)),
+                std::slice::from_ref(name)
+            );
+        }
+        assert!(find(&format!("* button:nth({})", all.len() + 1)).is_empty());
+    }
+
+    #[test]
+    fn a_node_that_goes_stale_under_a_tail_nth_has_no_children() {
+        let tree = group_fixture();
+        let children = group_get_children(&tree);
+        let group = SelectorGroup::parse("dialog > button:nth(1)").unwrap();
+        let find = |root_stale: bool| {
+            find_elements_in_tree_group(
+                |parent| match parent {
+                    None if root_stale => Err(Error::stale(crate::StaleReason::Removed, "root")),
+                    Some(p) if p.role == Role::Toolbar => {
+                        Err(Error::stale(crate::StaleReason::Removed, "toolbar"))
+                    }
+                    _ => children(parent),
+                },
+                None,
+                &group,
+                None,
+                None,
+            )
+        };
+        assert_eq!(names(&find(false).unwrap()), ["Cancel"]);
+        assert!(matches!(find(true), Err(Error::ElementStale { .. })));
     }
 
     // ── find_elements_in_tree_group — additional matching cases ────────────

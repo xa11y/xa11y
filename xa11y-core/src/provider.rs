@@ -390,7 +390,7 @@ pub trait Provider: Send + Sync {
     }
 
     /// Narrow candidates through remaining selector segments (Child/Descendant
-    /// combinators), deduplicate, apply final :nth and limit.
+    /// combinators), deduplicate, apply each segment's :nth and the limit.
     fn narrow_multi_segment(
         &self,
         candidates: Vec<ElementData>,
@@ -775,14 +775,8 @@ pub fn narrow_with(
         let mut seen = std::collections::HashSet::new();
         next_candidates.retain(|e| seen.insert(e.handle));
         candidates = next_candidates;
-    }
-
-    // Apply :nth on last segment
-    if let Some(nth) = segments.last().and_then(|s| s.simple.nth) {
-        if nth <= candidates.len() {
-            candidates = vec![candidates.remove(nth - 1)];
-        } else {
-            candidates.clear();
+        if let Some(nth) = segment.simple.nth {
+            candidates = candidates.into_iter().skip(nth - 1).take(1).collect();
         }
     }
 

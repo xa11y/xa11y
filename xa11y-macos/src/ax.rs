@@ -6566,6 +6566,18 @@ impl Provider for MacOSProvider {
         // only first, 1-based `:nth`). Reject it before traversal.
         group.validate()?;
 
+        // The narrowing below takes one head at a time, which cannot count a
+        // `:nth` that follows it.
+        if group.has_tail_nth() {
+            return xa11y_core::selector::find_elements_in_tree_group(
+                |parent| self.get_children(parent),
+                Some(root),
+                group,
+                limit,
+                max_depth,
+            );
+        }
+
         let max_depth_val = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);
@@ -6645,18 +6657,13 @@ impl Provider for MacOSProvider {
             let clause = &group.clauses[clause_idx];
             let first = &clause.segments[0].simple;
 
+            // Per-clause `:nth` handling, before any narrowing. The outer
+            // limit waits for the merge, which can re-order across clauses.
+            if let Some(nth) = first.nth {
+                phase1_data = phase1_data.into_iter().skip(nth - 1).take(1).collect();
+            }
+
             if clause.segments.len() == 1 {
-                // Per-clause `:nth` and limit handling — but we can't apply
-                // outer limit here (cross-clause merge can re-order).
-                if let Some(nth) = first.nth {
-                    if nth <= phase1_data.len() {
-                        let kept = phase1_data.remove(nth - 1);
-                        phase1_data.clear();
-                        phase1_data.push(kept);
-                    } else {
-                        phase1_data.clear();
-                    }
-                }
                 merged.extend(phase1_data);
                 continue;
             }
