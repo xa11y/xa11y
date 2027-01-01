@@ -55,6 +55,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::element::{ElementData, Toggled};
 use crate::error::{Error, Result};
@@ -1107,6 +1108,14 @@ pub fn find_elements_in_tree(
         }
     }
 
+    // Each later segment searches again below every match so far, and those
+    // can nest. One segment walks once, and should not pay to keep what it read.
+    let known = reading_once(&get_children_fn);
+    let get_children_fn = |parent: Option<&ElementData>| match selector.segments.len() {
+        1 => get_children_fn(parent),
+        _ => known(parent).map(|children| children.to_vec()),
+    };
+
     collect_matching(
         &get_children_fn,
         root,
@@ -1190,6 +1199,32 @@ impl SelectorGroup {
     }
 }
 
+/// List each parent's children once however often a query asks for them.
+///
+/// The first read supplies handles for the rest of the query, so a provider
+/// that allocates a fresh handle on every read remains safe.
+#[doc(hidden)]
+pub fn reading_once(
+    get_children: impl Fn(Option<&ElementData>) -> Result<Vec<ElementData>>,
+) -> impl Fn(Option<&ElementData>) -> Result<Rc<[ElementData]>> {
+    let known = RefCell::new(HashMap::new());
+    // Most parents in a wide tree are leaves. Share their empty allocation too.
+    let empty = Rc::<[ElementData]>::from([]);
+    move |parent| {
+        let key = parent.map(|data| data.handle);
+        if let Some(children) = known.borrow().get(&key) {
+            return Ok(Rc::clone(children));
+        }
+        let children = get_children(parent)?;
+        let children = match children.is_empty() {
+            true => Rc::clone(&empty),
+            false => children.into(),
+        };
+        known.borrow_mut().insert(key, Rc::clone(&children));
+        Ok(children)
+    }
+}
+
 /// Multi-clause variant of [`find_elements_in_tree`].
 ///
 /// Evaluates each clause in `group`, then returns the **union** of matches in
@@ -1233,39 +1268,18 @@ where
 
     // Reusing fetched children is important on cross-process backends: a
     // comma group must not multiply UIA/AX/AT-SPI calls by its clause count.
-    // The first fetch supplies handles for the rest of this query, so a
-    // provider that allocates a fresh handle on every fetch remains safe.
-    use std::rc::Rc;
-
-    let children_by_parent = RefCell::new(HashMap::new());
-    // Most parents in a wide tree are leaves. Share their empty allocation too.
-    let empty_children = Rc::<[ElementData]>::from([]);
-    let cached_children = |parent: Option<&ElementData>| -> Result<Rc<[ElementData]>> {
-        let key = parent.map(|data| data.handle);
-        if let Some(children) = children_by_parent.borrow().get(&key) {
-            return Ok(Rc::clone(children));
+    let cached_children = reading_once(|parent| match get_children_fn(parent) {
+        // A node that went away since this walk listed it has nothing below
+        // it, as in the native resolvers. The root is the caller's own
+        // element, so its staleness is theirs to see.
+        Err(Error::ElementStale { .. })
+            if tail_nth && parent.map(|p| p.handle) != root.map(|r| r.handle) =>
+        {
+            Ok(Vec::new())
         }
-        let children = match get_children_fn(parent) {
-            // A node that went away since this walk listed it has nothing
-            // below it, as in the native resolvers. The root is the caller's
-            // own element, so its staleness is theirs to see.
-            Err(Error::ElementStale { .. })
-                if tail_nth && parent.map(|p| p.handle) != root.map(|r| r.handle) =>
-            {
-                Vec::new()
-            }
-            children => children?,
-        };
-        let children = if children.is_empty() {
-            Rc::clone(&empty_children)
-        } else {
-            children.into()
-        };
-        children_by_parent
-            .borrow_mut()
-            .insert(key, children.clone());
-        Ok(children)
-    };
+        children => children,
+    });
+    let cached_children = &cached_children;
 
     // One clause with a `:nth` past its first segment. Counting needs each
     // node once, and several backends mint a handle per read, so nodes are

@@ -64,7 +64,9 @@ both the generator and the simple resolver.
 A backend that cannot answer a compound selector in one of its fast paths uses
 `xa11y_core::path_query::PathQuery`: one walk, then combinators, `:nth` and
 union order in memory. Do not search again below each match: that is what
-counted `:nth` per parent and put unions out of order.
+counted `:nth` per parent and put unions out of order. Where a walk must return
+to a node, as in core's general engine, wrap its reads in
+`xa11y_core::selector::reading_once`.
 
 ## Design Tenets
 

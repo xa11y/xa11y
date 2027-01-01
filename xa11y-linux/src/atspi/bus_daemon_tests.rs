@@ -10,6 +10,11 @@ use super::*;
 
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 
+/// Served by every connection from the start. `build` then waits until the
+/// connection is listening for calls, which adding an object later does not: a
+/// call that came first would be lost.
+const LISTENING: (&str, App) = ("/listening", App);
+
 struct TestBus {
     daemon: Child,
     dir: PathBuf,
@@ -61,6 +66,8 @@ impl TestBus {
         zbus::blocking::connection::Builder::address(self.address.as_str())
             .expect("bus address")
             .method_timeout(ATSPI_METHOD_TIMEOUT)
+            .serve_at(LISTENING.0, LISTENING.1)
+            .expect("first object")
             .build()
             .expect("bus connection")
     }
@@ -71,6 +78,8 @@ impl TestBus {
         let socket = UnixStream::connect(self.dir.join("socket")).expect("bus socket");
         let handle = socket.try_clone().expect("socket handle");
         let connection = zbus::blocking::connection::Builder::async_io_unix_stream(socket)
+            .serve_at(LISTENING.0, LISTENING.1)
+            .expect("first object")
             .build()
             .expect("bus connection");
         (connection, handle)
