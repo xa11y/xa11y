@@ -1,0 +1,52 @@
+name: Random selectors
+
+# Random selectors against random trees, through the Linux provider and a fake
+# application, with new cases every night. Pull requests run a few fixed ones
+# as part of the unit tests. A failure prints the seed that repeats it.
+#
+# It is separate from ci.yml for the reason strands-sdk-canary.yml gives: a
+# schedule there would fire every job.
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: First seed (default, the run number)
+      trees:
+        description: How many trees, with 20 selectors each
+        default: "1000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: random-selectors
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux provider
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+
+      - name: Install system dependencies
+        uses: xa11y/setup-a11y@v1
+        with:
+          package-groups: base
+          apt-cache-version: "3"
+          setup-display: "false"
+          setup-atspi: "false"
+
+      - name: Search random trees
+        env:
+          # Spread out, so that one night's trees are not the last night's.
+          XA11Y_RANDOM_SEED: ${{ inputs.seed || format('{0}0000', github.run_number) }}
+          XA11Y_RANDOM_TREES: ${{ inputs.trees || '1000' }}
+        run: cargo test --locked --release -p xa11y-linux --lib random_selectors

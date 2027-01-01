@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use xa11y_core::handle_cache::{BoundedHandleCache, MAX_CACHED_ELEMENTS};
+use xa11y_core::path_query::{Branch, Hit, PathQuery};
 use xa11y_core::query_plan::{plan_query, Query, QueryOutput, ReadStrategy};
 use xa11y_core::selector::{match_op, matches_simple, RoleMatch, SimpleSelector};
 use xa11y_core::RelationKind;
@@ -29,6 +30,8 @@ use collection::QueryCache;
 mod ahead_tests;
 #[cfg(test)]
 mod bus_daemon_tests;
+#[cfg(test)]
+mod random_tests;
 mod rich;
 pub(crate) use rich::{read_offset_unit_unless_gone, OffsetUnit};
 
@@ -2952,19 +2955,18 @@ impl LinuxProvider {
             return false;
         }
 
-        // Checked and the StaticText name fallback depend on normalized role.
+        // `checked` depends on the normalized role.
         let needs_role = simple.role.is_some()
             || simple
                 .filters
                 .iter()
                 .any(|f| matches!(f.attr.as_str(), "role" | "checked"));
-        let role = if needs_role {
-            Some(*reads.role.get_or_init(|| {
+        let resolve_role = || {
+            *reads.role.get_or_init(|| {
                 self.resolve_role_with_number(aref, reads.number(self, aref).unwrap_or(0), reads)
-            }))
-        } else {
-            None
+            })
         };
+        let role = needs_role.then(resolve_role);
 
         match &simple.role {
             Some(RoleMatch::Normalized(expected)) if role != Some(*expected) => return false,
@@ -2990,8 +2992,9 @@ impl LinuxProvider {
                     let name = reads
                         .name
                         .get_or_init(|| self.get_name(aref).ok().filter(|s| !s.is_empty()));
-                    // StaticText can carry its name in the Text interface.
-                    matches(if name.is_none() && role == Some(Role::StaticText) {
+                    // StaticText can carry its name in the Text interface,
+                    // whether or not the selector names the role.
+                    matches(if name.is_none() && resolve_role() == Role::StaticText {
                         self.query_value(aref, reads)
                     } else {
                         name.as_deref()
@@ -3404,26 +3407,13 @@ impl LinuxProvider {
         Ok(None)
     }
 
-    /// ONE DFS over the subtree, evaluating each clause's first SimpleSelector
-    /// against every visited node. Emits `(clause_idx, QueryMatch)` pairs
-    /// in document order; a node that matches multiple clauses is emitted
-    /// once per matching clause (the merge step in `find_elements_group`
-    /// collapses these by `(bus_name, path)` identity).
-    ///
-    /// This is the "push-down to the platform query per group" core: a
-    /// selector group like `button, text_field` traverses the AT-SPI tree
-    /// exactly once regardless of clause count, instead of N separate walks.
-    fn collect_matching_refs_group(
+    /// The children a query visits below `parent`, in document order, with
+    /// nested application objects flattened.
+    fn query_children(
         &self,
         parent: &AccessibleRef,
-        depth: u32,
         walk: &QueryWalk<'_>,
-        path: Option<xa11y_core::query_plan::Descendant<'_>>,
-    ) -> Result<Vec<(usize, QueryMatch)>> {
-        if depth > walk.max_depth && path.and_then(|p| p.target(depth)).is_none() {
-            return Ok(vec![]);
-        }
-
+    ) -> Result<Vec<(AccessibleRef, Arc<QueryReads>)>> {
         let Some(children) = walk.cache.children(self, parent)? else {
             return Ok(Vec::new());
         };
@@ -3447,6 +3437,106 @@ impl LinuxProvider {
         if to_search.is_empty() {
             self.check_chromium_a11y_enabled(parent, walk.cache.role_hint(parent))?;
         }
+        Ok(to_search)
+    }
+
+    /// Resolve any selector in one walk. See [`PathQuery`].
+    fn path_query_matches(
+        &self,
+        root: &ElementData,
+        group: &xa11y_core::SelectorGroup,
+        limit: Option<usize>,
+        max_depth: u32,
+    ) -> Result<Vec<QueryMatch>> {
+        let query = PathQuery::compile(group, max_depth);
+        let start = self.get_cached(root.handle)?;
+        let simples = query.simples();
+        let mut walk = QueryWalk {
+            path: None,
+            ancestors: Arc::default(),
+            cache: Arc::default(),
+            clauses: &simples,
+            max_depth,
+            limit: None,
+            pid: root.pid,
+            output: QueryOutput::Elements,
+            probe: None,
+        };
+        walk.cache = Arc::new(self.query_prefetch(&start, &walk));
+        let found = self.collect_path_hits(&start, &walk, &query, &query.root())?;
+        let (hits, nodes): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let mut nodes: Vec<_> = nodes.into_iter().map(Some).collect();
+        let mut seen = HashSet::new();
+        Ok(query
+            .select(&hits)
+            .into_iter()
+            .filter_map(|i| nodes[i].take())
+            .filter(|node| seen.insert((node.aref.bus_name.clone(), node.aref.path.clone())))
+            .take(limit.unwrap_or(usize::MAX))
+            .collect())
+    }
+
+    fn collect_path_hits(
+        &self,
+        parent: &AccessibleRef,
+        walk: &QueryWalk<'_>,
+        query: &PathQuery<'_>,
+        branch: &Branch,
+    ) -> Result<Vec<(Hit, QueryMatch)>> {
+        if !query.is_open(branch) {
+            return Ok(Vec::new());
+        }
+        let batches = self
+            .query_children(parent, walk)?
+            .par_iter()
+            .enumerate()
+            .map(carry_deadline(
+                |(index, (child, reads)): (usize, &(AccessibleRef, Arc<QueryReads>))| {
+                    let (next, hits) = query.visit(branch, index, |simple| {
+                        self.matches_ref(child, simple, walk.pid, reads, &walk.ancestors)
+                    });
+                    let mut found: Vec<_> = hits
+                        .into_iter()
+                        .map(|hit| {
+                            let (aref, reads) = (child.clone(), Arc::clone(reads));
+                            (hit, QueryMatch { aref, reads })
+                        })
+                        .collect();
+                    // The same errors are tolerated, for the same reasons, as
+                    // in `collect_matching_refs_group`.
+                    match self.collect_path_hits(child, walk, query, &next) {
+                        Ok(below) => found.extend(below),
+                        Err(e @ Error::AccessibilityNotEnabled { .. }) => return Err(e),
+                        Err(_) => {}
+                    }
+                    Ok(found)
+                },
+            ))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(batches.into_iter().flatten().collect())
+    }
+
+    /// ONE DFS over the subtree, evaluating each clause's first SimpleSelector
+    /// against every visited node. Emits `(clause_idx, QueryMatch)` pairs
+    /// in document order; a node that matches multiple clauses is emitted
+    /// once per matching clause (the merge step in `find_elements_group`
+    /// collapses these by `(bus_name, path)` identity).
+    ///
+    /// This is the "push-down to the platform query per group" core: a
+    /// selector group like `button, text_field` traverses the AT-SPI tree
+    /// exactly once regardless of clause count, instead of N separate walks.
+    fn collect_matching_refs_group(
+        &self,
+        parent: &AccessibleRef,
+        depth: u32,
+        walk: &QueryWalk<'_>,
+        path: Option<xa11y_core::query_plan::Descendant<'_>>,
+    ) -> Result<Vec<(usize, QueryMatch)>> {
+        if depth > walk.max_depth && path.and_then(|p| p.target(depth)).is_none() {
+            return Ok(vec![]);
+        }
+
+        let to_search = self.query_children(parent, walk)?;
 
         // Process each child subtree in parallel: check match against every
         // clause + recurse. Tagging each match with `clause_idx` lets the
@@ -3683,177 +3773,30 @@ impl Provider for LinuxProvider {
         // only first, 1-based `:nth`). Reject it before traversal.
         group.validate()?;
 
-        // The narrowing below takes one head at a time, which cannot count a
-        // `:nth` that follows it.
-        if group.has_tail_nth() {
-            return xa11y_core::selector::find_elements_in_tree_group(
-                |parent| self.get_children(parent),
-                Some(root),
-                group,
-                limit,
-                max_depth,
-            );
-        }
-
         let max_depth_val = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);
-        if query.covered_by(|_| true, true)
-            || xa11y_core::query_plan::Descendant::compile(group, max_depth_val).is_some()
-        {
-            let refs = self.flat_query_matches(
+        let flat = query.covered_by(|_| true, true)
+            || xa11y_core::query_plan::Descendant::compile(group, max_depth_val).is_some();
+        let refs = if flat {
+            self.flat_query_matches(
                 root,
                 group,
                 limit,
                 max_depth_val,
                 plan.first_stage_limit,
                 QueryOutput::Elements,
-            )?;
-            let memo = AncestorMemo::default();
-            return Ok(refs
-                .into_par_iter()
-                .map(carry_deadline(|node| {
-                    self.materialize_query_match(node, root.pid, &memo)
-                }))
-                .collect());
-        }
-
-        // Multi-segment clauses narrow the first-stage hits through the tail.
-        let firsts: Vec<_> = group
-            .clauses
-            .iter()
-            .map(|c| &c.segments[0].simple)
-            .collect();
-        let start_ref = self.get_cached(root.handle)?;
-        let pid_from_root = root.pid;
-        let mut walk = QueryWalk {
-            path: None,
-            ancestors: Arc::default(),
-            cache: Arc::default(),
-            clauses: &firsts,
-            max_depth: max_depth_val,
-            limit: plan.first_stage_limit,
-            pid: pid_from_root,
-            output: QueryOutput::Elements,
-            probe: None,
+            )?
+        } else {
+            self.path_query_matches(root, group, limit, max_depth_val)?
         };
-        walk.cache = Arc::new(self.query_prefetch(&start_ref, &walk));
-        let phase1 = self.collect_matching_refs_group(&start_ref, 0, &walk, None)?;
-
-        // Bucket phase-1 hits by clause so each clause's tail can narrow
-        // independently. `walk_pos` preserves the doc-order rank from the
-        // single walk for the final merge.
-        let mut by_clause: Vec<Vec<(usize, QueryMatch)>> =
-            (0..group.clauses.len()).map(|_| Vec::new()).collect();
-        for (walk_pos, (clause_idx, aref)) in phase1.into_iter().enumerate() {
-            by_clause[clause_idx].push((walk_pos, aref));
-        }
-
-        // For each clause, build ElementData for its phase-1 hits, then
-        // narrow through any trailing segments. Single-segment clauses
-        // skip phase 2 entirely.
-        //
-        // Each narrowed result keeps a (walk_pos, ElementData) pair: the
-        // walk_pos of its phase-1 ancestor is the doc-order anchor we use
-        // to merge across clauses at the end.
-        let mut merged: Vec<(usize, ElementData)> = Vec::new();
-        for (clause_idx, hits) in by_clause.into_iter().enumerate() {
-            if hits.is_empty() {
-                continue;
-            }
-            let clause = &group.clauses[clause_idx];
-            let hits = match clause.segments[0].simple.nth {
-                Some(nth) => hits.into_iter().nth(nth - 1).into_iter().collect(),
-                None => hits,
-            };
-            // Build ElementData for this clause's phase-1 hits in parallel.
-            let memo = &walk.ancestors;
-            let phase1_data: Vec<(usize, ElementData)> = hits
-                .into_par_iter()
-                .map(carry_deadline(|(pos, node)| {
-                    (pos, self.materialize_query_match(node, pid_from_root, memo))
-                }))
-                .collect();
-
-            if clause.segments.len() == 1 {
-                merged.extend(phase1_data);
-                continue;
-            }
-
-            // Multi-segment narrowing: re-use the trait helper. Each
-            // narrowed result is anchored at the phase-1 ancestor's
-            // walk_pos so the final sort puts it in doc order against
-            // other clauses.
-            for (anchor_pos, head) in phase1_data {
-                let narrowed = xa11y_core::provider::narrow_with(
-                    vec![head],
-                    &clause.segments[1..],
-                    None,
-                    |parent| {
-                        let refs = self.element_child_refs(parent, Some(&walk.cache))?;
-                        Ok(refs
-                            .into_iter()
-                            .map(|(aref, _)| {
-                                let reads = walk.cache.reads(&aref);
-                                self.materialize_query_match(
-                                    QueryMatch { aref, reads },
-                                    parent.pid,
-                                    memo,
-                                )
-                            })
-                            .collect())
-                    },
-                    |parent, selector| {
-                        // This is a continuation of the same query. Reuse
-                        // observations, but start a fresh ordinal count.
-                        let tail = QueryWalk {
-                            path: None,
-                            clauses: &[&selector.segments[0].simple],
-                            ancestors: Arc::clone(memo),
-                            cache: Arc::clone(&walk.cache),
-                            max_depth: max_depth_val,
-                            limit: None,
-                            pid: parent.pid,
-                            output: QueryOutput::Elements,
-                            probe: None,
-                        };
-                        let start = self.get_cached(parent.handle)?;
-                        Ok(self
-                            .select_flat_hits(&start, &tail, None)?
-                            .into_par_iter()
-                            .map(carry_deadline(|node| {
-                                self.materialize_query_match(node, parent.pid, memo)
-                            }))
-                            .collect())
-                    },
-                )?;
-                for n in narrowed {
-                    merged.push((anchor_pos, n));
-                }
-            }
-        }
-
-        // Doc-order merge: stable sort by walk position. Within the same
-        // walk position multiple clauses can have emitted the same node —
-        // dedup by AT-SPI identity (`(bus_name, path)`) keeps the first.
-        merged.sort_by_key(|(pos, _)| *pos);
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        let mut out: Vec<ElementData> = Vec::with_capacity(merged.len());
-        for (_, data) in merged {
-            // Use the cached AccessibleRef for identity, not the (handle).
-            // Handle is freshly minted per `build_element_data` call so it
-            // would never collide here.
-            if let Ok(aref) = self.get_cached(data.handle) {
-                if !seen.insert((aref.bus_name.clone(), aref.path.clone())) {
-                    continue;
-                }
-            }
-            out.push(data);
-        }
-        if let Some(l) = limit {
-            out.truncate(l);
-        }
-        Ok(out)
+        let memo = AncestorMemo::default();
+        Ok(refs
+            .into_par_iter()
+            .map(carry_deadline(|node| {
+                self.materialize_query_match(node, root.pid, &memo)
+            }))
+            .collect())
     }
 
     fn get_parent(&self, element: &ElementData) -> Result<Option<ElementData>> {

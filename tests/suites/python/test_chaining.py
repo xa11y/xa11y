@@ -46,6 +46,7 @@ class Node:
     def __init__(self, element):
         self.element = element
         self.role = element.role
+        self.name = element.name
         self.children = [Node(child) for child in element.children()]
 
     def descendants(self):
@@ -63,6 +64,12 @@ class Root:
     descendants = Node.descendants
 
 
+def accepts(part, node):
+    """Whether ``node`` has the role ``part`` names. A random selector's part
+    can also test the name; see ``test_random_selectors.py``."""
+    return part.accepts(node) if hasattr(part, "accepts") else part in ("*", node.role)
+
+
 def resolve(root, steps):
     """What ``steps`` should match: the contract in reference/selectors.mdx."""
     parents = [root]
@@ -71,7 +78,7 @@ def resolve(root, steps):
         for parent in parents:
             below = parent.children if combinator == ">" else parent.descendants()
             for node in below:
-                if role in ("*", node.role):
+                if accepts(role, node):
                     found.setdefault(id(node), node)
         parents = list(found.values())
         if nth is not None:

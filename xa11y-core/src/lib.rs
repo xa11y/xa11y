@@ -15,6 +15,8 @@ pub mod handle_cache;
 pub mod identity;
 pub mod input;
 pub mod locator;
+#[doc(hidden)]
+pub mod path_query;
 pub mod provider;
 #[doc(hidden)]
 pub mod query_plan;
@@ -35,6 +37,11 @@ pub mod text_api;
 /// can exercise end-to-end provider flows without duplicating the fixture.
 #[cfg(any(feature = "test-support", test))]
 pub mod mock;
+
+/// Random trees and selectors for testing resolvers.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod random_trees;
 
 // Re-export primary types at the crate root for convenience.
 pub use app::App;

@@ -52,6 +52,20 @@ Integration tests use shared helpers from `xa11y/tests/integ/mod.rs`:
 
 - _(none currently)_ — the `ControlType.Custom` + `TableItem` cell branch of `map_uia_role` in `xa11y-windows/src/uia.rs` is now exercised end-to-end by `test-apps/wpf` (`windows-latest × wpf` in the `integ` matrix), alongside the DataItem cell shape `test-apps/winforms` covers.
 
+### Selector resolvers
+
+A change to how a selector is resolved, in core or a backend, must keep the
+random selector tests passing (`tests/README.md`, "Random selectors"). They
+compare with a resolver that is deliberately slow and obvious: when they fail,
+decide from `reference/selectors.mdx` which side is wrong, and never make the
+simple one share code with the one it checks. A new selector feature belongs in
+both the generator and the simple resolver.
+
+A backend that cannot answer a compound selector in one of its fast paths uses
+`xa11y_core::path_query::PathQuery`: one walk, then combinators, `:nth` and
+union order in memory. Do not search again below each match: that is what
+counted `:nth` per parent and put unions out of order.
+
 ## Design Tenets
 
 1. **No silent fallbacks.** If an operation fails, return the error — don't silently try a different mechanism. Fallbacks hide bugs and make behavior unpredictable for consumers. Surface failures clearly so callers can handle them.

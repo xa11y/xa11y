@@ -6404,9 +6404,10 @@ impl Provider for WindowsProvider {
             .ok()
             .filter(|h| !h.0.is_null());
         let is_hwnd_root = root_hwnd.is_some();
-        // The pass below narrows one head at a time, which cannot count a
-        // `:nth` that follows it.
-        if !is_hwnd_root || group.has_tail_nth() {
+        // The pass below narrows one head at a time. It cannot count a `:nth`
+        // that follows one, nor place its results among another clause's.
+        let compound = group.clauses.iter().any(|c| c.segments.len() > 1);
+        if !is_hwnd_root || group.has_tail_nth() || (compound && group.clauses.len() > 1) {
             let walk = CanonicalWalk::new(self);
             return xa11y_core::selector::find_elements_in_tree_group(
                 |el| walk.children(el),

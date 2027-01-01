@@ -10,8 +10,9 @@ use futures_util::future::{join_all, LocalBoxFuture};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use xa11y_core::path_query::{Branch, Hit, PathQuery};
 use xa11y_core::query_plan::{plan_query, Descendant, Query, QueryOutput, ReadStrategy};
-use xa11y_core::selector::{Combinator, Selector, SelectorSegment, SimpleSelector};
+use xa11y_core::selector::SimpleSelector;
 use xa11y_core::{SelectorGroup, MAX_TREE_DEPTH};
 
 /// The native reads one platform needs to walk and match.
@@ -248,10 +249,11 @@ pub async fn resolve<R: Reads>(
         let hits = collect(reads, 0, &clauses, 0, bound, path).await;
         select(hits, &clauses, op.limit())
     } else {
-        let [clause] = group.clauses.as_slice() else {
-            return Err("a union of compound selectors is not modelled".into());
-        };
-        narrow(reads, clause, &clauses, bound, op.limit()).await
+        let query = PathQuery::compile(group, MAX_TREE_DEPTH);
+        let found = collect_paths(reads, 0, &query, query.root()).await;
+        let (hits, nodes): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let chosen = query.select(&hits).into_iter().map(|i| nodes[i]);
+        chosen.take(op.limit().unwrap_or(usize::MAX)).collect()
     };
     if op.hydrates() || sequential_hits {
         if sequential_hits {
@@ -265,50 +267,43 @@ pub async fn resolve<R: Reads>(
     Ok(hits)
 }
 
-/// Compound selectors outside `Descendant`: snapshot the heads, then narrow
-/// one candidate and one segment at a time.
-async fn narrow<R: Reads>(
-    reads: &R,
-    clause: &Selector,
-    clauses: &[&SimpleSelector],
-    bound: Option<usize>,
-    limit: Option<usize>,
-) -> Vec<usize> {
-    let hits = collect(reads, 0, clauses, 0, bound, None).await;
-    let mut candidates = select(hits, clauses, None);
-    join_all(candidates.iter().map(|hit| reads.accept(*hit, true))).await;
-    for SelectorSegment { combinator, simple } in &clause.segments[1..] {
-        let mut next = Vec::new();
-        for candidate in candidates {
-            let found = if *combinator == Combinator::Child {
-                let skip = Skip::default();
-                reads.list(candidate, &skip).await;
-                let children = &reads.tree().nodes[candidate].children;
-                join_all(children.iter().map(|child| reads.accept(*child, true))).await;
-                let mut found = Vec::new();
-                for &child in children {
-                    if reads.matches(child, simple, &skip).await {
-                        found.push(child);
-                    }
-                }
-                found
-            } else {
-                let tail = SimpleSelector {
-                    nth: None,
-                    ..simple.clone()
-                };
-                let hits = collect(reads, candidate, &[&tail], 0, None, None).await;
-                hits.into_iter().map(|(_, node)| node).collect()
-            };
-            next.extend(found);
+/// Compound selectors outside `Descendant`: one walk that tags each node with
+/// the parts of the selector it matches, as the providers' `collect_path_hits`.
+fn collect_paths<'a, R: Reads>(
+    reads: &'a R,
+    parent: usize,
+    query: &'a PathQuery<'a>,
+    branch: Branch,
+) -> LocalBoxFuture<'a, Vec<(Hit, usize)>> {
+    Box::pin(async move {
+        if !query.is_open(&branch) {
+            return Vec::new();
         }
-        let mut seen = HashSet::new();
-        next.retain(|node| seen.insert(*node));
-        if let Some(nth) = simple.nth {
-            next = next.into_iter().skip(nth - 1).take(1).collect();
-        }
-        candidates = next;
-    }
-    candidates.truncate(limit.unwrap_or(usize::MAX));
-    candidates
+        let skip = Skip::default();
+        reads.list(parent, &skip).await;
+        let children = &reads.tree().nodes[parent].children;
+        join_all(children.iter().map(|child| reads.identify(*child, &skip))).await;
+        let branch = &branch;
+        let batches = join_all(children.iter().enumerate().map(|(i, &child)| async move {
+            let skip = Skip::default();
+            // `visit` asks synchronously, so learn what it will ask, pay for
+            // those reads, then visit with the answers.
+            let mut asked = Vec::new();
+            query.visit(branch, i, |simple| {
+                asked.push(simple);
+                false
+            });
+            let mut answers = Vec::new();
+            for simple in asked {
+                answers.push(reads.matches(child, simple, &skip).await);
+            }
+            let mut answers = answers.into_iter();
+            let (next, hits) = query.visit(branch, i, |_| answers.next().unwrap_or(false));
+            let mut found: Vec<_> = hits.into_iter().map(|hit| (hit, child)).collect();
+            found.extend(collect_paths(reads, child, query, next).await);
+            found
+        }))
+        .await;
+        batches.into_iter().flatten().collect()
+    })
 }

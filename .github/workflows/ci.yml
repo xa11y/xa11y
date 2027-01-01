@@ -16,6 +16,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
+  # test_random_selectors.py: empty is its fixed seed, so a pull request fails
+  # only for what it changes. Runs on main each try new selectors.
+  XA11Y_RANDOM_SEED: ${{ github.event_name == 'push' && github.run_number || '' }}
 
 jobs:
   # ── Linux: unit tests + AccessKit Rust integ tests ────────────────

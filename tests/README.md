@@ -47,6 +47,26 @@ each framework's accessibility API works correctly end-to-end with xa11y. They a
 in Python (primary), JS, and CLI (`tests/suites/cli/`, which drives the `xa11y`
 binary against the live app).
 
+### Random selectors check every resolver against the contract
+
+Each backend resolves selectors with its own traversal, and a wrong answer there
+acts on the wrong element without an error. Three tests make up selectors and
+compare the answer with a small resolver that is written to be obviously right:
+
+| Test | Runs | Covers |
+|---|---|---|
+| `xa11y-core/src/path_query.rs` | `cargo xtask test` | core's two resolvers, on random trees |
+| `xa11y-linux/src/atspi/random_tests.rs` | `cargo xtask test`, and nightly with new cases | the Linux provider over a fake bus, on random trees, including how many calls it makes |
+| `tests/suites/python/test_random_selectors.py` | every app × OS cell | the real provider on the real app |
+
+A failure prints the smallest selector that still fails and the seed to repeat
+it. To repeat a user's report on Linux, save the app's `tree()` as JSON and
+name the file in `XA11Y_RANDOM_TREE`:
+
+```bash
+XA11Y_RANDOM_TREE=tree.json XA11Y_RANDOM_TREES=1 cargo test -p xa11y-linux random_selectors
+```
+
 ---
 
 ## Coverage Matrix

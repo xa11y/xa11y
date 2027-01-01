@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use xa11y_core::handle_cache::{BoundedHandleCache, MAX_CACHED_ELEMENTS};
+use xa11y_core::path_query::{Branch, Hit, PathQuery};
 use xa11y_core::query_plan::{plan_query, ExecutionPlan, Query, QueryOutput, ReadStrategy};
 
 use core_foundation::base::TCFType;
@@ -5760,6 +5761,116 @@ impl MacOSProvider {
         Ok(results)
     }
 
+    /// Resolve any selector in one walk. See [`PathQuery`].
+    fn path_query_elements(
+        &self,
+        root: &ElementData,
+        group: &xa11y_core::SelectorGroup,
+        limit: Option<usize>,
+        max_depth: u32,
+    ) -> Result<Vec<ElementData>> {
+        let query = PathQuery::compile(group, max_depth);
+        let ax = self.get_cached(root.handle)?;
+        let raw_role = captured_ax_role(root, &ax)?;
+        let names = query.simples().into_iter().any(names_every_node);
+        let mut found = Self::collect_path_hits(
+            (&ax, root.role, &raw_role, root.name.as_deref()),
+            root.pid,
+            &query,
+            &query.root(),
+            names,
+            None,
+        )?;
+        // A vanished node must not use up a place that `:nth` counts.
+        let counted: Vec<_> = found
+            .iter()
+            .filter(|(hit, _)| query.is_counted(hit))
+            .map(|(_, ax)| (0, ax.clone()))
+            .collect();
+        if !counted.is_empty() {
+            let mut live = observe_query_hits(&counted, query.simples().len() > 1, &|ax| {
+                validate_count_hit(ax, root.pid)
+            })?
+            .into_iter();
+            found.retain(|(hit, _)| !query.is_counted(hit) || live.next().flatten().is_some());
+        }
+        let (hits, nodes): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let chosen: Vec<_> = query
+            .select(&hits)
+            .into_iter()
+            .map(|i| (i, nodes[i].clone()))
+            .collect();
+        let snapshots = observe_query_hits(&chosen, false, &|ax| {
+            build_snapshot_data(ax.as_ptr(), root.pid, 0)
+        })?;
+        let live = chosen
+            .into_iter()
+            .zip(snapshots)
+            .filter_map(|((i, ax), data)| Some((i, ax.clone(), (ax, data?))))
+            .collect();
+        Ok(dedup_by_ax_identity(live, limit)
+            .into_iter()
+            .map(|(ax, mut data)| {
+                data.handle = self.cache_element(ax);
+                data
+            })
+            .collect())
+    }
+
+    fn collect_path_hits(
+        (parent, role, raw_role, name): (&AXElement, Role, &str, Option<&str>),
+        pid: Option<u32>,
+        query: &PathQuery<'_>,
+        branch: &Branch,
+        names: bool,
+        known: Option<&[AXElement]>,
+    ) -> Result<Vec<(Hit, AXElement)>> {
+        if !query.is_open(branch) {
+            return Ok(Vec::new());
+        }
+        let listing = Listing {
+            children: true,
+            names,
+        };
+        let children = Self::listed_children(parent, role, raw_role, name, listing, known)?;
+        let batches = children
+            .par_iter()
+            .enumerate()
+            .map(carry_deadline(
+                |(index, listed): (usize, &ListedChild)| -> Result<_> {
+                    let child = &listed.ax;
+                    let role = map_ax_role(&listed.role, listed.subrole.as_deref());
+                    let reads = AxQueryReads::listed(listed.names.as_ref());
+                    let (next, hits) = query.visit(branch, index, |simple| {
+                        matches_ax_with_role(
+                            child.as_ptr(),
+                            simple,
+                            role,
+                            &listed.role,
+                            &reads,
+                            pid,
+                        )
+                    });
+                    let mut found: Vec<_> =
+                        hits.into_iter().map(|hit| (hit, child.clone())).collect();
+                    let name = (role == Role::Window && query.is_open(&next))
+                        .then(|| reads.name(child.as_ptr(), role))
+                        .and_then(|name| name.as_deref());
+                    found.extend(Self::collect_path_hits(
+                        (child, role, &listed.role, name),
+                        pid,
+                        query,
+                        &next,
+                        names,
+                        listed.children.as_deref(),
+                    )?);
+                    Ok(found)
+                },
+            ))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(batches.into_iter().flatten().collect())
+    }
+
     /// Try the first branch directly. Overlap late hits and misses in
     /// expanding blocks, committing the first result or error in tree order.
     /// Speculative reads must not register handles.
@@ -6566,18 +6677,6 @@ impl Provider for MacOSProvider {
         // only first, 1-based `:nth`). Reject it before traversal.
         group.validate()?;
 
-        // The narrowing below takes one head at a time, which cannot count a
-        // `:nth` that follows it.
-        if group.has_tail_nth() {
-            return xa11y_core::selector::find_elements_in_tree_group(
-                |parent| self.get_children(parent),
-                Some(root),
-                group,
-                limit,
-                max_depth,
-            );
-        }
-
         let max_depth_val = max_depth.unwrap_or(xa11y_core::MAX_TREE_DEPTH);
         let query = Query::new(group, QueryOutput::Elements, limit);
         let plan = plan_query(query, []);
@@ -6596,106 +6695,7 @@ impl Provider for MacOSProvider {
                 .collect());
         }
 
-        // Compound queries collect clause heads, then narrow each clause.
-        let root_data = root;
-        let root_ax = self.get_cached(root.handle)?;
-        let root_ax_role = captured_ax_role(root, &root_ax)?;
-
-        let firsts: Vec<&SimpleSelector> = group
-            .clauses
-            .iter()
-            .map(|c| &c.segments[0].simple)
-            .collect();
-
-        let mut walk_limit = plan.first_stage_limit;
-        let phase1_data_by_clause: Vec<Vec<(usize, AXElement, ElementData)>> = loop {
-            let phase1: Vec<(usize, AXElement)> = self.collect_matching_ax_group(
-                &root_ax,
-                root_data.role,
-                &root_ax_role,
-                root_data.name.as_deref(),
-                &firsts,
-                root_data.pid,
-                0,
-                max_depth_val,
-                walk_limit,
-                None,
-                firsts.iter().any(|simple| names_every_node(simple)),
-                None,
-            )?;
-
-            // Snapshot phase-1 hits in walk order, bucketed by the clause each
-            // belongs to. The per-clause entries keep their original walk
-            // positions, so bucketing as we snapshot cannot affect the merge.
-            let mut dropped = false;
-            let mut data_by_clause: Vec<Vec<(usize, AXElement, ElementData)>> =
-                (0..group.clauses.len()).map(|_| Vec::new()).collect();
-            for (pos, (clause_idx, ax)) in phase1.into_iter().enumerate() {
-                let snapshot = live_query_value(self.build_element_data(&ax, root_data.pid))?;
-                if let Some(data) = snapshot {
-                    data_by_clause[clause_idx].push((pos, ax, data));
-                } else {
-                    dropped = true;
-                }
-            }
-
-            if !dropped || walk_limit.is_none() {
-                break data_by_clause;
-            }
-            // The bounded pass is discarded and re-walked. Its snapshots stay
-            // in the handle cache (see `MacOSProvider::handle_cache`); they
-            // are a deliberate casualty of the retry, not a leak this pass
-            // can plug.
-            walk_limit = None;
-        };
-
-        let mut merged: Vec<(usize, AXElement, ElementData)> = Vec::new();
-        for (clause_idx, mut phase1_data) in phase1_data_by_clause.into_iter().enumerate() {
-            if phase1_data.is_empty() {
-                continue;
-            }
-            let clause = &group.clauses[clause_idx];
-            let first = &clause.segments[0].simple;
-
-            // Per-clause `:nth` handling, before any narrowing. The outer
-            // limit waits for the merge, which can re-order across clauses.
-            if let Some(nth) = first.nth {
-                phase1_data = phase1_data.into_iter().skip(nth - 1).take(1).collect();
-            }
-
-            if clause.segments.len() == 1 {
-                merged.extend(phase1_data);
-                continue;
-            }
-
-            // Multi-segment narrowing per clause. We anchor each narrowed
-            // descendant at its phase-1 ancestor's walk_pos so the doc-order
-            // sort puts cross-clause results in the right global order.
-            for (anchor_pos, _anchor_ax, head) in phase1_data {
-                let narrowed = self.narrow_multi_segment(
-                    vec![head],
-                    &clause.segments[1..],
-                    max_depth_val,
-                    None,
-                )?;
-                for n in narrowed {
-                    // Anchor identity is for dedup vs other clauses' phase-1
-                    // hits; for phase-2 outputs we use the narrowed element's
-                    // own AXUIElement, resolved via the cache and held as a
-                    // retained reference: the cache evicts, so it cannot be
-                    // what keeps the pointer alive through the merge below.
-                    // The handle was minted by this call; a miss is a bug,
-                    // not an element to keep without identity.
-                    let ax = self.get_cached(n.handle)?;
-                    merged.push((anchor_pos, ax, n));
-                }
-            }
-        }
-
-        // Stable sort by walk position keeps doc-order; the dedup keeps the
-        // first of each accessibility object.
-        merged.sort_by_key(|(pos, _, _)| *pos);
-        Ok(dedup_by_ax_identity(merged, limit))
+        self.path_query_elements(root, group, limit, max_depth_val)
     }
 
     fn get_parent(&self, element: &ElementData) -> Result<Option<ElementData>> {
