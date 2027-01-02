@@ -34,6 +34,7 @@ type CFIndex = isize;
 
 const AX_ERROR_SUCCESS: i32 = 0;
 const AX_ERROR_FAILURE: i32 = -25200;
+const AX_ERROR_ILLEGAL_ARGUMENT: i32 = -25201;
 const AX_ERROR_INVALID_UI_ELEMENT: i32 = -25202;
 const AX_ERROR_CANNOT_COMPLETE: i32 = -25204;
 const AX_ERROR_ATTRIBUTE_UNSUPPORTED: i32 = -25205;
@@ -1558,6 +1559,21 @@ fn classify_element_churn_code(code: i64) -> ElementChurn {
         ElementChurn::Unreachable
     } else {
         ElementChurn::Fatal
+    }
+}
+
+/// [`classify_element_churn_code`] for the `AXRole` read that checks whether a
+/// captured element is still alive.
+///
+/// AppKit answers `kAXErrorIllegalArgument` for a table row's text field once
+/// the row is removed. The same read succeeded when the element was captured,
+/// so the element is the argument that stopped being legal. Other reads keep
+/// the shared answer: they can pass an argument that was never legal.
+fn classify_revalidation_code(code: i32) -> ElementChurn {
+    if code == AX_ERROR_ILLEGAL_ARGUMENT {
+        ElementChurn::Gone
+    } else {
+        classify_element_churn_code(i64::from(code))
     }
 }
 
@@ -6473,7 +6489,7 @@ impl Provider for MacOSProvider {
             }
             RawAttr::Absent => None,
             RawAttr::Unanswered(code) => {
-                return Err(match classify_element_churn_code(i64::from(code)) {
+                return Err(match classify_revalidation_code(code) {
                     ElementChurn::Gone => invalid_element_error(element, subject),
                     // A busy or wedged app is not a stale element: report it
                     // as the platform failure it is, naming the app and
@@ -8637,6 +8653,30 @@ mod tests {
             assert_eq!(
                 classify_element_churn_code(i64::from(code)),
                 classify_element_churn(&Error::platform(i64::from(code), String::new())),
+                "AXError {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_liveness_check_reads_an_illegal_argument_as_a_removed_element() {
+        assert_eq!(
+            classify_revalidation_code(AX_ERROR_ILLEGAL_ARGUMENT),
+            ElementChurn::Gone
+        );
+        assert_eq!(
+            classify_element_churn_code(i64::from(AX_ERROR_ILLEGAL_ARGUMENT)),
+            ElementChurn::Fatal
+        );
+        for code in [
+            AX_ERROR_INVALID_UI_ELEMENT,
+            AX_ERROR_CANNOT_COMPLETE,
+            AX_ERROR_NOT_IMPLEMENTED,
+            AX_ERROR_NO_VALUE,
+        ] {
+            assert_eq!(
+                classify_revalidation_code(code),
+                classify_element_churn_code(i64::from(code)),
                 "AXError {code}"
             );
         }

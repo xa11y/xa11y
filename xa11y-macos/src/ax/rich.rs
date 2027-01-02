@@ -46,7 +46,6 @@ use xa11y_core::text_api::{
     check_in_bounds, Color, TextAttributeParts, TextRange, TextRun, TextScript, TextUnit,
 };
 
-const AX_ERROR_ILLEGAL_ARGUMENT: i32 = -25201;
 const AX_ERROR_PARAMETERIZED_ATTRIBUTE_UNSUPPORTED: i32 = -25213;
 
 /// How far `cell_headers` climbs from a cell to find its table.
