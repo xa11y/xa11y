@@ -390,3 +390,51 @@ that shape. The environment variable is seconds in every language.
 
 An unparsable `XA11Y_DEFAULT_TIMEOUT` raises `InvalidConfig`. See
 [Errors](/reference/errors/).
+
+## Protected content
+
+Protected content currently means password fields. xa11y reads their contents
+by default. A process-wide setting turns that off.
+
+| | Turn off | Read the setting |
+| --- | --- | --- |
+| Python | `set_protected_content_reads(False)` | `get_protected_content_reads()` |
+| JavaScript | `setProtectedContentReads(false)` | `getProtectedContentReads()` |
+| Rust | `set_protected_content_reads(false)` | `protected_content_reads()` |
+| Environment, including the CLI and MCP server | `XA11Y_PROTECTED_CONTENT_READS=0` | |
+
+Reads are off while either the code or the environment variable says so.
+Passing `True` takes back an earlier `False` and does not override the
+variable. The variable accepts `0`, `1`, `true` and `false`, and is read once
+at startup. Any other value raises `InvalidConfig`.
+
+While reads are off, xa11y does not request the contents of a password field
+from the platform:
+
+- `value` is unset and `content_withheld` is `true`. In JavaScript the property
+  is `contentWithheld`.
+- A selector on `value` does not match the field.
+- `text()` reads raise `Unsupported`.
+- A `TextChanged` event for the field arrives without its `text_change`, and
+  an `Announcement` from it without its `announcement`. A `TextChanged` event
+  whose target is unknown also loses its `text_change`.
+- A capture leaves out the field's text.
+
+An element is treated as a password field when the platform did not answer
+whether it is one. `content_withheld` can therefore be `true` where `password`
+is `false`.
+
+`set_value` still works. So does `type_text`, except on Windows UI Automation,
+where inserting text requires reading the current value: there it raises
+`Unsupported` on a password field.
+
+Make the call at startup. Elements read earlier keep the values they hold. The
+setting does not cover screenshots, or a field that an app switches from a
+password field to an ordinary one to show its contents.
+
+Turning reads off adds platform calls, mostly on macOS and Windows, because the value can
+no longer be fetched together with the field's type. macOS makes one more call
+for each element that can have a value, and a second for a text field that
+reports no subrole. Windows UI Automation makes one more for each element with
+a text value. Linux makes one more only for an element whose
+app reports no role number.

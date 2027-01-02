@@ -101,9 +101,10 @@ def read_states(element: Any) -> List[str]:
     expanded = element.expanded
     if expanded is not None:
         states.append("expanded" if expanded else "collapsed")
-    # `password` is read with a default because it is newer than the oldest
-    # xa11y this package admits; an older xa11y simply never reports it.
-    for flag in ("required", "busy", "modal", "active", "password"):
+    # `password` and `content_withheld` are read with a default because they are
+    # newer than the oldest xa11y this package admits; an older xa11y simply
+    # never reports them.
+    for flag in ("required", "busy", "modal", "active", "password", "content_withheld"):
         if getattr(element, flag, False):
             states.append(flag)
     return states

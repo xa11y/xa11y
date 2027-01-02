@@ -1430,6 +1430,57 @@ mod tests {
         assert_eq!(name.placeholder, None);
     }
 
+    /// `set_protected_content_reads(false)` withholds a password field's
+    /// contents on every path that reads values, and nothing else's.
+    #[test]
+    #[ignore]
+    fn protected_content_reads_off_withholds_a_password() {
+        /// Turns the reads back on for the tests after this one.
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_protected_content_reads(true);
+            }
+        }
+        const FILLED: &str = r#"text_field[name="Filled password"]"#;
+        let app = h::app_root();
+        let plain = h::one(&app, r#"text_field[name="Name"]"#);
+        let node_value = |name: &str| {
+            fn find(node: &TreeNode, name: &str) -> Option<Option<String>> {
+                if node.name.as_deref() == Some(name) {
+                    return Some(node.value.clone());
+                }
+                node.children.iter().find_map(|c| find(c, name))
+            }
+            let tree = app.tree(None).expect("tree");
+            find(&tree, name).unwrap_or_else(|| panic!("{name} is in the tree"))
+        };
+
+        let before = h::one(&app, FILLED);
+        assert!(!before.states.content_withheld);
+        let value = before.value.clone().expect("the field holds text");
+        assert_eq!(node_value("Filled password"), Some(value.clone()));
+        let by_value = app.locator(&format!(r#"text_field[value="{value}"]"#));
+        assert_eq!(by_value.count().unwrap(), 1);
+
+        let _restore = Restore;
+        set_protected_content_reads(false);
+        let held = h::one(&app, FILLED);
+        assert!(held.states.password && held.states.content_withheld);
+        assert_eq!(held.value, None);
+        assert_eq!(node_value("Filled password"), None);
+        assert_eq!(by_value.count().unwrap(), 0);
+        let err = held.text().read_all().expect_err("text is withheld");
+        assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
+
+        let after = h::one(&app, r#"text_field[name="Name"]"#);
+        assert!(!after.states.content_withheld);
+        assert_eq!(after.value, plain.value);
+
+        set_protected_content_reads(true);
+        assert_eq!(h::one(&app, FILLED).value, Some(value));
+    }
+
     #[test]
     #[ignore]
     fn state_password_on_password_field() {
@@ -1445,7 +1496,10 @@ mod tests {
             .into_iter()
             .map(|e| e.name.clone())
             .collect();
-        assert_eq!(flagged, vec![Some("Password".to_string())]);
+        assert_eq!(
+            flagged,
+            ["Password", "Filled password"].map(|n| Some(n.to_string()))
+        );
 
         let name = h::one(&app, r#"text_field[name="Name"]"#);
         assert!(!name.states.password, "{:?}", name.states);

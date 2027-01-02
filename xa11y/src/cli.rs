@@ -1676,6 +1676,9 @@ pub(crate) fn format_element_oneline(el: &ElementData) -> String {
     if el.states.password {
         states.push("password");
     }
+    if el.states.content_withheld {
+        states.push("content_withheld");
+    }
     if let Some(checked) = &el.states.checked {
         states.push(match checked {
             Toggled::Off => "checked=off",

@@ -28,6 +28,7 @@ const APP_CONFIG = {
     hasCheckbox: true,
     hasRadio: true,
     passwordFieldName: 'Password', // password entry (#522)
+    filledPasswordName: 'Filled password', // one that holds text
   },
   qt: {
     okButtonName: 'OK',

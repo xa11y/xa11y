@@ -277,7 +277,7 @@ match in document order, 1-based, and is the only pseudo-class — `:checked`, \
 ordinary attributes: `checked` takes `\"on\"` / `\"off\"` / `\"mixed\"`, and \
 `\"true\"` / `\"false\"` work for `enabled`, `visible`, `focused`, \
 `focusable`, `selected`, `editable`, `expanded`, `required`, `busy`, \
-`modal`, `active`, `password`, and the window states `minimized`, `maximized`, and \
+`modal`, `active`, `password`, `content_withheld`, and the window states `minimized`, `maximized`, and \
 `fullscreen`. A window state that the platform cannot report reads as absent \
 (no attribute) rather than `\"false\"`, so match `minimized=\"true\"` if you \
 need to be sure the state is known. `hidden_reason` is present only on an \
@@ -3597,7 +3597,7 @@ fn insert_some(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
 /// from the field it reports, and the agent guide's list is checked against
 /// the names here.
 type StateGetter = fn(&crate::StateSet) -> bool;
-const SENT_WHEN_TRUE: [(&str, StateGetter); 9] = [
+const SENT_WHEN_TRUE: [(&str, StateGetter); 10] = [
     ("focused", |s| s.focused),
     ("focusable", |s| s.focusable),
     ("active", |s| s.active),
@@ -3607,6 +3607,7 @@ const SENT_WHEN_TRUE: [(&str, StateGetter); 9] = [
     ("required", |s| s.required),
     ("busy", |s| s.busy),
     ("password", |s| s.password),
+    ("content_withheld", |s| s.content_withheld),
 ];
 
 /// Encode the state set, sending only what is true or explicitly known.
@@ -5066,6 +5067,7 @@ mod tests {
             "required" => s.required = true,
             "busy" => s.busy = true,
             "password" => s.password = true,
+            "content_withheld" => s.content_withheld = true,
             other => panic!("no setter for {other}; add one here"),
         };
         for (name, _) in SENT_WHEN_TRUE {

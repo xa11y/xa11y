@@ -168,6 +168,7 @@ State flags, matched as the strings `'true'` and `'false'`:
 | `required` | |
 | `busy` | |
 | `password` | `true` on a password field, whose role stays `text_field` |
+| `content_withheld` | `true` where [protected content reads](/reference/locator/#protected-content) are off and the contents were left unread |
 | `expanded` | Absent on elements with no expand/collapse concept, which then match nothing |
 
 Window states are also `Option<bool>`: `None` means the platform cannot

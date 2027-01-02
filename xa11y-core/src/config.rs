@@ -15,7 +15,15 @@
 //! An invalid `XA11Y_DEFAULT_TIMEOUT` value is an error
 //! ([`Error::InvalidConfig`]), not a silent fall-through to the built-in
 //! default — see the "no silent fallbacks" design tenet.
+//!
+//! Also holds the **protected content reads** switch: whether xa11y may read
+//! the contents of a password field. It is on by default. Either
+//! [`set_protected_content_reads`]`(false)` or `XA11Y_PROTECTED_CONTENT_READS=0`
+//! turns it off, and it is on again only while neither does. Unlike the
+//! timeout, code does not outrank the environment: a person who set the
+//! variable must be able to rely on it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -106,6 +114,83 @@ pub fn default_timeout() -> Result<Duration> {
     }
 }
 
+/// Environment variable that turns protected content reads off: `0` / `false`
+/// for off, `1` / `true` for no objection. Read once, on first use.
+pub const PROTECTED_CONTENT_READS_ENV_VAR: &str = "XA11Y_PROTECTED_CONTENT_READS";
+
+/// Whether [`set_protected_content_reads`] currently turns the reads off.
+static READS_OFF_IN_CODE: AtomicBool = AtomicBool::new(false);
+
+/// Memoized [`PROTECTED_CONTENT_READS_ENV_VAR`]: whether it allows the reads,
+/// or why it is invalid.
+static ENV_ALLOWS_READS: OnceLock<std::result::Result<bool, String>> = OnceLock::new();
+
+fn parse_switch(raw: &str) -> std::result::Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        _ => Err(format!("expected 0, 1, true or false, got {raw:?}")),
+    }
+}
+
+fn env_allows_reads() -> &'static std::result::Result<bool, String> {
+    ENV_ALLOWS_READS.get_or_init(|| {
+        let why = |msg: String| format!("{PROTECTED_CONTENT_READS_ENV_VAR}: {msg}");
+        match std::env::var(PROTECTED_CONTENT_READS_ENV_VAR) {
+            Ok(raw) => parse_switch(&raw).map_err(why),
+            Err(std::env::VarError::NotPresent) => Ok(true),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                Err(why("value is not valid Unicode".to_string()))
+            }
+        }
+    })
+}
+
+/// Allow or stop reads of protected content, process-wide.
+///
+/// Protected content currently means the contents of password fields. While
+/// reads are off, xa11y does not ask the platform for a password field's
+/// value or text: `value` is `None`, [`StateSet::content_withheld`] is `true`,
+/// and [`Element::text`](crate::Element::text) fails. A field that xa11y
+/// cannot tell apart from a password field is withheld too. Writing
+/// (`set_value`) still works.
+///
+/// `true` removes the objection made by an earlier `false`. It does not
+/// override [`PROTECTED_CONTENT_READS_ENV_VAR`], so read the effective answer
+/// from [`protected_content_reads`].
+///
+/// Set it at startup. Elements read earlier keep what they hold.
+///
+/// [`StateSet::content_withheld`]: crate::StateSet::content_withheld
+pub fn set_protected_content_reads(enabled: bool) {
+    READS_OFF_IN_CODE.store(!enabled, Ordering::SeqCst);
+}
+
+/// Whether xa11y may read protected content: `true` unless
+/// [`set_protected_content_reads`] or [`PROTECTED_CONTENT_READS_ENV_VAR`]
+/// turns the reads off.
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] when the environment variable is set to something
+/// other than `0`, `1`, `true` or `false`.
+pub fn protected_content_reads() -> Result<bool> {
+    match env_allows_reads() {
+        Ok(allowed) => Ok(*allowed && !READS_OFF_IN_CODE.load(Ordering::SeqCst)),
+        Err(message) => Err(Error::InvalidConfig {
+            message: message.clone(),
+        }),
+    }
+}
+
+/// Whether a backend must leave protected content unread. An invalid
+/// environment variable counts as yes: creating a provider reports it, and
+/// until then the safe reading is the one that leaks nothing.
+#[doc(hidden)]
+pub fn withhold_protected_content() -> bool {
+    !matches!(protected_content_reads(), Ok(true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +213,24 @@ mod tests {
             Duration::from_secs(10),
             "surrounding whitespace must be tolerated"
         );
+    }
+
+    /// The switch is process-wide, so what it does is tested in a process of its
+    /// own: `xa11y/tests/protected_content.rs`.
+    #[test]
+    fn the_switch_parses_strictly() {
+        for (raw, allowed) in [
+            ("1", true),
+            ("TRUE", true),
+            (" 0 ", false),
+            ("false", false),
+        ] {
+            assert_eq!(parse_switch(raw), Ok(allowed), "{raw:?}");
+        }
+        for bad in ["", "no", "off", "2"] {
+            let err = parse_switch(bad).expect_err(bad);
+            assert!(err.contains("0, 1, true or false"), "{err}");
+        }
     }
 
     #[test]

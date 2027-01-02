@@ -351,6 +351,25 @@ impl std::fmt::Display for EventSendError {
 
 impl std::error::Error for EventSendError {}
 
+/// Drop what an event itself carries of a protected element's contents.
+///
+/// The platform sends the typed text inside the signal, so this is the only
+/// place to withhold it. A text change whose target is unknown could be a
+/// password field's, so it goes too. An announcement without a target is the
+/// application's, not a field's, and stays.
+fn withhold_event_content(event: &mut Event) {
+    if !crate::config::withhold_protected_content() {
+        return;
+    }
+    let target = event.target.as_ref().map(|t| t.states.is_withheld_now());
+    if target.unwrap_or(true) {
+        event.text_change = None;
+    }
+    if target == Some(true) {
+        event.announcement = None;
+    }
+}
+
 impl EventSender {
     /// Record a terminal source failure before dropping the final sender.
     #[doc(hidden)]
@@ -381,6 +400,7 @@ impl EventSender {
                 return Ok(());
             }
         }
+        withhold_event_content(&mut event);
         event.sequence = state.next_sequence;
         state.next_sequence += 1;
         state.queue.push_back(event);

@@ -53,6 +53,7 @@ pub use xa11y::NativeObject
 pub use xa11y::NodeIdentity
 pub use xa11y::Omission
 pub use xa11y::OmissionReason
+pub use xa11y::PROTECTED_CONTENT_READS_ENV_VAR
 pub use xa11y::Platform
 pub use xa11y::Point
 pub use xa11y::PointerTargetDiagnosis
@@ -98,9 +99,11 @@ pub use xa11y::identity
 pub use xa11y::input
 pub use xa11y::is_bidi_control
 pub use xa11y::point_for
+pub use xa11y::protected_content_reads
 pub use xa11y::screenshot
 pub use xa11y::semantics
 pub use xa11y::set_default_timeout
+pub use xa11y::set_protected_content_reads
 pub use xa11y::strip_bidi
 pub use xa11y::strip_bidi_opt
 pub use xa11y::table

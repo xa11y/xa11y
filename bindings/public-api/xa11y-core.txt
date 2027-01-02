@@ -173,8 +173,11 @@ pub const xa11y_core::capture::DEFAULT_MAX_RUNS: usize
 pub const xa11y_core::capture::DEFAULT_MAX_TEXT_BYTES: usize
 pub mod xa11y_core::config
 pub const xa11y_core::config::DEFAULT_TIMEOUT_ENV_VAR: &str
+pub const xa11y_core::config::PROTECTED_CONTENT_READS_ENV_VAR: &str
 pub fn xa11y_core::config::default_timeout() -> xa11y_core::error::Result<core::time::Duration>
+pub fn xa11y_core::config::protected_content_reads() -> xa11y_core::error::Result<bool>
 pub fn xa11y_core::config::set_default_timeout(core::time::Duration)
+pub fn xa11y_core::config::set_protected_content_reads(bool)
 pub mod xa11y_core::element
 #[non_exhaustive] pub enum xa11y_core::element::HiddenReason
 pub xa11y_core::element::HiddenReason::NotShowing
@@ -292,6 +295,7 @@ pub fn xa11y_core::CaptureRegion::from(xa11y_core::element::Rect) -> Self
 pub xa11y_core::element::StateSet::active: bool
 pub xa11y_core::element::StateSet::busy: bool
 pub xa11y_core::element::StateSet::checked: core::option::Option<xa11y_core::element::Toggled>
+pub xa11y_core::element::StateSet::content_withheld: bool
 pub xa11y_core::element::StateSet::editable: bool
 pub xa11y_core::element::StateSet::enabled: bool
 pub xa11y_core::element::StateSet::expanded: core::option::Option<bool>
@@ -2314,6 +2318,7 @@ pub fn xa11y_core::shell::ShellSurface::fmt(&self, &mut core::fmt::Formatter<'_>
 pub xa11y_core::StateSet::active: bool
 pub xa11y_core::StateSet::busy: bool
 pub xa11y_core::StateSet::checked: core::option::Option<xa11y_core::element::Toggled>
+pub xa11y_core::StateSet::content_withheld: bool
 pub xa11y_core::StateSet::editable: bool
 pub xa11y_core::StateSet::enabled: bool
 pub xa11y_core::StateSet::expanded: core::option::Option<bool>
@@ -2431,6 +2436,7 @@ pub fn xa11y_core::capture::Truncation::any(&self) -> bool
 pub const xa11y_core::DEFAULT_EVENT_BUFFER: usize
 pub const xa11y_core::DEFAULT_TIMEOUT_ENV_VAR: &str
 pub const xa11y_core::MAX_TREE_DEPTH: u32
+pub const xa11y_core::PROTECTED_CONTENT_READS_ENV_VAR: &str
 pub trait xa11y_core::InputProvider: core::marker::Send + core::marker::Sync
 pub fn xa11y_core::InputProvider::element_bounds_are_screen_coordinates(&self) -> bool
 pub fn xa11y_core::InputProvider::key_down(&self, &xa11y_core::input::Key) -> xa11y_core::error::Result<()>
@@ -2589,7 +2595,9 @@ pub fn xa11y_core::default_timeout() -> xa11y_core::error::Result<core::time::Du
 pub fn xa11y_core::event_channel() -> (xa11y_core::event_provider::EventSender, xa11y_core::event_provider::EventReceiver)
 pub fn xa11y_core::is_bidi_control(char) -> bool
 pub fn xa11y_core::point_for(&xa11y_core::element::Element, xa11y_core::input::Anchor) -> xa11y_core::error::Result<xa11y_core::input::Point>
+pub fn xa11y_core::protected_content_reads() -> xa11y_core::error::Result<bool>
 pub fn xa11y_core::set_default_timeout(core::time::Duration)
+pub fn xa11y_core::set_protected_content_reads(bool)
 pub fn xa11y_core::strip_bidi(&str) -> alloc::string::String
 pub fn xa11y_core::strip_bidi_opt(core::option::Option<alloc::string::String>) -> core::option::Option<alloc::string::String>
 pub fn xa11y_core::unknown_role(&str) -> xa11y_core::role::Role

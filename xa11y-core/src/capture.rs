@@ -800,6 +800,11 @@ fn read_texts(
             truncated.by_text = true;
             return;
         }
+        // Protected content stays unread. Its `content_withheld` state says
+        // so, which makes it an answer and not a failure.
+        if node.element.states.is_withheld_now() {
+            continue;
+        }
         // The length read proves the interface exists and is the length
         // `read_text` needs: one read, which on GTK fetches the whole text.
         let length = match node.element.provider().text_length(node.element.data()) {

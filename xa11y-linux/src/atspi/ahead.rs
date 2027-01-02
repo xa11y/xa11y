@@ -163,6 +163,8 @@ impl LinuxProvider {
                 |(node, number): (AccessibleRef, Option<u32>)| {
                     let reads = QueryReads::default();
                     let number = number.unwrap_or_else(|| self.get_role_number(&node).unwrap_or(0));
+                    // Known already, so the value read need not ask again.
+                    let _ = reads.role_number.set(Some(number));
                     let role = self.resolve_role_with_number(&node, number, &reads);
                     let (name, value) = join_carrying_deadline(
                         || self.get_name(&node).ok().filter(|s| !s.is_empty()),

@@ -447,6 +447,8 @@ APP_CONFIGS: dict[str, dict] = {
         "textfield_selector": 'text_field[name="Name"]',
         # Password entry (#522): AccessKit `PasswordInput`.
         "password_field_name": "Password",
+        # A second entry, which holds text so there is something to withhold.
+        "filled_password_name": "Filled password",
         "textfield_initial_value": None,
         "textfield_settable": False,
         # The AccessKit app has no multiline text area.

@@ -1331,8 +1331,17 @@ class Element:
     def password(self) -> bool:
         """Whether this is a password (secure text) field.
 
-        The role stays ``text_field``. xa11y redacts nothing, so a caller that
-        must keep a secret out of its logs checks this flag.
+        The role stays ``text_field``. Its contents are read like any other
+        field's unless :func:`set_protected_content_reads` turns that off.
+        """
+        ...
+    @property
+    def content_withheld(self) -> bool:
+        """Whether the contents were left unread because protected content
+        reads are off (see :func:`set_protected_content_reads`).
+
+        ``value`` is then ``None`` whether or not the field is empty. Set on
+        password fields, and on elements whose kind could not be read.
         """
         ...
     @property
@@ -2096,6 +2105,28 @@ def get_default_timeout() -> float:
 
     Resolution order: the :func:`set_default_timeout` value, else the
     ``XA11Y_DEFAULT_TIMEOUT`` environment variable, else the built-in 5.0.
+    """
+
+def set_protected_content_reads(enabled: bool) -> None:
+    """Allow or stop reads of protected content, process-wide.
+
+    Protected content currently means the contents of password fields. While
+    reads are off, xa11y does not ask the platform for a password field's
+    value or text: ``value`` is ``None``, ``content_withheld`` is ``True``,
+    and ``text()`` reads raise ``UnsupportedError``. ``set_value`` still works.
+
+    ``True`` removes the objection made by an earlier ``False``. It does not
+    override ``XA11Y_PROTECTED_CONTENT_READS=0``, so read the effective answer
+    from :func:`get_protected_content_reads`. Call it at startup: elements
+    read earlier keep what they hold.
+    """
+
+def get_protected_content_reads() -> bool:
+    """Whether xa11y may read protected content.
+
+    ``True`` unless ``set_protected_content_reads(False)`` or the
+    ``XA11Y_PROTECTED_CONTENT_READS`` environment variable (``0`` or
+    ``false``, read once at import) turns the reads off.
     """
 
 def capabilities(

@@ -958,6 +958,36 @@ function getDefaultTimeout() {
 }
 
 /**
+ * Allow or stop reads of protected content, process-wide.
+ *
+ * Protected content currently means the contents of password fields. While
+ * reads are off, xa11y does not ask the platform for a password field's value
+ * or text: `value` is `null`, `contentWithheld` is `true`, and `text()` reads
+ * fail with `UnsupportedError`. `setValue` still works.
+ *
+ * `true` removes the objection made by an earlier `false`. It does not
+ * override `XA11Y_PROTECTED_CONTENT_READS=0`, so read the effective answer
+ * from `getProtectedContentReads()`. Call it at startup: elements read
+ * earlier keep what they hold.
+ *
+ * @param {boolean} enabled
+ */
+function setProtectedContentReads(enabled) {
+  return wrap(native.setProtectedContentReads)(enabled);
+}
+
+/**
+ * Whether xa11y may read protected content: `true` unless
+ * `setProtectedContentReads(false)` or the `XA11Y_PROTECTED_CONTENT_READS`
+ * environment variable (`0` or `false`, read once) turns the reads off.
+ *
+ * @returns {boolean}
+ */
+function getProtectedContentReads() {
+  return wrap(native.getProtectedContentReads)();
+}
+
+/**
  * What a platform's backend can report: one answer per feature, read from a
  * static table without connecting to any app. With no options, describes the
  * running platform and OS version; pass `{ platform, osVersion }` to describe
@@ -1110,10 +1140,12 @@ module.exports = {
   Text,
   capabilities,
   getDefaultTimeout,
+  getProtectedContentReads,
   inputSim,
   locator,
   screenshot,
   setDefaultTimeout,
+  setProtectedContentReads,
 
   // Error classes
   XA11yError,

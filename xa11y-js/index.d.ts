@@ -669,6 +669,28 @@ export declare function setDefaultTimeout(options: DefaultTimeout): void;
  */
 export declare function getDefaultTimeout(): DefaultTimeout;
 
+/**
+ * Allow or stop reads of protected content, process-wide.
+ *
+ * Protected content currently means the contents of password fields. While
+ * reads are off, xa11y does not ask the platform for a password field's value
+ * or text: `value` is `null`, `contentWithheld` is `true`, and `text()` reads
+ * fail with `UnsupportedError`. `setValue` still works.
+ *
+ * `true` removes the objection made by an earlier `false`. It does not
+ * override `XA11Y_PROTECTED_CONTENT_READS=0`, so read the effective answer
+ * from `getProtectedContentReads()`. Call it at startup: elements read
+ * earlier keep what they hold.
+ */
+export declare function setProtectedContentReads(enabled: boolean): void;
+
+/**
+ * Whether xa11y may read protected content: `true` unless
+ * `setProtectedContentReads(false)` or the `XA11Y_PROTECTED_CONTENT_READS`
+ * environment variable (`0` or `false`, read once) turns the reads off.
+ */
+export declare function getProtectedContentReads(): boolean;
+
 // ── JS-only: typed error hierarchy ─────────────────────────────────────────
 
 /** Base class for all xa11y errors. */

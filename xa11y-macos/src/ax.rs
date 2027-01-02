@@ -1488,7 +1488,8 @@ struct ListedChild {
 struct NameAttrs {
     title: Option<String>,
     description: Option<String>,
-    value: Option<String>,
+    /// `None` when the listing left the value unread.
+    value: Option<Option<String>>,
 }
 
 /// Read an attribute holding an array of accessibility elements, preserving
@@ -2113,10 +2114,17 @@ struct BatchAttrs<const N: usize = { attr_idx::COUNT }> {
     vals: [CFTypeRef; N],
 }
 
+/// Move the slots from `at` on up by one, leaving `at` empty.
+fn open_slot<const N: usize>(vals: &mut [CFTypeRef; N], at: usize) {
+    vals.copy_within(at..N - 1, at + 1);
+    vals[at] = std::ptr::null();
+}
+
 impl BatchAttrs {
     /// Fetch all element attributes in a single Mach IPC round-trip.
-    /// `children` adds `AXChildren`, whose slot is empty otherwise.
-    fn fetch(element: AXUIElementRef, children: bool) -> Option<Self> {
+    /// `children` adds `AXChildren` and `value` adds `AXValue`; the slot of
+    /// one left out is empty.
+    fn fetch(element: AXUIElementRef, children: bool, value: bool) -> Option<Self> {
         const NAMES: [&str; attr_idx::COUNT] = [
             "AXRole",
             "AXSubrole",
@@ -2155,7 +2163,17 @@ impl BatchAttrs {
         } else {
             attr_idx::CHILDREN
         };
-        Self::fetch_prefix(element, &NAMES[..count])
+        if value {
+            return Self::fetch_prefix(element, &NAMES[..count]);
+        }
+        let names: Vec<&str> = NAMES[..count]
+            .iter()
+            .copied()
+            .filter(|name| *name != NAMES[attr_idx::VALUE])
+            .collect();
+        let mut batch = Self::fetch_prefix(element, &names)?;
+        open_slot(&mut batch.vals, attr_idx::VALUE);
+        Some(batch)
     }
 }
 
@@ -2217,23 +2235,7 @@ impl<const N: usize> BatchAttrs<N> {
 
     /// Read AXValue as a string (handles CFString and CFNumber).
     fn value_at(&self, index: usize) -> Option<String> {
-        let v = self.vals[index];
-        if v.is_null() {
-            return None;
-        }
-        unsafe {
-            let tid = safe_cf_get_type_id(v);
-            if tid == safe_cf_string_get_type_id() {
-                return cf_string(v);
-            }
-            if tid == safe_cf_number_get_type_id() {
-                let mut f: f64 = 0.0;
-                if safe_cf_number_get_value(v, CF_NUMBER_FLOAT64, &mut f as *mut _ as *mut c_void) {
-                    return Some(f.to_string());
-                }
-            }
-            None
-        }
+        cf_value_string(self.vals[index])
     }
 
     /// Read a value as a String (CFString).
@@ -2283,47 +2285,6 @@ impl BatchAttrs {
         rich::cf_range(self.vals[idx])
     }
 
-    fn value_string(&self) -> Option<String> {
-        self.value_at(attr_idx::VALUE)
-    }
-
-    /// Read AXValue as an f64 number.
-    fn value_number(&self) -> Option<f64> {
-        let v = self.vals[attr_idx::VALUE];
-        if v.is_null() {
-            return None;
-        }
-        unsafe {
-            if safe_cf_get_type_id(v) == safe_cf_number_get_type_id() {
-                let mut f: f64 = 0.0;
-                if safe_cf_number_get_value(v, CF_NUMBER_FLOAT64, &mut f as *mut _ as *mut c_void) {
-                    return Some(f);
-                }
-            }
-            if safe_cf_get_type_id(v) == safe_cf_string_get_type_id() {
-                return cf_string(v)?.trim().parse::<f64>().ok();
-            }
-            None
-        }
-    }
-
-    /// Read AXValue as an i32 integer.
-    fn value_int(&self) -> Option<i32> {
-        let v = self.vals[attr_idx::VALUE];
-        if v.is_null() {
-            return None;
-        }
-        unsafe {
-            if safe_cf_get_type_id(v) == safe_cf_number_get_type_id() {
-                let mut i: i32 = 0;
-                if safe_cf_number_get_value(v, CF_NUMBER_SINT32, &mut i as *mut _ as *mut c_void) {
-                    return Some(i);
-                }
-            }
-            None
-        }
-    }
-
     /// Read AXPosition as (x, y).
     fn position(&self) -> Option<(f64, f64)> {
         let v = self.vals[attr_idx::POSITION];
@@ -2368,6 +2329,72 @@ impl<const N: usize> Drop for BatchAttrs<N> {
 }
 
 // ── Resolved Attributes ──────────────────────────────────────────────────────
+
+/// An `AXValue` as a string (handles CFString and CFNumber).
+fn cf_value_string(v: CFTypeRef) -> Option<String> {
+    if v.is_null() {
+        return None;
+    }
+    unsafe {
+        let tid = safe_cf_get_type_id(v);
+        if tid == safe_cf_string_get_type_id() {
+            return cf_string(v);
+        }
+        if tid == safe_cf_number_get_type_id() {
+            let mut f: f64 = 0.0;
+            if safe_cf_number_get_value(v, CF_NUMBER_FLOAT64, &mut f as *mut _ as *mut c_void) {
+                return Some(f.to_string());
+            }
+        }
+        None
+    }
+}
+
+/// An `AXValue` as an f64 number.
+fn cf_value_number(v: CFTypeRef) -> Option<f64> {
+    if v.is_null() {
+        return None;
+    }
+    unsafe {
+        if safe_cf_get_type_id(v) == safe_cf_number_get_type_id() {
+            let mut f: f64 = 0.0;
+            if safe_cf_number_get_value(v, CF_NUMBER_FLOAT64, &mut f as *mut _ as *mut c_void) {
+                return Some(f);
+            }
+        }
+        if safe_cf_get_type_id(v) == safe_cf_string_get_type_id() {
+            return cf_string(v)?.trim().parse::<f64>().ok();
+        }
+        None
+    }
+}
+
+/// An `AXValue` as an i32 integer.
+fn cf_value_int(v: CFTypeRef) -> Option<i32> {
+    if v.is_null() {
+        return None;
+    }
+    unsafe {
+        if safe_cf_get_type_id(v) == safe_cf_number_get_type_id() {
+            let mut i: i32 = 0;
+            if safe_cf_number_get_value(v, CF_NUMBER_SINT32, &mut i as *mut _ as *mut c_void) {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+/// An `AXValue` that is a CFBoolean.
+fn cf_value_bool(v: CFTypeRef) -> Option<bool> {
+    if v.is_null() {
+        return None;
+    }
+    unsafe {
+        (safe_cf_get_type_id(v) == safe_cf_boolean_get_type_id())
+            .then(|| safe_cf_boolean_get_value(v))
+    }
+}
 
 /// Platform-independent snapshot of all AX attributes needed to build an
 /// ElementData. Populated either from a BatchAttrs (1 IPC call) or from
@@ -2419,20 +2446,7 @@ impl ResolvedAttrs {
     /// propagates the latter.
     fn from_batch(batch: &BatchAttrs) -> Option<Self> {
         let role_str = batch.string(attr_idx::ROLE)?;
-        let value_is_bool = {
-            let v = batch.vals[attr_idx::VALUE];
-            if v.is_null() {
-                None
-            } else {
-                unsafe {
-                    if safe_cf_get_type_id(v) == safe_cf_boolean_get_type_id() {
-                        Some(safe_cf_boolean_get_value(v))
-                    } else {
-                        None
-                    }
-                }
-            }
-        };
+        let value = batch.vals[attr_idx::VALUE];
 
         Some(Self {
             role_str,
@@ -2440,10 +2454,10 @@ impl ResolvedAttrs {
             ax_title: batch.string(attr_idx::TITLE),
             ax_description: batch.string(attr_idx::DESCRIPTION),
             ax_help: batch.string(attr_idx::HELP),
-            value_string: batch.value_string(),
-            value_int: batch.value_int(),
-            value_number: batch.value_number(),
-            value_is_bool,
+            value_string: cf_value_string(value),
+            value_int: cf_value_int(value),
+            value_number: cf_value_number(value),
+            value_is_bool: cf_value_bool(value),
             enabled: batch.boolean(attr_idx::ENABLED),
             focused: batch.boolean(attr_idx::FOCUSED),
             selected: batch.boolean(attr_idx::SELECTED),
@@ -2487,7 +2501,9 @@ impl ResolvedAttrs {
     /// (`RawAttr::Absent`, the process answered) still builds the role-less
     /// element, and the remaining attributes keep the tree-walk tolerance
     /// `ax_attr` documents.
-    fn from_individual(element: AXUIElementRef) -> Result<Self> {
+    ///
+    /// Without `value`, `AXValue` is left unread, as in [`BatchAttrs::fetch`].
+    fn from_individual(element: AXUIElementRef, value: bool) -> Result<Self> {
         let role_str = read_snapshot_role(element)?;
         let subrole_str = ax_string(element, "AXSubrole");
         let rich =
@@ -2498,10 +2514,10 @@ impl ResolvedAttrs {
             ax_title: ax_string(element, "AXTitle"),
             ax_description: ax_string(element, "AXDescription"),
             ax_help: ax_string(element, "AXHelp"),
-            value_string: ax_value_string(element),
-            value_int: ax_value_int(element),
-            value_number: ax_value_number(element),
-            value_is_bool: ax_bool(element, "AXValue"),
+            value_string: value.then(|| ax_value_string(element)).flatten(),
+            value_int: value.then(|| ax_value_int(element)).flatten(),
+            value_number: value.then(|| ax_value_number(element)).flatten(),
+            value_is_bool: value.then(|| ax_bool(element, "AXValue")).flatten(),
             enabled: ax_bool(element, "AXEnabled"),
             focused: ax_bool(element, "AXFocused"),
             selected: ax_bool(element, "AXSelected"),
@@ -2524,6 +2540,19 @@ impl ResolvedAttrs {
             }),
             placeholder: ax_string(element, "AXPlaceholderValue"),
         })
+    }
+
+    /// Read `AXValue` on its own, in one message, for an element whose batch
+    /// left it out.
+    fn read_value(&mut self, element: AXUIElementRef) {
+        let Some(value) = ax_attr(element, "AXValue") else {
+            return;
+        };
+        self.value_string = cf_value_string(value);
+        self.value_int = cf_value_int(value);
+        self.value_number = cf_value_number(value);
+        self.value_is_bool = cf_value_bool(value);
+        unsafe { safe_cf_release(value) };
     }
 }
 
@@ -4218,6 +4247,35 @@ fn is_secure_text_field(role: &str, subrole: Option<&str>) -> bool {
     role == "AXSecureTextField" || subrole == Some("AXSecureTextField")
 }
 
+/// Roles AppKit gives no `AXValue`, which a read that leaves the value out of
+/// its batch need not ask for afterwards.
+const VALUELESS_AX_ROLES: &[&str] = &[
+    "AXApplication",
+    "AXWindow",
+    "AXSheet",
+    "AXMenuBar",
+    "AXMenu",
+    "AXToolbar",
+    "AXScrollArea",
+];
+
+/// Whether `element` is a secure text field, or did not answer whether it is.
+/// An element that could be one keeps its contents unread while protected
+/// content reads are off.
+///
+/// A missing subrole means either "none" or "unread", and only on a text
+/// field does the difference matter, so only there is it asked for again.
+fn may_be_secure_text_field(element: AXUIElementRef, role: &str, subrole: Option<&str>) -> bool {
+    if role.is_empty() || is_secure_text_field(role, subrole) {
+        return true;
+    }
+    matches!(role, "AXTextField" | "AXTextArea")
+        && subrole.is_none()
+        && rich::subrole(element).map_or(true, |subrole| {
+            is_secure_text_field(role, subrole.as_deref())
+        })
+}
+
 fn map_ax_role(role: &str, subrole: Option<&str>) -> Role {
     match subrole {
         Some("AXDialog") => return Role::Dialog,
@@ -4447,18 +4505,25 @@ struct AxQueryReads {
     value: OnceCell<Option<String>>,
     enabled: OnceCell<bool>,
     snapshot: OnceCell<Option<Box<ElementData>>>,
+    /// The role and subrole the listing read, when there was one.
+    kind: Option<(String, Option<String>)>,
 }
 
 impl AxQueryReads {
     /// Start from what the listing already read.
-    fn listed(names: Option<&NameAttrs>) -> Self {
-        let Some(names) = names else {
-            return Self::default();
+    fn listed(child: &ListedChild) -> Self {
+        let kind = Some((child.role.clone(), child.subrole.clone()));
+        let Some(names) = child.names.as_ref() else {
+            return Self {
+                kind,
+                ..Self::default()
+            };
         };
         Self {
+            kind,
             title: OnceCell::from(names.title.clone()),
             raw_description: OnceCell::from(names.description.clone()),
-            value: OnceCell::from(names.value.clone()),
+            value: names.value.clone().map(OnceCell::from).unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -4468,7 +4533,30 @@ impl AxQueryReads {
     }
 
     fn value(&self, ax: AXUIElementRef) -> Option<String> {
-        self.value.get_or_init(|| ax_value_string(ax)).clone()
+        self.value
+            .get_or_init(|| {
+                let valueless = self
+                    .kind
+                    .as_ref()
+                    .is_some_and(|(role, _)| VALUELESS_AX_ROLES.contains(&role.as_str()));
+                if xa11y_core::withhold_protected_content() && (valueless || self.may_be_secure(ax))
+                {
+                    return None;
+                }
+                ax_value_string(ax)
+            })
+            .clone()
+    }
+
+    /// [`may_be_secure_text_field`], from the listing's role where it read one.
+    fn may_be_secure(&self, ax: AXUIElementRef) -> bool {
+        match &self.kind {
+            Some((role, subrole)) => may_be_secure_text_field(ax, role, subrole.as_deref()),
+            None => {
+                let role = ax_string(ax, "AXRole").unwrap_or_default();
+                may_be_secure_text_field(ax, &role, ax_string(ax, "AXSubrole").as_deref())
+            }
+        }
     }
 
     fn raw_description(&self, ax: AXUIElementRef) -> Option<String> {
@@ -5001,14 +5089,20 @@ fn build_snapshot(
     }
 
     let body = move || -> Result<ElementData> {
-        let batched = BatchAttrs::fetch(element, children.is_some()).and_then(|batch| {
-            let attrs = ResolvedAttrs::from_batch(&batch)?;
-            if let Some(children) = children {
-                *children = borrowed_children(batch.vals[attr_idx::CHILDREN]);
-            }
-            Some(attrs)
-        });
-        let attrs = match batched {
+        // One message cannot ask for the value only where the element is no
+        // password field. So while protected content reads are off the value
+        // is left out here and read after the role is known, which costs a
+        // second message for each element that can have one.
+        let with_value = !xa11y_core::withhold_protected_content();
+        let batched =
+            BatchAttrs::fetch(element, children.is_some(), with_value).and_then(|batch| {
+                let attrs = ResolvedAttrs::from_batch(&batch)?;
+                if let Some(children) = children {
+                    *children = borrowed_children(batch.vals[attr_idx::CHILDREN]);
+                }
+                Some(attrs)
+            });
+        let mut attrs = match batched {
             Some(attrs) => attrs,
             // The batch call is an optimisation, not a requirement. When it
             // fails, or answers without a readable role, re-read the same
@@ -5019,8 +5113,13 @@ fn build_snapshot(
             // role-less element also lands here (its role slot holds an
             // error object too), paying the individual reads; that is rare,
             // and the cost buys telling it apart from an unreadable one.
-            None => ResolvedAttrs::from_individual(element)?,
+            None => ResolvedAttrs::from_individual(element, with_value)?,
         };
+        let content_withheld = !with_value
+            && may_be_secure_text_field(element, &attrs.role_str, attrs.subrole_str.as_deref());
+        if !with_value && !content_withheld && !VALUELESS_AX_ROLES.contains(&&*attrs.role_str) {
+            attrs.read_value(element);
+        }
 
         let role = map_ax_role(&attrs.role_str, attrs.subrole_str.as_deref());
         let semantics = document_semantics(&attrs, role);
@@ -5207,6 +5306,7 @@ fn build_snapshot(
             required: false,
             busy: false,
             password,
+            content_withheld,
         }
         .into();
 
@@ -5613,8 +5713,12 @@ impl MacOSProvider {
                     attrs.push("AXChildren");
                 }
                 let first_name = attrs.len();
+                let with_value = !xa11y_core::withhold_protected_content();
                 if listing.names {
-                    attrs.extend(["AXTitle", "AXDescription", "AXValue"]);
+                    attrs.extend(["AXTitle", "AXDescription"]);
+                    if with_value {
+                        attrs.push("AXValue");
+                    }
                 }
                 let (role, subrole) = BatchAttrs::<6>::fetch_prefix(ax.as_ptr(), &attrs)
                     .and_then(|batch| {
@@ -5625,7 +5729,7 @@ impl MacOSProvider {
                         names = listing.names.then(|| NameAttrs {
                             title: batch.string(first_name),
                             description: batch.string(first_name + 1),
-                            value: batch.value_at(first_name + 2),
+                            value: with_value.then(|| batch.value_at(first_name + 2)),
                         });
                         Some((role, batch.string(1)))
                     })
@@ -5743,7 +5847,7 @@ impl MacOSProvider {
                 let child = &listed.ax;
                 let child_role = map_ax_role(&listed.role, listed.subrole.as_deref());
 
-                let reads = AxQueryReads::listed(listed.names.as_ref());
+                let reads = AxQueryReads::listed(listed);
                 let mut next = path;
                 for (idx, simple) in clauses.iter().enumerate() {
                     let matches = |selector| {
@@ -5894,7 +5998,7 @@ impl MacOSProvider {
                 |(index, listed): (usize, &ListedChild)| -> Result<_> {
                     let child = &listed.ax;
                     let role = map_ax_role(&listed.role, listed.subrole.as_deref());
-                    let reads = AxQueryReads::listed(listed.names.as_ref());
+                    let reads = AxQueryReads::listed(listed);
                     let (next, hits) = query.visit(branch, index, |simple| {
                         matches_ax_with_role(
                             child.as_ptr(),
@@ -5944,7 +6048,7 @@ impl MacOSProvider {
         let children = Self::listed_children(ax, role, raw_role, name, listing, known)?;
         let search = |child: &ListedChild| -> Result<Option<T>> {
             let role = map_ax_role(&child.role, child.subrole.as_deref());
-            let reads = AxQueryReads::listed(child.names.as_ref());
+            let reads = AxQueryReads::listed(child);
             if clauses.iter().any(|simple| {
                 matches_ax_with_role(child.ax.as_ptr(), simple, role, &child.role, &reads, pid)
             }) {
@@ -6586,8 +6690,17 @@ impl Provider for MacOSProvider {
                 },
                 children.as_deref(),
             )?;
+            // Read with the listing, so this sends a message only while
+            // protected content reads are off.
+            let values: Vec<Option<String>> = listed
+                .par_iter()
+                .map(carry_deadline(|child: &ListedChild| {
+                    child.names.as_ref()?;
+                    AxQueryReads::listed(child).value(child.ax.as_ptr())
+                }))
+                .collect();
             let mut nodes = Vec::with_capacity(listed.len());
-            for child in listed {
+            for (child, value) in listed.into_iter().zip(values) {
                 let role = map_ax_role(&child.role, child.subrole.as_deref());
                 let projected = !matches!(role, Role::Window | Role::Dialog)
                     && !rich::has_table_api(role, &child.role);
@@ -6596,12 +6709,11 @@ impl Provider for MacOSProvider {
                         let name = accessible_name(
                             Some(role),
                             names.title,
-                            || names.value.clone(),
+                            || value.clone(),
                             || names.description,
                         );
-                        let value = names
-                            .value
-                            .filter(|_| !matches!(role, Role::CheckBox | Role::RadioButton));
+                        let value =
+                            value.filter(|_| !matches!(role, Role::CheckBox | Role::RadioButton));
                         // A traversal frame only. Full snapshots still use ElementParts.
                         let mut data = ElementData::for_role(role);
                         data.name = xa11y_core::text::strip_bidi_opt(name);
@@ -8762,7 +8874,7 @@ mod tests {
         // instead of answering an empty role that builds a ghost (tenet 1).
         // A null AXUIElementRef fails the underlying call with
         // kAXErrorInvalidUIElement.
-        let result = ResolvedAttrs::from_individual(std::ptr::null());
+        let result = ResolvedAttrs::from_individual(std::ptr::null(), true);
         assert!(
             matches!(result, Err(Error::Platform { .. })),
             "an unreadable role must propagate as a platform error"
@@ -9544,8 +9656,44 @@ mod tests {
 
     #[test]
     fn batch_attrs_returns_none_for_null_element() {
-        let result = BatchAttrs::fetch(std::ptr::null(), true);
+        let result = BatchAttrs::fetch(std::ptr::null(), true, true);
         assert!(result.is_none());
+    }
+
+    /// Leaving `AXValue` out of the batch moves the later attributes down a
+    /// slot; each must be read back from its own.
+    #[test]
+    fn a_batch_without_the_value_keeps_every_other_slot() {
+        // What the platform answers: every index but VALUE, in order.
+        let mut vals = [std::ptr::null(); attr_idx::COUNT];
+        let asked = (0..attr_idx::COUNT).filter(|i| *i != attr_idx::VALUE);
+        for (slot, attribute) in asked.enumerate() {
+            vals[slot] = (attribute + 1) as CFTypeRef;
+        }
+        open_slot(&mut vals, attr_idx::VALUE);
+        for (i, val) in vals.iter().enumerate() {
+            let expected = if i == attr_idx::VALUE { 0 } else { i + 1 };
+            assert_eq!(*val as usize, expected, "slot {i}");
+        }
+    }
+
+    /// Only roles and subroles that answer without a message are used here.
+    #[test]
+    fn a_secure_or_unread_field_counts_as_secure() {
+        let ax = std::ptr::null();
+        assert!(may_be_secure_text_field(ax, "AXSecureTextField", None));
+        assert!(may_be_secure_text_field(
+            ax,
+            "AXTextField",
+            Some("AXSecureTextField")
+        ));
+        assert!(may_be_secure_text_field(ax, "", None));
+        assert!(!may_be_secure_text_field(
+            ax,
+            "AXTextField",
+            Some("AXSearchField")
+        ));
+        assert!(!may_be_secure_text_field(ax, "AXStaticText", None));
     }
 
     #[test]
@@ -9558,9 +9706,9 @@ mod tests {
         assert!(batch.string(attr_idx::ROLE).is_none());
         assert!(batch.string(attr_idx::TITLE).is_none());
         assert!(batch.boolean(attr_idx::ENABLED).is_none());
-        assert!(batch.value_string().is_none());
-        assert!(batch.value_number().is_none());
-        assert!(batch.value_int().is_none());
+        assert!(cf_value_string(batch.vals[attr_idx::VALUE]).is_none());
+        assert!(cf_value_number(batch.vals[attr_idx::VALUE]).is_none());
+        assert!(cf_value_int(batch.vals[attr_idx::VALUE]).is_none());
         assert!(batch.position().is_none());
         assert!(batch.size().is_none());
         // Don't drop — _values_array is null so Drop is a no-op.

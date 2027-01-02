@@ -149,9 +149,10 @@ Roles not recognized by a platform map to `Unknown`.
 
 A password field keeps the `TextField` role and sets the `password` state
 instead: `AXSecureTextField` as the role or subrole on macOS, the
-`password text` role on Linux, and `IsPassword` on Windows. xa11y does not
-redact a password field's value or the text typed into it: the value is
-whatever the platform reports. On Windows, a password control may decline to
+`password text` role on Linux, and `IsPassword` on Windows. By default xa11y
+reads a password field like any other: the value is whatever the platform
+reports. To leave it unread, turn off
+[protected content reads](/reference/locator/#protected-content). On Windows, a password control may decline to
 report its value (a WPF `PasswordBox` does), and its `value` is then `None`.
 The Win32 edit control's provider reports a placeholder, `Access denied`, in
 place of the text, and xa11y passes that placeholder through.

@@ -1119,7 +1119,7 @@ reader_writer_pair_normalized! {
     /// - `enabled`: `true` (elements are enabled unless explicitly disabled)
     /// - `visible`: `true` (elements are visible unless explicitly hidden/offscreen)
     /// - `focused`, `active`, `focusable`, `modal`, `selected`, `editable`, `required`, `busy`,
-    ///   `password`: `false`
+    ///   `password`, `content_withheld`: `false`
     ///
     /// States that are inherently inapplicable use `Option`: `checked` is
     /// `None` for non-checkable elements, `expanded` is `None` for
@@ -1212,16 +1212,30 @@ reader_writer_pair_normalized! {
         /// Whether this is a password (secure text) field, whose contents the
         /// platform treats as secret. The role stays `TextField`, so existing
         /// `text_field` selectors keep matching; this flag is how a caller
-        /// tells the two apart. xa11y does not redact anything itself: a
-        /// caller that must keep a secret out of its logs checks this flag.
+        /// tells the two apart. xa11y reads the contents like any other
+        /// field's unless [`crate::set_protected_content_reads`] turns that
+        /// off.
         /// Platform mappings: `AXSecureTextField` as the role or subrole
         /// (macOS), the `PasswordText` role (AT-SPI), and `IsPassword` (UIA).
         #[serde(default)]
         pub password: bool,
+        /// Whether xa11y left this element's contents unread because protected
+        /// content reads are off (see [`crate::set_protected_content_reads`]).
+        /// Its `value` is then `None` whether or not the field is empty. Set on
+        /// password fields, and on elements whose kind could not be read, so
+        /// it can be `true` where `password` is `false`.
+        #[serde(default)]
+        pub content_withheld: bool,
     }
 }
 
 impl StateSet {
+    /// Whether the contents of an element in this state must be left unread
+    /// now. Judged from the snapshot, like every other check on a held element.
+    pub(crate) fn is_withheld_now(&self) -> bool {
+        (self.password || self.content_withheld) && crate::config::withhold_protected_content()
+    }
+
     /// Holds `hidden_reason` to its invariant: `None` when visible, and a
     /// reason when hidden. A hidden element whose writer gave no reason (an
     /// older serialized snapshot, which predates the field) reads
@@ -1256,6 +1270,7 @@ impl Default for StateSet {
             required: false,
             busy: false,
             password: false,
+            content_withheld: false,
         }
     }
 }

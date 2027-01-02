@@ -114,6 +114,7 @@ _STATE_DEFAULTS = {
     "required": False,
     "busy": False,
     "password": False,
+    "content_withheld": False,
 }
 
 ACTION_VERBS = (

@@ -1645,6 +1645,31 @@ def test_find_flags_a_password_entry(mcp, app_pid, app_name):
     assert "password" not in plain[0]["states"], plain[0]
 
 
+def test_the_environment_withholds_a_password(
+    entry_point, app_pid, app_name, monkeypatch
+):
+    """``XA11Y_PROTECTED_CONTENT_READS=0`` in the server's environment."""
+    if app_name not in PASSWORD_APPS:
+        pytest.skip(f"the {app_name} test app shows no password entry")
+    monkeypatch.setenv("XA11Y_PROTECTED_CONTENT_READS", "0")
+    session = McpSession(entry_point)
+    try:
+        session.request(
+            "init", "initialize", {"protocolVersion": LEGACY_VERSION, "capabilities": {}}
+        )
+        session.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        result = session.call_tool(
+            "find", {"pid": app_pid, "selector": 'text_field[content_withheld="true"]'}
+        )["result"]
+    finally:
+        session.kill()
+    assert result["isError"] is False, result["content"]
+    matches = result["structuredContent"]["matches"]
+    assert [m.get("name") for m in matches] == ["Password"], matches
+    assert matches[0]["states"]["content_withheld"] is True
+    assert "value" not in matches[0], matches[0]
+
+
 # Apps whose text field shows the hint "Type here..." as a platform
 # placeholder. UIA has no placeholder property, so Windows reports none.
 PLACEHOLDER_APPS = {"cocoa", "gtk", "tauri", "electron"}

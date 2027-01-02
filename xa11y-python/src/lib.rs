@@ -477,6 +477,7 @@ fn make_py_element(
             required: data.states.required,
             busy: data.states.busy,
             password: data.states.password,
+            content_withheld: data.states.content_withheld,
             minimized: data.states.minimized,
             maximized: data.states.maximized,
             fullscreen: data.states.fullscreen,
@@ -610,10 +611,14 @@ struct Element {
     #[pyo3(get)]
     busy: bool,
     /// Whether this is a password (secure text) field. The role stays
-    /// ``text_field``; xa11y redacts nothing, so a caller that must keep a
-    /// secret out of its logs checks this flag.
+    /// ``text_field``. Its contents are read like any other field's unless
+    /// ``set_protected_content_reads(False)`` is in effect.
     #[pyo3(get)]
     password: bool,
+    /// Whether the contents were left unread because protected content reads
+    /// are off. ``value`` is then ``None`` whether or not the field is empty.
+    #[pyo3(get)]
+    content_withheld: bool,
     /// Whether the window is minimized. ``None`` = unknown / not a window —
     /// a platform that cannot report the state says so rather than guessing.
     #[pyo3(get)]
@@ -3568,6 +3573,23 @@ fn get_default_timeout() -> PyResult<f64> {
     Ok(xa11y::default_timeout().map_err(to_py_err)?.as_secs_f64())
 }
 
+/// Allow or stop reads of protected content (password fields), process-wide.
+///
+/// ``True`` removes the objection made by an earlier ``False``; it does not
+/// override ``XA11Y_PROTECTED_CONTENT_READS=0``.
+#[pyfunction]
+fn set_protected_content_reads(enabled: bool) {
+    xa11y::set_protected_content_reads(enabled);
+}
+
+/// Whether xa11y may read protected content: ``True`` unless
+/// ``set_protected_content_reads(False)`` or
+/// ``XA11Y_PROTECTED_CONTENT_READS=0`` turns the reads off.
+#[pyfunction]
+fn get_protected_content_reads() -> PyResult<bool> {
+    xa11y::protected_content_reads().map_err(to_py_err)
+}
+
 // ── Module definition ───────────────────────────────────────────────────────
 
 #[pyfunction]
@@ -3587,6 +3609,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // the first auto-wait (tenet 1: no silent fallback to the built-in
     // default).
     xa11y::default_timeout().map_err(to_py_err)?;
+    // The same for XA11Y_PROTECTED_CONTENT_READS.
+    xa11y::protected_content_reads().map_err(to_py_err)?;
 
     m.add_class::<App>()?;
     m.add_class::<Element>()?;
@@ -3647,6 +3671,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(capabilities::capabilities, m)?)?;
     m.add_function(wrap_pyfunction!(set_default_timeout, m)?)?;
     m.add_function(wrap_pyfunction!(get_default_timeout, m)?)?;
+    m.add_function(wrap_pyfunction!(set_protected_content_reads, m)?)?;
+    m.add_function(wrap_pyfunction!(get_protected_content_reads, m)?)?;
 
     // Input simulation factory
     m.add_function(wrap_pyfunction!(input_sim, m)?)?;
