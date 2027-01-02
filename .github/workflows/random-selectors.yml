@@ -1,7 +1,7 @@
 name: Random selectors
 
-# Random selectors against random trees, through the Linux provider and a fake
-# application, with new cases every night. Pull requests run a few fixed ones
+# Random selectors against random trees, through a provider and an application
+# made for the test, with new cases every night. Pull requests run a few fixed ones
 # as part of the unit tests. A failure prints the seed that repeats it.
 #
 # It is separate from ci.yml for the reason strands-sdk-canary.yml gives: a
@@ -15,8 +15,7 @@ on:
       seed:
         description: First seed (default, the run number)
       trees:
-        description: How many trees, with 20 selectors each
-        default: "1000"
+        description: How many trees (default, 1000 on Linux and 500 on Windows)
 
 permissions:
   contents: read
@@ -24,6 +23,10 @@ permissions:
 concurrency:
   group: random-selectors
   cancel-in-progress: false
+
+env:
+  # Spread out, so that one night's trees are not the last night's.
+  XA11Y_RANDOM_SEED: ${{ inputs.seed || format('{0}0000', github.run_number) }}
 
 jobs:
   linux:
@@ -46,7 +49,20 @@ jobs:
 
       - name: Search random trees
         env:
-          # Spread out, so that one night's trees are not the last night's.
-          XA11Y_RANDOM_SEED: ${{ inputs.seed || format('{0}0000', github.run_number) }}
           XA11Y_RANDOM_TREES: ${{ inputs.trees || '1000' }}
         run: cargo test --locked --release -p xa11y-linux --lib random_selectors
+
+  windows:
+    name: Windows provider
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+
+      - name: Search random trees
+        env:
+          XA11Y_RANDOM_TREES: ${{ inputs.trees || '500' }}
+        run: cargo test --locked -p xa11y-windows --test random_trees

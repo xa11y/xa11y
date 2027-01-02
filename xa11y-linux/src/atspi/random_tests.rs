@@ -10,7 +10,7 @@
 //! `Element.tree()` returns, to search instead of a random tree.
 
 use super::*;
-use xa11y_core::random_trees::{RandomSelector, Rng, Tree};
+use xa11y_core::random_trees::{check_selectors, seeds, Rng, Tree};
 use xa11y_core::SelectorGroup;
 use zbus::zvariant::OwnedObjectPath;
 
@@ -195,7 +195,7 @@ fn check(
     selector: &str,
 ) -> std::result::Result<usize, String> {
     let group = SelectorGroup::parse(selector).expect("generated selectors are valid");
-    let expected = tree.expected(&group, xa11y_core::MAX_TREE_DEPTH);
+    let expected = tree.expected(0, &group, xa11y_core::MAX_TREE_DEPTH);
     let index_of = |element: &ElementData| -> usize {
         let path = element.stable_id.as_deref().expect("the object path");
         path.rsplit('/')
@@ -241,18 +241,9 @@ fn check(
     Ok(expected.len())
 }
 
-fn setting(name: &str, default: u64) -> u64 {
-    let value = std::env::var(name).ok().filter(|value| !value.is_empty());
-    value.map_or(default, |value| {
-        value
-            .parse()
-            .unwrap_or_else(|_| panic!("{name} must be a number, not {value:?}"))
-    })
-}
-
 /// Check 20 random selectors on one random tree, or on the captured tree that
 /// `XA11Y_RANDOM_TREE` names. Returns how many matched.
-fn check_seed(seed: u64) -> u64 {
+fn check_seed(seed: u64) -> usize {
     let mut rng = Rng::new(seed);
     let mut tree = match std::env::var("XA11Y_RANDOM_TREE") {
         Ok(file) => {
@@ -265,36 +256,19 @@ fn check_seed(seed: u64) -> u64 {
         }
     };
     let (_server, provider, root, calls) = serve(&mut tree);
-    let mut answered = 0;
-    for _ in 0..20 {
-        let selector = RandomSelector::new(&mut rng, &tree);
-        let check = |selector: &str| check(&tree, &provider, &root, &calls, selector);
-        match check(&selector.to_string()) {
-            Ok(found) => answered += u64::from(found > 0),
-            Err(problem) => {
-                let least = selector.clone().shrink(|s| check(s).is_err()).to_string();
-                let least_problem = check(&least).err().unwrap_or_default();
-                panic!(
-                    "{least}: {least_problem}\nfound as {selector}: {problem}\n\
-                     rerun with XA11Y_RANDOM_SEED={seed} XA11Y_RANDOM_TREES=1\n\
-                     children: {:?}",
-                    tree.children
-                )
-            }
-        }
-    }
-    answered
+    check_selectors(&mut rng, &tree, seed, 20, |selector| {
+        check(&tree, &provider, &root, &calls, selector)
+    })
 }
 
 #[test]
 fn random_selectors_match_the_contract_on_random_trees() {
-    let first = setting("XA11Y_RANDOM_SEED", 20_270_101);
-    let trees = setting("XA11Y_RANDOM_TREES", 12);
+    let seeds = seeds(12);
     let threads = 4;
-    let answered: u64 = std::thread::scope(|scope| {
-        let work = |thread| (first + thread..first + trees).step_by(threads as usize);
+    let answered: usize = std::thread::scope(|scope| {
+        let work = |thread| seeds.clone().skip(thread).step_by(threads);
         let running: Vec<_> = (0..threads)
-            .map(|thread| scope.spawn(move || work(thread).map(check_seed).sum::<u64>()))
+            .map(|thread| scope.spawn(move || work(thread).map(check_seed).sum::<usize>()))
             .collect();
         let finished = running.into_iter().map(|thread| thread.join());
         finished
@@ -302,7 +276,7 @@ fn random_selectors_match_the_contract_on_random_trees() {
             .sum()
     });
     assert!(
-        answered > trees * 4,
+        answered > seeds.count() * 4,
         "only {answered} selectors matched anything"
     );
 }
