@@ -432,6 +432,9 @@ Make the call at startup. Elements read earlier keep the values they hold. The
 setting does not cover screenshots, or a field that an app switches from a
 password field to an ordinary one to show its contents.
 
+xa11y relies on what the app reports. A custom password box that reports itself
+as an ordinary text field is read like one.
+
 Turning reads off adds platform calls, mostly on macOS and Windows, because the value can
 no longer be fetched together with the field's type. macOS makes one more call
 for each element that can have a value, and a second for a text field that
