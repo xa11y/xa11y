@@ -1,7 +1,8 @@
 """An event's target is a live handle (#817), on macOS and with UIA as it is on
 Linux: it compares equal to the queried element, navigates, and acts.
 
-Strict: these apps raise the events driven here reliably. The Rust integ suite
+Strict: each app is driven with an event it raises reliably. WinForms raises
+none when a checkbox is toggled, so its target is the status label's. The Rust integ suite
 covers the same with the AccessKit app on Linux and Windows, including the
 target of an element the app then removes (Windows).
 """
@@ -39,6 +40,10 @@ def _wait_checked(locator, want):
     locator.wait_until(lambda e: e is not None and e.checked == state, timeout=5.0)
 
 
+@pytest.mark.skipif(
+    APP == "winforms",
+    reason="WinForms raises no toggle event (see test_events.py)",
+)
 def test_a_target_is_the_queried_element_and_acts(app, app_config):
     name = app_config["checkbox_checked_name"]
     locator = app.locator(f'check_box[name="{name}"]')
@@ -59,6 +64,25 @@ def test_a_target_is_the_queried_element_and_acts(app, app_config):
         # Through the target: the action takes effect, and restores the app.
         target.press()
     _wait_checked(locator, was_on)
+
+
+@pytest.mark.skipif(APP != "winforms", reason="the other apps use the checkbox")
+def test_a_name_target_is_the_queried_element(app, app_config):
+    queried = app.locator('[name*="Status:"]').element()
+    submit = app.locator(f'button[name="{app_config["submit_button_name"]}"]')
+    with app.subscribe(kinds=["name_changed"]) as sub:
+        submit.element().perform_action("press")
+        event = sub.wait_for(
+            lambda e: e.target is not None and "Status:" in (e.target.name or ""),
+            timeout=5.0,
+        )
+    target = event.target
+    target.check_alive()
+    assert target.same_as(queried)
+    assert set(target.actions) == set(queried.actions)
+    parent = target.parent()
+    assert parent is not None
+    assert parent.same_as(queried.parent())
 
 
 @pytest.mark.skipif(
