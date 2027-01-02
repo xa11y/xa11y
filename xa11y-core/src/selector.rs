@@ -1050,6 +1050,7 @@ pub fn find_elements_in_tree(
     max_depth: Option<u32>,
 ) -> Result<Vec<ElementData>> {
     selector.validate()?;
+    let get_children_fn = skipping_removed(get_children_fn, root);
 
     let max_depth = max_depth.unwrap_or(crate::MAX_TREE_DEPTH);
 
@@ -1199,6 +1200,24 @@ impl SelectorGroup {
     }
 }
 
+/// Read a node that was removed since the walk listed it as having nothing
+/// below it. The root is the caller's own element, so its staleness is theirs
+/// to see, and so is an app that exited or a handle the provider dropped.
+#[doc(hidden)]
+pub fn skipping_removed(
+    get_children: impl Fn(Option<&ElementData>) -> Result<Vec<ElementData>>,
+    root: Option<&ElementData>,
+) -> impl Fn(Option<&ElementData>) -> Result<Vec<ElementData>> {
+    let root = root.map(|data| data.handle);
+    move |parent| match get_children(parent) {
+        Err(Error::ElementStale {
+            reason: crate::StaleReason::Removed,
+            ..
+        }) if parent.map(|data| data.handle) != root => Ok(Vec::new()),
+        children => children,
+    }
+}
+
 /// List each parent's children once however often a query asks for them.
 ///
 /// The first read supplies handles for the rest of the query, so a provider
@@ -1268,17 +1287,7 @@ where
 
     // Reusing fetched children is important on cross-process backends: a
     // comma group must not multiply UIA/AX/AT-SPI calls by its clause count.
-    let cached_children = reading_once(|parent| match get_children_fn(parent) {
-        // A node that went away since this walk listed it has nothing below
-        // it, as in the native resolvers. The root is the caller's own
-        // element, so its staleness is theirs to see.
-        Err(Error::ElementStale { .. })
-            if tail_nth && parent.map(|p| p.handle) != root.map(|r| r.handle) =>
-        {
-            Ok(Vec::new())
-        }
-        children => children,
-    });
+    let cached_children = reading_once(skipping_removed(get_children_fn, root));
     let cached_children = &cached_children;
 
     // One clause with a `:nth` past its first segment. Counting needs each
@@ -1405,6 +1414,7 @@ fn visit_flat_group(
     max_depth: Option<u32>,
     mut emit: impl FnMut(&ElementData),
 ) -> Result<usize> {
+    let get_children = skipping_removed(get_children, root);
     let applications_only = root.is_none()
         && group.clauses.iter().all(|clause| {
             matches!(
@@ -3729,27 +3739,53 @@ mod tests {
     }
 
     #[test]
-    fn a_node_that_goes_stale_under_a_tail_nth_has_no_children() {
+    fn a_node_removed_during_a_walk_has_no_children() {
+        use crate::StaleReason;
         let tree = group_fixture();
         let children = group_get_children(&tree);
-        let group = SelectorGroup::parse("dialog > button:nth(1)").unwrap();
-        let find = |root_stale: bool| {
-            find_elements_in_tree_group(
-                |parent| match parent {
-                    None if root_stale => Err(Error::stale(crate::StaleReason::Removed, "root")),
-                    Some(p) if p.role == Role::Toolbar => {
-                        Err(Error::stale(crate::StaleReason::Removed, "toolbar"))
-                    }
+        for selector in [
+            "button",
+            "button, dialog",
+            "button:nth(1), dialog",
+            "dialog > button",
+            "dialog button",
+            "toolbar > button, dialog > button",
+            "toolbar button, dialog > button",
+            "dialog > button:nth(1)",
+            "* > button",
+        ] {
+            let group = SelectorGroup::parse(selector).unwrap();
+            let run = |root_stale: bool, reason: StaleReason| {
+                let read = |parent: Option<&ElementData>| match parent {
+                    None if root_stale => Err(Error::stale(reason, "root")),
+                    Some(p) if p.role == Role::Toolbar => Err(Error::stale(reason, "toolbar")),
                     _ => children(parent),
-                },
-                None,
-                &group,
-                None,
-                None,
-            )
-        };
-        assert_eq!(names(&find(false).unwrap()), ["Cancel"]);
-        assert!(matches!(find(true), Err(Error::ElementStale { .. })));
+                };
+                let found = find_elements_in_tree_group(read, None, &group, None, None);
+                let count = count_elements_in_tree_group(read, None, &group, None, None);
+                assert_eq!(
+                    found.as_ref().ok().map(Vec::len),
+                    count.ok(),
+                    "{selector} {reason:?}"
+                );
+                found
+            };
+            let found = run(false, StaleReason::Removed).unwrap();
+            assert!(
+                names(&found).iter().any(|name| name == "Cancel"),
+                "{selector}"
+            );
+            for (root_stale, reason) in [
+                (true, StaleReason::Removed),
+                (false, StaleReason::Evicted),
+                (false, StaleReason::ProcessExited),
+            ] {
+                assert!(
+                    matches!(run(root_stale, reason), Err(Error::ElementStale { .. })),
+                    "{selector} {reason:?}"
+                );
+            }
+        }
     }
 
     // ── find_elements_in_tree_group — additional matching cases ────────────

@@ -76,7 +76,15 @@ impl<'a> Descendant<'a> {
         if depth > self.max && self.anchor(depth).is_none() {
             return Ok(hits);
         }
-        for child in children(Some(parent))? {
+        let listed = match children(Some(parent)) {
+            // As `selector::skipping_removed`. Depth 0 is the caller's root.
+            Err(crate::Error::ElementStale {
+                reason: crate::StaleReason::Removed,
+                ..
+            }) if depth > 0 => Vec::new(),
+            listed => listed?,
+        };
+        for child in listed {
             let mut below = self;
             if depth <= self.max && crate::selector::matches_simple(&child, self.head) {
                 below = self.anchored(depth);
@@ -145,6 +153,37 @@ fn descendant_budgets_are_local_to_each_branch() {
         "group button link",
     ] {
         assert!(Descendant::compile(&SelectorGroup::parse(selector).unwrap(), 1).is_none());
+    }
+}
+
+#[test]
+fn a_node_removed_during_the_one_walk_has_no_children() {
+    use crate::{ElementData, Error, Role, StaleReason};
+    let group = SelectorGroup::parse("group button").unwrap();
+    let node = |role, handle| {
+        let mut data = ElementData::for_role(role);
+        data.handle = handle;
+        data
+    };
+    let find = |stale: u64, reason| {
+        Descendant::compile(&group, 5)
+            .unwrap()
+            .resolve(&node(Role::Window, 1), |parent| {
+                match parent.unwrap().handle {
+                    handle if handle == stale => Err(Error::stale(reason, "node")),
+                    1 => Ok(vec![node(Role::Group, 2)]),
+                    2 => Ok(vec![node(Role::List, 3), node(Role::Button, 4)]),
+                    _ => Ok(vec![]),
+                }
+            })
+    };
+    let found = find(3, StaleReason::Removed).unwrap();
+    assert_eq!(found.iter().map(|d| d.handle).collect::<Vec<_>>(), [4]);
+    for (stale, reason) in [(1, StaleReason::Removed), (3, StaleReason::Evicted)] {
+        assert!(matches!(
+            find(stale, reason),
+            Err(Error::ElementStale { .. })
+        ));
     }
 }
 
