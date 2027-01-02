@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use xa11y_core::handle_cache::{BoundedHandleCache, MAX_CACHED_ELEMENTS};
+use xa11y_core::handle_cache::{BoundedHandleCache, EventTargets, MAX_CACHED_ELEMENTS};
 use xa11y_core::path_query::{Branch, Hit, PathQuery};
 use xa11y_core::query_plan::{plan_query, ExecutionPlan, Query, QueryOutput, ReadStrategy};
 
@@ -4743,6 +4743,9 @@ pub struct MacOSProvider {
     /// `xa11y_core::handle_cache`), so a long session cannot grow it without
     /// limit; an evicted handle fails as `ElementStale` (`evicted`).
     handle_cache: Mutex<BoundedHandleCache<AXElement>>,
+    /// The elements behind event targets, shared with every subscription.
+    /// Their handles come from [`NEXT_HANDLE`] too.
+    event_targets: EventTargets<AXElement>,
 }
 
 /// Holds a shell-probe messaging-timeout bound, releasing it on drop.
@@ -4817,6 +4820,7 @@ impl MacOSProvider {
 
         Ok(Self {
             handle_cache: Mutex::new(BoundedHandleCache::new(MAX_CACHED_ELEMENTS)),
+            event_targets: EventTargets::new(),
         })
     }
 
@@ -4903,13 +4907,16 @@ impl MacOSProvider {
         handle
     }
 
-    /// Look up a cached AXElement by handle.
+    /// Look up the AXElement of a handle a query or an event minted.
     fn get_cached(&self, handle: u64) -> Result<AXElement> {
-        self.handle_cache
+        let queried = self
+            .handle_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&handle)
-            .cloned()
+            .cloned();
+        queried
+            .or_else(|| self.event_targets.get(handle))
             .ok_or(Error::stale(
                 xa11y_core::StaleReason::Evicted,
                 format!("handle:{}", handle),
@@ -4948,8 +4955,8 @@ fn validate_count_hit(ax: &AXElement, pid: Option<u32>) -> Result<()> {
 /// Build a snapshot `ElementData` from a raw `AXUIElementRef` without touching
 /// the provider's handle cache. `handle` is stored verbatim — callers that
 /// want the snapshot to be navigable later must supply one from
-/// `MacOSProvider::cache_element`. For read-only snapshots (e.g. event
-/// targets), pass `0`.
+/// `MacOSProvider::cache_element`, or set it once they have one. Pass `0`
+/// until then.
 fn build_snapshot_data(
     element: AXUIElementRef,
     pid: Option<u32>,
@@ -7683,6 +7690,9 @@ struct ObserverContext {
     app_name: String,
     app_pid: u32,
     plan: NotificationPlan,
+    /// The subscribing provider's table, where each delivered target's
+    /// element is registered.
+    targets: EventTargets<AXElement>,
     /// Set by the subscription's close. A callback that sees it returns
     /// without reading anything, so a close waits for at most the one
     /// callback already running.
@@ -7841,7 +7851,7 @@ fn handle_ax_notification(
     // delivers the event (the target is honestly unknown — the documented
     // `None` case), with the error diagnosed on stderr rather than silently
     // dropped (tenet 1).
-    let target = if element.is_null() {
+    let mut target = if element.is_null() {
         None
     } else {
         match build_snapshot_data(element, Some(ctx.app_pid), 0) {
@@ -7885,6 +7895,15 @@ fn handle_ax_notification(
                 EventKind::NameChanged
             }
         };
+        // The first event delivered makes the target a live handle, which the
+        // notification's other events share. Retaining the element sends the
+        // application nothing.
+        if let Some(target) = target.as_mut().filter(|t| t.handle == 0) {
+            let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+            ctx.targets
+                .register(handle, AXElement::from_borrowed(element));
+            target.handle = handle;
+        }
         let event: Event = EventParts {
             announcement: (kind == EventKind::Announcement)
                 .then(|| announcement.clone())
@@ -7991,6 +8010,7 @@ impl MacOSProvider {
             app_name,
             app_pid: pid as u32,
             plan,
+            targets: self.event_targets.clone(),
             closing: std::sync::atomic::AtomicBool::new(false),
         });
         let ctx_ptr = Box::into_raw(ctx) as *mut c_void;
@@ -9800,6 +9820,7 @@ mod tests {
                 app_name: app.name.clone().unwrap_or_default(),
                 app_pid: app.pid.expect("test app PID"),
                 plan: NotificationPlan::for_kinds(kinds),
+                targets: provider.event_targets.clone(),
                 closing: std::sync::atomic::AtomicBool::new(false),
             };
             ax_counters::reset_all();
@@ -9817,7 +9838,9 @@ mod tests {
         let (event, all_calls, all_snapshots) = run(None);
         let event = event.expect("all-kinds callback delivers the slider");
         assert_eq!(event.kind, EventKind::ValueChanged);
-        assert!(event.target.is_some());
+        let target = event.target.expect("slider target");
+        assert!(provider.identity(&target).unwrap() == provider.identity(&slider).unwrap());
+        assert_eq!(provider.event_targets.len(), 1);
         assert!(all_snapshots > 0);
         // AXValueChanged is still registered for state_changed, because a
         // checkbox can use it. A slider cannot emit that kind.
@@ -9825,6 +9848,11 @@ mod tests {
         assert!(event.is_none());
         assert_eq!(filtered_snapshots, 0);
         assert!(filtered_calls < all_calls);
+        assert_eq!(
+            provider.event_targets.len(),
+            1,
+            "an undelivered event registers no target"
+        );
         eprintln!("slider callback: {all_calls}→{filtered_calls} AX calls, {all_snapshots}→{filtered_snapshots} snapshot batches");
     }
 
