@@ -5469,6 +5469,10 @@ impl Provider for WindowsProvider {
             return Ok(None);
         }
         let uia = self.get_cached(element.handle)?;
+        // UI Automation can answer `GetParentElement` for an element whose
+        // provider is gone (a removed Qt list row), so success does not show
+        // that the element is there. A property read does.
+        uia_call(|| unsafe { uia.CurrentControlType() }).map_err(|e| stale_if_gone(element, e))?;
         // `GetParentElement` reports "no parent" as S_OK with a null
         // element, which windows-rs surfaces as an error whose code is
         // S_OK. Only that is "no parent"; a failed HRESULT propagates
@@ -5483,7 +5487,8 @@ impl Provider for WindowsProvider {
                 format!("GetParentElement of {what} failed: {e}"),
             )),
         };
-        let Some(parent) = parent_of(&uia, "the element")? else {
+        let parent = parent_of(&uia, "the element").map_err(|e| stale_if_gone(element, e))?;
+        let Some(parent) = parent else {
             return Ok(None);
         };
         // A parent with no parent of its own is the desktop root.
