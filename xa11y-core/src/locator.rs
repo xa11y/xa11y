@@ -1811,8 +1811,8 @@ impl Locator {
         if !self.root_pinned || !matches!(state, ElementState::Detached | ElementState::Hidden) {
             return poll(self);
         }
-        // A search also fails as stale when some other node went away under
-        // the root, so only the root's own check says that the root is gone.
+        // A search also fails as stale when the provider lost some other
+        // node's handle, so only the root's own check says that the root is gone.
         let loss = Arc::new(OnceLock::new());
         let mut watched = self.clone();
         watched.root_loss = Some(Arc::clone(&loss));

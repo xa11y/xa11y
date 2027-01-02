@@ -980,7 +980,13 @@ impl MacOSProvider {
     /// one `AXRole` read, on the failure path only.
     pub(super) fn rich_stale(&self, element: &ElementData, err: Error) -> Error {
         match &err {
-            Error::Platform { code, .. } if *code == i64::from(AX_ERROR_INVALID_UI_ELEMENT) => {
+            // AppKit also answers `kAXErrorIllegalArgument` for a removed
+            // element. Here it can mean a bad index too: `revalidate` decides.
+            Error::Platform { code, .. }
+                if [AX_ERROR_INVALID_UI_ELEMENT, AX_ERROR_ILLEGAL_ARGUMENT]
+                    .map(i64::from)
+                    .contains(code) =>
+            {
                 match self.revalidate(element) {
                     Err(stale @ Error::ElementStale { .. }) => stale,
                     // The subject still answers (or could not be asked): the

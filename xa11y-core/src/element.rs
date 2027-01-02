@@ -2218,18 +2218,24 @@ mod tests {
 
     #[test]
     fn a_stale_node_inside_a_live_element_is_not_absence() {
-        let provider = build_provider();
-        let toolbar = find_element(&provider, "toolbar");
-        provider.fail_children("Back", Error::stale(StaleReason::Removed, "Back"));
-        let forward = toolbar.locator(r#"button[name="Forward"]"#);
-        for result in [
-            forward.wait_detached(Duration::from_millis(300)),
-            forward.wait_hidden(Duration::from_millis(300)),
-        ] {
-            assert!(
-                matches!(result, Err(Error::ElementStale { .. })),
-                "Forward is still there: {result:?}"
-            );
+        for reason in [StaleReason::Removed, StaleReason::Evicted] {
+            let provider = build_provider();
+            let toolbar = find_element(&provider, "toolbar");
+            provider.fail_children("Back", Error::stale(reason, "Back"));
+            let forward = toolbar.locator(r#"button[name="Forward"]"#);
+            for result in [
+                forward.wait_detached(Duration::from_millis(300)),
+                forward.wait_hidden(Duration::from_millis(300)),
+            ] {
+                // A removed node is skipped, so the wait goes on seeing
+                // Forward. A lost handle fails the search itself.
+                let expected = match result {
+                    Err(Error::Timeout { .. }) => reason == StaleReason::Removed,
+                    Err(Error::ElementStale { .. }) => reason == StaleReason::Evicted,
+                    _ => false,
+                };
+                assert!(expected, "Forward is still there, {reason}: {result:?}");
+            }
         }
     }
 

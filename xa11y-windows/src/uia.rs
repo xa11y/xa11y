@@ -777,24 +777,35 @@ impl WindowsProvider {
         let elements: Vec<IUIAutomationElement> = (0..count)
             .map(|i| uia_get(subtree, i))
             .collect::<Result<_>>()?;
-        let overflows: Vec<bool> = elements
-            .iter()
-            .map(|el| Ok(cached_viewport(dpi, el)?.is_some()))
-            .collect::<Result<_>>()?;
+        // An entry that went away during the fetch has its failure cached.
+        let Some(overflows) = live_snapshot(
+            elements
+                .iter()
+                .map(|el| Ok(cached_viewport(dpi, el)?.is_some()))
+                .collect::<Result<Vec<bool>>>(),
+        )?
+        else {
+            return Ok(None);
+        };
         if base.rect.is_none() && !overflows.iter().any(|&o| o) {
             // Nothing clips, so popups have nothing to reset.
             return Ok(Some(vec![base; len]));
         }
         let root_hwnd = cached_own_hwnd(&fresh_root)?;
-        let is_popup: Vec<bool> = elements
-            .iter()
-            .map(|el| {
-                Ok(cached_own_hwnd(el)?.is_some_and(|h| {
-                    // The root's own reset is already in `base`.
-                    Some(h) != root_hwnd && resets_clip(h)
-                }))
-            })
-            .collect::<Result<_>>()?;
+        let Some(is_popup) = live_snapshot(
+            elements
+                .iter()
+                .map(|el| {
+                    Ok(cached_own_hwnd(el)?.is_some_and(|h| {
+                        // The root's own reset is already in `base`.
+                        Some(h) != root_hwnd && resets_clip(h)
+                    }))
+                })
+                .collect::<Result<Vec<bool>>>(),
+        )?
+        else {
+            return Ok(None);
+        };
         let mut clips = vec![base; len];
         let true_cond = uia_call(|| unsafe { self.automation.CreateTrueCondition() })?;
         for j in 0..len {
@@ -1541,7 +1552,7 @@ impl WindowsProvider {
         };
         let from_subtree = cached_parent.is_some();
         let children = if let Some(cached) = cached_parent {
-            cached_children(&cached)?
+            cached_children(&cached).map_err(|error| stale_if_gone(parent, error))?
         } else {
             self.uia_children_requested(&element, &properties.request)
                 .map_err(|error| stale_if_gone(parent, error))?
@@ -4203,7 +4214,9 @@ const WHOLE_WINDOW_LEVELS: usize = 32;
 fn is_packet_root(data: &ElementData, element: &IUIAutomationElement) -> Result<bool> {
     Ok(matches!(data.role, Role::Window | Role::Dialog)
         && packet_framework(data)
-        && cached_own_hwnd(element)?.is_some())
+        && cached_own_hwnd(element)
+            .map_err(|error| stale_if_gone(data, error))?
+            .is_some())
 }
 
 /// The hash only ranks legal plans; it never selects any elements.
@@ -5469,6 +5482,10 @@ impl Provider for WindowsProvider {
             return Ok(None);
         }
         let uia = self.get_cached(element.handle)?;
+        // UI Automation can answer `GetParentElement` for an element whose
+        // provider is gone (a removed Qt list row), so success does not show
+        // that the element is there. A property read does.
+        uia_call(|| unsafe { uia.CurrentControlType() }).map_err(|e| stale_if_gone(element, e))?;
         // `GetParentElement` reports "no parent" as S_OK with a null
         // element, which windows-rs surfaces as an error whose code is
         // S_OK. Only that is "no parent"; a failed HRESULT propagates
@@ -5483,7 +5500,8 @@ impl Provider for WindowsProvider {
                 format!("GetParentElement of {what} failed: {e}"),
             )),
         };
-        let Some(parent) = parent_of(&uia, "the element")? else {
+        let parent = parent_of(&uia, "the element").map_err(|e| stale_if_gone(element, e))?;
+        let Some(parent) = parent else {
             return Ok(None);
         };
         // A parent with no parent of its own is the desktop root.
@@ -5985,7 +6003,10 @@ impl Provider for WindowsProvider {
         // UIA identity (issue #571).
         let walk = CanonicalWalk::new(self);
         // Candidates can nest, and would each search the same elements.
-        let children = xa11y_core::selector::reading_once(|el| walk.children(el));
+        let children = xa11y_core::selector::reading_once(xa11y_core::selector::skipping_removed(
+            |el| walk.children(el),
+            None,
+        ));
         for segment in segments {
             let mut next_candidates = Vec::new();
             for candidate in &candidates {
@@ -6443,7 +6464,10 @@ impl Provider for WindowsProvider {
         let mut nested_minimized = false;
         if !root_minimized {
             for i in 0..count {
-                if cached_own_hwnd(&uia_get(&subtree, i)?)?.is_some_and(hwnd_in_minimized_window) {
+                // One that went away during the fetch has its failure cached.
+                // The walk below leaves it out.
+                let own = live_snapshot(cached_own_hwnd(&uia_get(&subtree, i)?))?.flatten();
+                if own.is_some_and(hwnd_in_minimized_window) {
                     nested_minimized = true;
                     break;
                 }
