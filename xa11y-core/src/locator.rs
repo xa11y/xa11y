@@ -1796,11 +1796,27 @@ impl Locator {
     ) -> Result<Option<Element>> {
         let result = self.poll_until(|element| state.is_met(element), timeout, state_label(state));
         match (state, result) {
-            (
-                ElementState::Detached | ElementState::Hidden,
-                Err(Error::ElementStale { reason, .. }),
-            ) if self.root_pinned && root_is_gone(reason) => Ok(None),
+            (ElementState::Detached | ElementState::Hidden, Err(Error::ElementStale { .. }))
+                if self.pinned_root_is_gone()? =>
+            {
+                Ok(None)
+            }
             (_, result) => result,
+        }
+    }
+
+    /// Whether this locator searches one element and that element is gone.
+    ///
+    /// Asked of the root itself: a search also fails as stale when some other
+    /// node went away under it, which says nothing about the root.
+    fn pinned_root_is_gone(&self) -> Result<bool> {
+        let Some(root) = self.root.as_ref().filter(|_| self.root_pinned) else {
+            return Ok(false);
+        };
+        match self.provider.revalidate(root) {
+            Ok(()) => Ok(false),
+            Err(Error::ElementStale { reason, .. }) => Ok(root_is_gone(reason)),
+            Err(e) => Err(e),
         }
     }
 

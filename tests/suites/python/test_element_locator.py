@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -50,13 +51,16 @@ def _dead(element):
     return False
 
 
-def test_wait_inside_an_element_then_lose_it(app, app_config):
+def test_wait_inside_an_element_then_lose_it(app, app_config, app_name):
     add, remove = (
         app_config.get("add_item_button_name"),
         app_config.get("remove_item_button_name"),
     )
     if not add or not remove:
         pytest.skip("this app has no items to add and remove")
+    if app_name == "qt" and sys.platform == "darwin":
+        # The same gap 02_actions.test.js documents.
+        pytest.skip("Qt on macOS can bring rebuilt list rows back without names")
     window = app.locator(f'button[name="{add}"]').element()
     while window.role != "window":
         window = window.parent()

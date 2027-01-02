@@ -347,6 +347,8 @@ that the node is still the one captured. When it isn't:
 | `wait_detached()`, `wait_hidden()` | Succeeds if the `reason` is `removed`, `process_exited` or `process_restarted`. Raises `ElementStale` for `identity_changed` and `evicted`, which don't prove that the node is gone. |
 
 `exists()` returns `False` only when the element is live and holds no match.
+Some toolkits keep a removed node answering for a while, and it counts as live
+until the platform reports it gone.
 
 A virtualized list can reuse one node for another record as it scrolls. The
 node is still live, so the locator then searches the new record.

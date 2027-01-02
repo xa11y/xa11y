@@ -2458,7 +2458,7 @@ impl LinuxProvider {
     /// anything (issue #491). Its parent stops counting it at once, so that is
     /// the check, at constant cost whatever the number of siblings:
     /// `GetIndexInParent`, then the parent's `GetChildAtIndex` at that index
-    /// must be this object. A parent that `MANAGES_DESCENDANTS` (large tables
+    /// must be this object, within a few tries. A parent that `MANAGES_DESCENDANTS` (large tables
     /// and tree views) does not keep its children as live objects, so there
     /// only the object's own `DEFUNCT` state is consulted.
     ///
@@ -2488,6 +2488,7 @@ impl LinuxProvider {
     fn ensure_attached(&self, aref: &AccessibleRef) -> Result<()> {
         const DEFUNCT: u64 = 1 << 6;
         const MANAGES_DESCENDANTS: u64 = 1 << 31;
+        const ATTACH_ATTEMPTS: usize = 3;
         let stale = || {
             Error::stale(
                 xa11y_core::StaleReason::Removed,
@@ -2524,29 +2525,33 @@ impl LinuxProvider {
                 _ => Err(stale()),
             };
         }
-        let Some(index) = self.attach_call::<i32>(aref, "GetIndexInParent", ())? else {
-            return Err(stale());
-        };
-        if index < 0 {
-            // Live objects report -1 on some toolkits (Qt's popup menus and
-            // their items), so -1 alone is not removal.
-            return own_state_decides();
+        // A sibling added, removed or moved between the two calls shifts the
+        // index, so a live object can miss its own slot. A detached one
+        // misses every time, so only repeated misses are removal: a caller
+        // that holds this one element (`Element::locator`) cannot re-resolve
+        // it after a wrong answer.
+        for _ in 0..ATTACH_ATTEMPTS {
+            let Some(index) = self.attach_call::<i32>(aref, "GetIndexInParent", ())? else {
+                return Err(stale());
+            };
+            if index < 0 {
+                // Live objects report -1 on some toolkits (Qt's popup menus
+                // and their items), so -1 alone is not removal.
+                return own_state_decides();
+            }
+            let Some((bus, path)) = self.attach_call::<(String, zbus::zvariant::OwnedObjectPath)>(
+                &parent,
+                "GetChildAtIndex",
+                (index,),
+            )?
+            else {
+                return Err(stale());
+            };
+            if bus == aref.bus_name && path.as_str() == aref.path {
+                return Ok(());
+            }
         }
-        let Some((bus, path)) = self.attach_call::<(String, zbus::zvariant::OwnedObjectPath)>(
-            &parent,
-            "GetChildAtIndex",
-            (index,),
-        )?
-        else {
-            return Err(stale());
-        };
-        // A sibling inserted between the two calls can shift the index and
-        // make this a spurious stale; a locator re-resolves and retries.
-        if bus == aref.bus_name && path.as_str() == aref.path {
-            Ok(())
-        } else {
-            Err(stale())
-        }
+        Err(stale())
     }
 
     /// The top-level windows of `app` that report `ACTIVE`, counting every
@@ -7526,6 +7531,8 @@ mod tests {
         children: Vec<&'static str>,
         /// What `GetIndexInParent` answers: -1 for GTK 3's detached zombie.
         index: i32,
+        /// Answered once before `index`: a sibling moved after the read.
+        outdated_index: Option<i32>,
         state: u64,
     }
 
@@ -7535,8 +7542,8 @@ mod tests {
             panic!("ensure_attached must not enumerate the siblings");
         }
 
-        fn get_index_in_parent(&self) -> i32 {
-            self.index
+        fn get_index_in_parent(&mut self) -> i32 {
+            self.outdated_index.take().unwrap_or(self.index)
         }
 
         fn get_child_at_index(
@@ -7595,6 +7602,7 @@ mod tests {
                 parent,
                 children,
                 index,
+                outdated_index: None,
                 state,
             };
             let action = |calls: &std::sync::Arc<_>| CountingAction(std::sync::Arc::clone(calls));
@@ -7602,12 +7610,24 @@ mod tests {
                 .server(zbus::Guid::generate())
                 .expect("server GUID")
                 .p2p()
-                .serve_at("/panel", peer("/org/a11y/atspi/null", vec!["/live"], 0, 0))
+                .serve_at(
+                    "/panel",
+                    peer("/org/a11y/atspi/null", vec!["/live", "/shifted"], 0, 0),
+                )
                 .expect("panel")
                 .serve_at("/live", peer("/panel", vec![], 0, 0))
                 .expect("live")
                 .serve_at("/live", action(&server_calls))
                 .expect("live action")
+                // A sibling was inserted above it after its index was read.
+                .serve_at(
+                    "/shifted",
+                    AttachPeer {
+                        outdated_index: Some(0),
+                        ..peer("/panel", vec![], 1, 0)
+                    },
+                )
+                .expect("shifted")
                 // Still answers, still names its parent, index -1, and
                 // reports the empty state set of a destroyed widget.
                 .serve_at("/zombie", peer("/panel", vec![], -1, 0))
@@ -7709,6 +7729,9 @@ mod tests {
             .do_atspi_action_by_index(&at("/live"), 0)
             .expect("an attached object acts");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        provider
+            .ensure_attached(&at("/shifted"))
+            .expect("an object whose index moved during the check is attached");
 
         let err = provider
             .do_atspi_action_by_index(&at("/zombie"), 0)

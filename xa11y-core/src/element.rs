@@ -2217,6 +2217,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_node_inside_a_live_element_is_not_absence() {
+        let provider = build_provider();
+        let toolbar = find_element(&provider, "toolbar");
+        provider.fail_children("Back", Error::stale(StaleReason::Removed, "Back"));
+        let forward = toolbar.locator(r#"button[name="Forward"]"#);
+        for result in [
+            forward.wait_detached(Duration::from_millis(300)),
+            forward.wait_hidden(Duration::from_millis(300)),
+        ] {
+            assert!(
+                matches!(result, Err(Error::ElementStale { .. })),
+                "Forward is still there: {result:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_element_removed_during_a_wait_ends_the_wait() {
         let provider = build_provider();
         let toolbar = find_element(&provider, "toolbar");
