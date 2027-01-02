@@ -782,7 +782,10 @@ def test_find_refuses_a_ref_beside_a_target(mcp):
 
 def test_find_with_a_ref_searches_inside_that_element(mcp, app_pid):
     """`find` with a `ref` is the MCP form of `Element.locator` (#804)."""
-    tree = mcp.call_tool("tree", {"pid": app_pid, "max_nodes": 300})["result"]
+    # Deeper than the default: Electron on macOS nests its first button below it.
+    tree = mcp.call_tool("tree", {"pid": app_pid, "max_depth": 40, "max_nodes": 300})[
+        "result"
+    ]
     assert not tree["isError"], tree
 
     def count(node, role):

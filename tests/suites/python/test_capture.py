@@ -44,7 +44,17 @@ def test_every_way_of_reading_finds_the_same_nodes(app):
 
     def walk(element):
         children = [walk(child) for child in element.children()]
-        return (element.role, element.name, element.value, children)
+        # The description is only for the two-walk check below. A widget that
+        # the app replaces with a like one between the walks (the GTK app's
+        # "Rebuild" counts its rebuilds there) differs in nothing else, and a
+        # read in between can rightly miss it.
+        return (
+            element.role,
+            element.name,
+            element.value,
+            children,
+            element.description,
+        )
 
     def shape(node):
         children = [shape(child) for child in node["children"]]
