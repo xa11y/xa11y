@@ -51,6 +51,22 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn action_toggle_and_press_click_only_switch() {
+        let selector = "switch[name='Enable feature']";
+        let switch = h::one(&h::app_root(), selector);
+        assert_eq!(switch.actions, ["press"]);
+        assert_eq!(switch.states.checked, Some(Toggled::Off));
+
+        let on = h::one(&h::act(&switch, "toggle"), selector);
+        assert_eq!(on.states.checked, Some(Toggled::On));
+
+        let off = h::one(&h::act(&on, "press"), selector);
+        assert_eq!(off.states.checked, Some(Toggled::Off));
+    }
+
     #[test]
     #[ignore]
     fn action_toggle_checkbox() {

@@ -2362,6 +2362,7 @@ impl LinuxProvider {
         const FOCUSED: u64 = 1 << 12;
         const ICONIFIED: u64 = 1 << 15;
         const MODAL: u64 = 1 << 16;
+        const PRESSED: u64 = 1 << 20;
         const SELECTED: u64 = 1 << 23;
         const SENSITIVE: u64 = 1 << 24;
         const INDETERMINATE: u64 = 1 << 32;
@@ -2370,11 +2371,12 @@ impl LinuxProvider {
         let enabled = (bits & ENABLED) != 0 || (bits & SENSITIVE) != 0;
         let visible = atspi_visible(bits);
 
+        // AccessKit ToggleButtons expose their latched state as PRESSED.
         let checked = match role {
             Role::CheckBox | Role::RadioButton | Role::MenuItem | Role::Switch => {
                 if (bits & INDETERMINATE) != 0 {
                     Some(Toggled::Mixed)
-                } else if (bits & CHECKED) != 0 {
+                } else if bits & CHECKED != 0 || (role == Role::Switch && bits & PRESSED != 0) {
                     Some(Toggled::On)
                 } else {
                     Some(Toggled::Off)
@@ -4940,6 +4942,7 @@ pub(crate) fn role_has_actions(role: Role) -> bool {
         role,
         Role::Button
             | Role::CheckBox
+            | Role::Switch
             | Role::RadioButton
             | Role::MenuItem
             | Role::Link
@@ -6872,6 +6875,24 @@ mod tests {
             refine_menu_role(Role::MenuItem, &["press".to_string()]),
             Role::MenuItem
         );
+    }
+
+    #[test]
+    fn pressed_is_a_checked_state_only_for_switches() {
+        let checked = |role, bits| LinuxProvider::decode_states(bits, true, role, false).checked;
+        let pressed = 1_u64 << 20;
+        let indeterminate = 1_u64 << 32;
+        let checked_bit = 1_u64 << 4;
+
+        assert_eq!(checked(Role::Switch, pressed), Some(Toggled::On));
+        assert_eq!(checked(Role::Switch, checked_bit), Some(Toggled::On));
+        assert_eq!(
+            checked(Role::Switch, pressed | indeterminate),
+            Some(Toggled::Mixed)
+        );
+        assert_eq!(checked(Role::Button, pressed), None);
+        assert_eq!(checked(Role::CheckBox, pressed), Some(Toggled::Off));
+        assert_eq!(checked(Role::CheckBox, checked_bit), Some(Toggled::On));
     }
 
     #[test]

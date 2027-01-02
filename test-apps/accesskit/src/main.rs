@@ -161,6 +161,7 @@ const SECOND_DUPLICATE: NodeId = NodeId(89);
 const REPLACEMENT_DUPLICATE: NodeId = NodeId(90);
 const MUTATE_DUPLICATES: NodeId = NodeId(91);
 const DUPLICATE_COUNTS: NodeId = NodeId(92);
+const FEATURE_SWITCH: NodeId = NodeId(93);
 /// The URL the fixture's "Docs Link" points at.
 const DOC_LINK_URL: &str = "https://example.com/docs";
 /// How long one slide takes. Long enough that a short `wait_stable` started
@@ -202,6 +203,7 @@ const CLOSE_DIALOG_BTN: NodeId = NodeId(1);
 
 struct AppState {
     checkbox_checked: bool,
+    feature_enabled: bool,
     cancel_enabled: bool,
     text_value: String,
     slider_value: f64,
@@ -229,6 +231,7 @@ impl AppState {
     fn new() -> Self {
         Self {
             checkbox_checked: false,
+            feature_enabled: false,
             cancel_enabled: false,
             text_value: "John Doe".to_string(),
             slider_value: 50.0,
@@ -454,6 +457,7 @@ fn build_main_panel(state: &AppState, nodes: &mut Vec<(NodeId, Node)>) {
         MAIN_SEPARATOR,
         IMAGE_NODE,
         STATUS_TEXT,
+        FEATURE_SWITCH,
     ]);
     nodes.push((MAIN_PANEL, main_panel));
 
@@ -563,6 +567,13 @@ fn build_main_panel(state: &AppState, nodes: &mut Vec<(NodeId, Node)>) {
     checkbox.add_action(Action::Click);
     checkbox.add_action(Action::Focus);
     nodes.push((CHECKBOX, checkbox));
+
+    // AccessKit exposes a switch as an AT-SPI ToggleButton with only "click".
+    let mut switch = Node::new(Role::Switch);
+    switch.set_label("Enable feature");
+    switch.set_toggled(Toggled::from(state.feature_enabled));
+    switch.add_action(Action::Click);
+    nodes.push((FEATURE_SWITCH, switch));
 
     // Radio group
     let mut radio_group = Node::new(Role::RadioGroup);
@@ -1080,6 +1091,11 @@ fn handle_action(request: &ActionRequest, state: &mut AppState) -> bool {
             } else {
                 state.status_text = "Status: Please agree to terms".to_string();
             }
+            true
+        }
+
+        (FEATURE_SWITCH, Action::Click) => {
+            state.feature_enabled = !state.feature_enabled;
             true
         }
 
