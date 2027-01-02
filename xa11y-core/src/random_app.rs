@@ -193,6 +193,8 @@ impl<P: Provider> Live<'_, P> {
         for (node, element) in elements.iter().enumerate().skip(WINDOW) {
             assert_eq!(self.index_of(element), node, "identity of {element:?}");
         }
+        // Else the limit on listings would hold whatever a query did.
+        assert_ne!(self.app.most_listed(), 0, "the app counts no listings");
         elements
     }
 

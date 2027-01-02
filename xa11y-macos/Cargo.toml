@@ -18,3 +18,25 @@ rayon = "1"
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+xa11y-core = { workspace = true, features = ["test-support"] }
+# The application tests/random_trees.rs turns itself into.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSAccessibilityConstants",
+    "NSAccessibilityElement",
+    "NSAccessibilityProtocols",
+    "NSApplication",
+    "NSGraphics",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSWindow",
+] }
+
+# Its application needs the main thread, which the standard harness keeps.
+[[test]]
+name = "random_trees"
+harness = false
