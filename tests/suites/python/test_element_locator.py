@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+import threading
 import time
 
 import pytest
 
 import xa11y
+from tests.harness import launch
 
 
 def descendants(element):
@@ -115,6 +119,8 @@ def test_a_removed_element_is_stale_to_search(app, app_name, dynamic_list):
                 pytest.skip("XAML keeps a removed item's node alive")
             pytest.fail("no removed item was reported stale")
         time.sleep(0.1)
+    with pytest.raises(xa11y.ElementStaleError):
+        gone[0].parent()
     for query in ("button", "*"):
         inside = gone[0].locator(query)
         started = time.monotonic()
@@ -127,3 +133,59 @@ def test_a_removed_element_is_stale_to_search(app, app_name, dynamic_list):
             inside.wait_detached(timeout=5)
     # The window is still there, so locators inside it still work.
     assert window.locator("button").exists()
+
+
+def test_reads_survive_items_removed_under_them(app, dynamic_list):
+    """A node that goes away mid-read is left out. It does not fail the read."""
+    window, add, remove = dynamic_list
+    for _ in range(_INITIAL_ITEMS):
+        add.press()
+    stop = threading.Event()
+    failures = []
+
+    def churn():
+        try:
+            while not stop.is_set():
+                for button in (remove, remove, add, add):
+                    button.press()
+        except Exception as e:  # noqa: BLE001 - reported by the test thread
+            failures.append(e)
+
+    thread = threading.Thread(target=churn)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline and not failures:
+            assert window.locator("button").count() >= 2
+            window.locator(_ITEMS).elements()
+            app.tree(max_depth=64)
+    finally:
+        stop.set()
+        thread.join()
+        # The fixture adds the initial items back to an empty list.
+        for _ in range(_INITIAL_ITEMS):
+            remove.press()
+    assert not failures, failures
+
+
+def test_an_app_that_exits_takes_its_elements_with_it(app_name):
+    """Searching inside an element of an app that quit says that it quit."""
+    if app_name not in ("accesskit", "cocoa"):
+        pytest.skip("only these apps run a second copy without taking focus")
+    command, env, _, _ = launch._app_command(app_name)
+    if "--headless" not in command:
+        command = [*command, "--headless"]
+    with subprocess.Popen(command, env={**os.environ, **env}) as process:
+        try:
+            second = xa11y.App.by_pid(process.pid, timeout=30)
+            second.locator("button").wait_attached(timeout=30)
+            window = second.windows()[0]
+            inside = window.locator("button")
+            assert inside.exists()
+        finally:
+            process.kill()
+            process.wait(timeout=10)
+    with pytest.raises(xa11y.ElementStaleError) as info:
+        inside.exists()
+    assert info.value.reason == "process_exited"
+    inside.wait_detached(timeout=5)

@@ -7539,6 +7539,28 @@ mod tests {
         }
     }
 
+    /// The button being pressed is alive. Only a widget inside it went away,
+    /// so the error must not call the button stale.
+    #[test]
+    fn a_widget_destroyed_inside_a_pressed_button_does_not_make_it_stale() {
+        let mut inner = state_peer("Inner", "dialog", 1 << 30);
+        inner.children_unknown = true;
+        inner.state_error = Some("UnknownMethod");
+        let (_server, provider, _app) = state_peer_app(vec![("/inner", inner)]);
+        let outer = AccessibleRef {
+            bus_name: "org.test.States".into(),
+            path: "/root".into(),
+        };
+        let err = provider
+            .find_gtk_press_fallback(&outer, "")
+            .expect_err("the walk could not finish");
+        assert!(
+            matches!(&err, Error::Platform { message, .. }
+                if message.contains("/root") && message.contains("/inner")),
+            "{err:?}"
+        );
+    }
+
     /// GTK 4 answers every call on a destroyed widget with `UnknownMethod`. A
     /// walk drops it, but an app that serves no `GetChildren` is an error:
     /// reading it as childless would hide its subtree.

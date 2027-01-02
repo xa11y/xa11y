@@ -290,6 +290,28 @@ fn process_answers_ax(pid: i32) -> bool {
     }
 }
 
+/// Whether the process that owns `element` no longer exists. `false` when its
+/// pid is unknown, and for a process that exists but does not answer.
+fn process_is_gone(element: &ElementData) -> bool {
+    element
+        .pid
+        .and_then(|pid| i32::try_from(pid).ok())
+        .is_some_and(|pid| !pid_exists(pid))
+}
+
+fn pid_exists(pid: i32) -> bool {
+    extern "C" {
+        // libSystem's, like `sysctlbyname` below.
+        fn kill(pid: i32, sig: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    const ESRCH: i32 = 3;
+    // Zero and negative pids name process groups, not a process.
+    // SAFETY: signal 0 delivers nothing. It only checks the pid.
+    pid <= 0
+        || unsafe { kill(pid, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(ESRCH)
+}
+
 mod rich;
 
 // ── AX Call Counters (test-only) ──────────────────────────────────────────────
@@ -1013,7 +1035,7 @@ fn invalid_element_error(element: &ElementData, subject: String) -> Error {
     let exited = element
         .pid
         .and_then(|pid| i32::try_from(pid).ok())
-        .is_some_and(|pid| !process_answers_ax(pid));
+        .is_some_and(|pid| !pid_exists(pid) || !process_answers_ax(pid));
     let reason = if exited {
         xa11y_core::StaleReason::ProcessExited
     } else {
@@ -1059,10 +1081,19 @@ fn read_parent(
     match reply {
         ElementProbe::Found(parent) => Ok(Some(parent)),
         ElementProbe::Absent => Ok(None),
-        ElementProbe::Unanswered(AX_ERROR_INVALID_UI_ELEMENT) => Err(invalid_element_error(
-            element,
-            xa11y_core::error::stale_subject(element),
-        )),
+        ElementProbe::Unanswered(code) if plain_read_code(code) == AX_ERROR_INVALID_UI_ELEMENT => {
+            Err(invalid_element_error(
+                element,
+                xa11y_core::error::stale_subject(element),
+            ))
+        }
+        // A process that no longer exists cannot be messaged either.
+        ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE) if process_is_gone(element) => {
+            Err(Error::stale(
+                xa11y_core::StaleReason::ProcessExited,
+                xa11y_core::error::stale_subject(element),
+            ))
+        }
         ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE) => Err(cannot_complete_error(
             ax.as_ptr(),
             "AXParent read failed",
@@ -1288,10 +1319,12 @@ fn strict_role(element: AXUIElementRef) -> std::result::Result<Option<String>, i
             }
         }
         RawAttr::Absent => Ok(None),
-        RawAttr::Unanswered(code) => match classify_element_churn_code(i64::from(code)) {
-            ElementChurn::Gone => Ok(None),
-            ElementChurn::Unreachable | ElementChurn::Fatal => Err(code),
-        },
+        RawAttr::Unanswered(code) => {
+            match classify_element_churn_code(i64::from(plain_read_code(code))) {
+                ElementChurn::Gone => Ok(None),
+                ElementChurn::Unreachable | ElementChurn::Fatal => Err(code),
+            }
+        }
     }
 }
 
@@ -1301,13 +1334,15 @@ fn strict_element_attr(element: AXUIElementRef, attribute: &str) -> Result<Optio
     match probe_element_attr(element, attribute) {
         ElementProbe::Found(found) => Ok(Some(found)),
         ElementProbe::Absent => Ok(None),
-        ElementProbe::Unanswered(code) => match classify_element_churn_code(i64::from(code)) {
-            ElementChurn::Gone => Ok(None),
-            ElementChurn::Unreachable | ElementChurn::Fatal => Err(Error::platform(
-                i64::from(code),
-                format!("{attribute} read failed (AXError {code})"),
-            )),
-        },
+        ElementProbe::Unanswered(code) => {
+            match classify_element_churn_code(i64::from(plain_read_code(code))) {
+                ElementChurn::Gone => Ok(None),
+                ElementChurn::Unreachable | ElementChurn::Fatal => Err(Error::platform(
+                    i64::from(code),
+                    format!("{attribute} read failed (AXError {code})"),
+                )),
+            }
+        }
     }
 }
 
@@ -1382,8 +1417,10 @@ fn read_snapshot_role(element: AXUIElementRef) -> Result<String> {
             ));
         }
         RawAttr::Unanswered(code) => {
+            // The callers drop a node by this code. The message keeps the
+            // one the app sent.
             return Err(Error::platform(
-                code as i64,
+                i64::from(plain_read_code(code)),
                 format!(
                     "AXRole read failed while building an element snapshot (AXError \
                          {code}); the element is unreadable, not role-less"
@@ -1562,18 +1599,19 @@ fn classify_element_churn_code(code: i64) -> ElementChurn {
     }
 }
 
-/// [`classify_element_churn_code`] for the `AXRole` read that checks whether a
-/// captured element is still alive.
+/// The code of a failed plain attribute read, with AppKit's second spelling of
+/// "this element is gone" folded into `kAXErrorInvalidUIElement`.
 ///
 /// AppKit answers `kAXErrorIllegalArgument` for a table row's text field once
-/// the row is removed. The same read succeeded when the element was captured,
-/// so the element is the argument that stopped being legal. Other reads keep
-/// the shared answer: they can pass an argument that was never legal.
-fn classify_revalidation_code(code: i32) -> ElementChurn {
+/// the row is removed. `AXRole` and `AXParent` are constant names that every
+/// element takes, so the element is the only argument that can be illegal.
+/// Do not use it for a set or a parameterized read: there the value or index
+/// can be the illegal one, and the element is alive.
+fn plain_read_code(code: i32) -> i32 {
     if code == AX_ERROR_ILLEGAL_ARGUMENT {
-        ElementChurn::Gone
+        AX_ERROR_INVALID_UI_ELEMENT
     } else {
-        classify_element_churn_code(i64::from(code))
+        code
     }
 }
 
@@ -6489,26 +6527,32 @@ impl Provider for MacOSProvider {
             }
             RawAttr::Absent => None,
             RawAttr::Unanswered(code) => {
-                return Err(match classify_revalidation_code(code) {
-                    ElementChurn::Gone => invalid_element_error(element, subject),
-                    // A busy or wedged app is not a stale element: report it
-                    // as the platform failure it is, naming the app and
-                    // whether it timed out as every other path does.
-                    ElementChurn::Unreachable | ElementChurn::Fatal
-                        if code == AX_ERROR_CANNOT_COMPLETE =>
-                    {
-                        cannot_complete_error(
-                            ax.as_ptr(),
-                            &format!("AXRole read for {subject} failed"),
-                            read_elapsed,
-                            CannotCompleteContext::PreAction,
-                        )
-                    }
-                    ElementChurn::Unreachable | ElementChurn::Fatal => Error::platform(
-                        i64::from(code),
-                        format!("AXRole read for {subject} failed (AXError {code})"),
-                    ),
-                });
+                return Err(
+                    match classify_element_churn_code(i64::from(plain_read_code(code))) {
+                        ElementChurn::Gone => invalid_element_error(element, subject),
+                        // A process that no longer exists cannot be messaged either.
+                        _ if code == AX_ERROR_CANNOT_COMPLETE && process_is_gone(element) => {
+                            Error::stale(xa11y_core::StaleReason::ProcessExited, subject)
+                        }
+                        // A busy or wedged app is not a stale element: report it
+                        // as the platform failure it is, naming the app and
+                        // whether it timed out as every other path does.
+                        ElementChurn::Unreachable | ElementChurn::Fatal
+                            if code == AX_ERROR_CANNOT_COMPLETE =>
+                        {
+                            cannot_complete_error(
+                                ax.as_ptr(),
+                                &format!("AXRole read for {subject} failed"),
+                                read_elapsed,
+                                CannotCompleteContext::PreAction,
+                            )
+                        }
+                        ElementChurn::Unreachable | ElementChurn::Fatal => Error::platform(
+                            i64::from(code),
+                            format!("AXRole read for {subject} failed (AXError {code})"),
+                        ),
+                    },
+                );
             }
         };
         // The guard compares the raw `AXRole` the snapshot stored
@@ -8177,18 +8221,20 @@ mod tests {
         });
         assert_eq!(attempts, 1);
 
-        attempts = 0;
-        assert!(matches!(
-            read_parent(&ax, &data, |_, _| {
-                attempts += 1;
-                ElementProbe::Unanswered(AX_ERROR_INVALID_UI_ELEMENT)
-            }),
-            Err(Error::ElementStale {
-                reason: xa11y_core::StaleReason::Removed,
-                ..
-            })
-        ));
-        assert_eq!(attempts, 1);
+        for code in [AX_ERROR_INVALID_UI_ELEMENT, AX_ERROR_ILLEGAL_ARGUMENT] {
+            attempts = 0;
+            assert!(matches!(
+                read_parent(&ax, &data, |_, _| {
+                    attempts += 1;
+                    ElementProbe::Unanswered(code)
+                }),
+                Err(Error::ElementStale {
+                    reason: xa11y_core::StaleReason::Removed,
+                    ..
+                })
+            ));
+            assert_eq!(attempts, 1, "AXError {code}");
+        }
     }
 
     #[test]
@@ -8659,14 +8705,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_liveness_check_reads_an_illegal_argument_as_a_removed_element() {
+    fn only_plain_reads_take_an_illegal_argument_as_a_removed_element() {
+        let illegal = Error::platform(i64::from(AX_ERROR_ILLEGAL_ARGUMENT), String::new());
+        assert_eq!(classify_element_churn(&illegal), ElementChurn::Fatal);
+        assert!(!fullscreen_set_retryable(&illegal), "a set's own argument");
         assert_eq!(
-            classify_revalidation_code(AX_ERROR_ILLEGAL_ARGUMENT),
-            ElementChurn::Gone
-        );
-        assert_eq!(
-            classify_element_churn_code(i64::from(AX_ERROR_ILLEGAL_ARGUMENT)),
-            ElementChurn::Fatal
+            plain_read_code(AX_ERROR_ILLEGAL_ARGUMENT),
+            AX_ERROR_INVALID_UI_ELEMENT
         );
         for code in [
             AX_ERROR_INVALID_UI_ELEMENT,
@@ -8674,12 +8719,38 @@ mod tests {
             AX_ERROR_NOT_IMPLEMENTED,
             AX_ERROR_NO_VALUE,
         ] {
-            assert_eq!(
-                classify_revalidation_code(code),
-                classify_element_churn_code(i64::from(code)),
-                "AXError {code}"
-            );
+            assert_eq!(plain_read_code(code), code);
         }
+    }
+
+    #[test]
+    fn a_process_that_exited_is_gone_and_a_silent_one_is_not() {
+        let mut child = std::process::Command::new("/usr/bin/true")
+            .spawn()
+            .expect("spawn true");
+        let pid = child.id();
+        child.wait().expect("reap it");
+        let ax =
+            AXElement::from_owned(unsafe { safe_ax_create_application(std::process::id() as i32) });
+        let parent_of = |pid| {
+            let mut data = ElementData::for_role(Role::Button);
+            data.pid = Some(pid);
+            read_parent(&ax, &data, |_, _| {
+                ElementProbe::Unanswered(AX_ERROR_CANNOT_COMPLETE)
+            })
+            .err()
+        };
+        assert!(matches!(
+            parent_of(pid),
+            Some(Error::ElementStale {
+                reason: xa11y_core::StaleReason::ProcessExited,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parent_of(std::process::id()),
+            Some(Error::Platform { .. })
+        ));
     }
 
     #[test]

@@ -348,7 +348,9 @@ that the node is still the one captured. When it isn't:
 
 `exists()` returns `False` only when the element is live and holds no match.
 Some toolkits keep a removed node answering for a while, and it counts as live
-until the platform reports it gone.
+until the platform reports it gone. WPF and UWP do this for list rows, so an
+element you hold for a removed row may not go stale. Search for the row from its
+list or window instead.
 
 A virtualized list can reuse one node for another record as it scrolls. The
 node is still live, so the locator then searches the new record.

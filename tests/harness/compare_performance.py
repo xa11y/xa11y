@@ -60,6 +60,8 @@ def run_variant(label: str, python: str, output: Path, app: str = "qt") -> dict:
             XA11Y_TEST_APP_PID=str(pid),
             XA11Y_TEST_APP_NAME=name,
             XA11Y_REQUIRE_FRONTMOST="1",
+            # Windows would write the log in its ANSI code page.
+            PYTHONIOENCODING="utf-8",
         )
         summaries = []
         failed = False
@@ -110,7 +112,7 @@ def run_variant(label: str, python: str, output: Path, app: str = "qt") -> dict:
                     check=False,
                 )
             elapsed = time.perf_counter() - started
-            log_text = log.read_text(encoding="utf-8")
+            log_text = log.read_text(encoding="utf-8", errors="replace")
             print(log_text, flush=True)
             executed = launch._check_suite_ran_tests(suite, report)
             cases = list(ET.parse(report).getroot().iter("testcase"))
@@ -241,4 +243,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # The suite logs it prints hold characters Windows' code page lacks.
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())
