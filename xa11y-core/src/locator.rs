@@ -441,6 +441,9 @@ pub struct Locator {
     /// `root` is one captured element ([`Element::locator`]), so every search
     /// must prove it is still that element. See [`Self::check_root`].
     root_pinned: bool,
+    /// Where [`Self::check_root`] notes why the pinned root went away, for a
+    /// wait that the root's own removal satisfies. Set only inside that wait.
+    root_loss: Option<Arc<OnceLock<StaleReason>>>,
     selector: String,
     parsed: Arc<OnceLock<Result<SelectorGroup>>>,
     /// Which match to select (0-based). `None` means first match.
@@ -463,6 +466,7 @@ impl Locator {
             additional_roots: Vec::new(),
             process_scope: false,
             root_pinned: false,
+            root_loss: None,
             selector: selector.to_string(),
             parsed: Arc::new(OnceLock::new()),
             nth: None,
@@ -485,6 +489,7 @@ impl Locator {
             additional_roots: roots,
             process_scope: false,
             root_pinned: false,
+            root_loss: None,
             selector: selector.to_string(),
             parsed: Arc::new(OnceLock::new()),
             nth: None,
@@ -720,7 +725,13 @@ impl Locator {
         };
         match (found, self.provider.revalidate(root)) {
             (found, Ok(())) => found,
-            (_, Err(stale @ Error::ElementStale { .. })) => Err(stale),
+            (_, Err(stale)) if matches!(stale, Error::ElementStale { .. }) => {
+                if let (Some(loss), Error::ElementStale { reason, .. }) = (&self.root_loss, &stale)
+                {
+                    loss.get_or_init(|| *reason);
+                }
+                Err(stale)
+            }
             // The search failed first and the root is not known to be stale,
             // so the search's own error is the one that explains the failure.
             (Err(search), Err(_)) => Err(search),
@@ -1794,29 +1805,20 @@ impl Locator {
         state: ElementState,
         timeout: Duration,
     ) -> Result<Option<Element>> {
-        let result = self.poll_until(|element| state.is_met(element), timeout, state_label(state));
-        match (state, result) {
-            (ElementState::Detached | ElementState::Hidden, Err(Error::ElementStale { .. }))
-                if self.pinned_root_is_gone()? =>
-            {
-                Ok(None)
-            }
-            (_, result) => result,
-        }
-    }
-
-    /// Whether this locator searches one element and that element is gone.
-    ///
-    /// Asked of the root itself: a search also fails as stale when some other
-    /// node went away under it, which says nothing about the root.
-    fn pinned_root_is_gone(&self) -> Result<bool> {
-        let Some(root) = self.root.as_ref().filter(|_| self.root_pinned) else {
-            return Ok(false);
+        let poll = |locator: &Self| {
+            locator.poll_until(|element| state.is_met(element), timeout, state_label(state))
         };
-        match self.provider.revalidate(root) {
-            Ok(()) => Ok(false),
-            Err(Error::ElementStale { reason, .. }) => Ok(root_is_gone(reason)),
-            Err(e) => Err(e),
+        if !self.root_pinned || !matches!(state, ElementState::Detached | ElementState::Hidden) {
+            return poll(self);
+        }
+        // A search also fails as stale when some other node went away under
+        // the root, so only the root's own check says that the root is gone.
+        let loss = Arc::new(OnceLock::new());
+        let mut watched = self.clone();
+        watched.root_loss = Some(Arc::clone(&loss));
+        match (poll(&watched), loss.get()) {
+            (Err(Error::ElementStale { .. }), Some(reason)) if root_is_gone(*reason) => Ok(None),
+            (result, _) => result,
         }
     }
 

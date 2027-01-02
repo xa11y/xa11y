@@ -535,6 +535,8 @@ mod wait_tests {
         actions_only: AtomicBool,
         /// When set (with `hung`), the pre-action liveness check hangs.
         revalidate_hangs: AtomicBool,
+        /// When set, the app stops answering after it reports a stale node.
+        hangs_after_stale: AtomicBool,
     }
 
     impl HungProvider {
@@ -589,7 +591,12 @@ mod wait_tests {
             if self.revalidate_hangs.load(Ordering::SeqCst) {
                 self.native("revalidate on the target")?;
             }
-            self.inner.revalidate(element)
+            let checked = self.inner.revalidate(element);
+            if checked.is_err() && self.hangs_after_stale.load(Ordering::SeqCst) {
+                self.hung.store(true, Ordering::SeqCst);
+                self.revalidate_hangs.store(true, Ordering::SeqCst);
+            }
+            checked
         }
         fn focused_app(&self) -> Result<ElementData> {
             self.inner.focused_app()
@@ -620,6 +627,7 @@ mod wait_tests {
             degrade: AtomicBool::new(false),
             actions_only: AtomicBool::new(false),
             revalidate_hangs: AtomicBool::new(false),
+            hangs_after_stale: AtomicBool::new(false),
         })
     }
 
@@ -735,6 +743,23 @@ mod wait_tests {
                 "nothing was dispatched"
             );
         }
+    }
+
+    #[test]
+    fn a_wait_ended_by_its_removed_root_asks_the_app_nothing_more() {
+        let p = provider(false);
+        let toolbar = Locator::new(p.clone(), None, "toolbar")
+            .element()
+            .expect("resolves");
+        let back = toolbar.locator("button");
+        p.inner.fail_revalidate(
+            "Navigation",
+            Error::stale(crate::StaleReason::Removed, "toolbar"),
+        );
+        p.hangs_after_stale.store(true, Ordering::SeqCst);
+        let start = std::time::Instant::now();
+        back.wait_detached(BUDGET).expect("the toolbar is gone");
+        assert!(start.elapsed() < BUDGET, "{:?}", start.elapsed());
     }
 
     #[test]
