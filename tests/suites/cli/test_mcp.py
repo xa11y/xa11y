@@ -769,6 +769,50 @@ def test_app_and_shell_together_are_refused(mcp):
     assert "--" not in structured["message"], "no flags exist on this surface"
 
 
+def test_find_refuses_a_ref_beside_a_target(mcp):
+    """Both say where to search, so neither can be dropped silently (#804)."""
+    result = mcp.call_tool("find", {"selector": "button", "ref": "c1:0", "app": "X"})[
+        "result"
+    ]
+    assert result["isError"] is True
+    structured = result["structuredContent"]
+    assert structured["kind"] == "invalid_arguments"
+    assert '"app"' in structured["message"] and '"ref"' in structured["message"]
+
+
+def test_find_with_a_ref_searches_inside_that_element(mcp, app_pid):
+    """`find` with a `ref` is the MCP form of `Element.locator` (#804)."""
+    # Deeper than the default: Electron on macOS nests its first button below it.
+    tree = mcp.call_tool("tree", {"pid": app_pid, "max_depth": 40, "max_nodes": 300})[
+        "result"
+    ]
+    assert not tree["isError"], tree
+
+    def count(node, role):
+        return sum(
+            (child["role"] == role) + count(child, role)
+            for child in node.get("children", [])
+        )
+
+    def scopes(node):
+        if "subtree_truncated" not in json.dumps(node) and count(node, "button"):
+            yield node
+        for child in node.get("children", []):
+            yield from scopes(child)
+
+    scope = min(
+        scopes(tree["structuredContent"]["tree"]),
+        key=lambda n: count(n, "button"),
+        default=None,
+    )
+    assert scope is not None, "the test app has buttons"
+    found = mcp.call_tool("find", {"selector": "button", "ref": scope["ref"]})["result"]
+    assert not found["isError"], found
+    structured = found["structuredContent"]
+    assert structured["match_count"] == count(scope, "button")
+    assert structured["ref"] == scope["ref"]
+
+
 def test_an_unknown_shell_kind_names_the_kinds_that_exist(mcp):
     """A typo is fixable, so it comes back as arguments to fix, not a failure."""
     result = mcp.call_tool("find", {"selector": "button", "shell": "task_bar"})["result"]

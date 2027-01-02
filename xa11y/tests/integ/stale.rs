@@ -310,6 +310,68 @@ fn actions_through_a_locator_reach_the_rebuilt_gtk3_widgets() {
         .expect("activate the fresh Doomed window");
 }
 
+/// A locator from `Element::locator` (#804) must not search a destroyed GTK 3
+/// table, whose accessible still answers with its old children.
+#[test]
+#[ignore]
+fn a_locator_inside_a_destroyed_gtk3_widget_is_stale() {
+    let _restore = RestoreForeground;
+    let app = fixture();
+    let table = one(&app, TABLE);
+    let other = one(&app, ENTRY);
+    let cells = table.locator("table_cell");
+    assert_eq!(
+        cells.count().expect("count the live table's cells"),
+        app.locator(&format!("{TABLE} table_cell"))
+            .count()
+            .expect("count by selector"),
+    );
+    assert!(cells.exists().expect("the live table has cells"));
+    // Scoped: the button beside the table is not inside it.
+    assert!(!table.locator(BUTTON).exists().expect("search the table"));
+    assert!(!other.locator("table_cell").exists().expect("search"));
+    let missing = table.locator(BUTTON);
+
+    rebuild(&app);
+
+    let long = Duration::from_secs(20);
+    let start = Instant::now();
+    let outcomes: Vec<(&str, Result<()>)> = vec![
+        ("exists", cells.exists().map(drop)),
+        ("count", cells.count().map(drop)),
+        ("elements", cells.elements().map(drop)),
+        ("element", cells.element().map(drop)),
+        ("focus", cells.clone().with_timeout(long).focus()),
+        ("wait_visible", cells.wait_visible(long).map(drop)),
+        ("missing.exists", missing.exists().map(drop)),
+        ("missing.wait_visible", missing.wait_visible(long).map(drop)),
+    ];
+    let wrong: Vec<String> = outcomes
+        .iter()
+        .filter(|(_, r)| !matches!(r, Err(Error::ElementStale { .. })))
+        .map(|(name, r)| format!("{name}: {r:?}"))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "these searches of a destroyed GTK 3 table did not fail as stale:\n  {}",
+        wrong.join("\n  ")
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "a destroyed element cannot come back, so nothing should wait for it: {:?}",
+        start.elapsed()
+    );
+    cells
+        .wait_detached(long)
+        .expect("the cells went away with their table");
+
+    // The control: a fresh table is searched normally.
+    assert!(one(&app, TABLE)
+        .locator("table_cell")
+        .exists()
+        .expect("search the fresh table"));
+}
+
 /// Reads through the `App` of a process that exited fail as stale
 /// (`process_exited`), as actions on its elements do. A second copy of the
 /// fixture is the process that exits, so the shared one keeps running.

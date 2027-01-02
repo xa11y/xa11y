@@ -789,11 +789,12 @@ fn tool_definition(name: &str) -> Value {
                      unread, so it is marked without a count even when it turns out \
                      to be a leaf. A node without \
                      `subtree_truncated` is complete: no `children` means a leaf. To \
-                     see what was cut, call `find` with a selector reaching into that \
-                     node (`list[name=\"Files\"] list_item`), or `tree` again with a larger `max_depth`.\n\n\
+                     see what was cut, call `find` with that node's `ref` and a selector \
+                     (`list_item`), or `tree` again with a larger `max_depth`.\n\n\
                      {CENTER_NOTE}\n\n\
                      Every node carries a `ref` (`c3:17`) that `action`, `text` and `table` \
-                     accept in place of a selector, to act on exactly that element.\n\n\
+                     accept in place of a selector, to act on exactly that element, \
+                     and `find` accepts to search inside it.\n\n\
                      {field_cap}\n\n\
                      {ACTIONS_FIELD_NOTE}",
                     field_cap = field_cap_note(),
@@ -803,6 +804,21 @@ fn tool_definition(name: &str) -> Value {
         }
         "find" => {
             let mut props = app_target_properties();
+            props.insert(
+                "ref".into(),
+                json!({
+                    "type": "string",
+                    "description": format!(
+                        "Search inside the element this `ref` (`c3:17`) names, from a \
+                         recent {issuers}, instead of a whole application. Give it with \
+                         `selector` and without `app` / `pid` / `shell` / `backend`. \
+                         Matches are descendants, never the element itself. If that \
+                         element was removed or replaced the call fails with \
+                         `element_stale`, and an older ref fails with `ref_expired`.",
+                        issuers = super::refs::ISSUERS,
+                    ),
+                }),
+            );
             props.insert(
                 "selector".into(),
                 json!({
@@ -842,7 +858,9 @@ fn tool_definition(name: &str) -> Value {
                      nothing comes back with the near-miss candidates that were in \
                      scope, so read those before guessing again. Each match also carries \
                      a `ref` that `action`, `text` and `table` accept in place of a \
-                     selector.\n\n\
+                     selector. Here `ref` means something else: it is the element to \
+                     search inside, such as one row of a table, and goes with \
+                     `selector`.\n\n\
                      {CENTER_NOTE}\n\n\
                      Without `stable` this reads the tree once and does not wait. Set \
                      `stable: true` before clicking or dragging something that may \
@@ -2247,16 +2265,29 @@ fn tool_find(args: &Value, refs: &RefTable) -> CliResult<ToolOutput> {
     let selector = req_str(args, "selector")?;
     let limit = opt_usize(args, "limit", FIND_DEFAULT_LIMIT, FIND_LIMIT)?;
     let stable = opt_bool(args, "stable")?.unwrap_or(false);
-    let target = target(args)?;
+    // `ref` is where to search, not what to act on as in the other tools, so
+    // it goes with `selector` and replaces the target arguments.
+    let (locator, scope) = match opt_str(args, "ref")? {
+        Some(reference) => {
+            refuse_target_with_ref(args)?;
+            let mut scope = Map::new();
+            scope.insert("ref".into(), json!(reference));
+            (refs.resolve(reference)?.locator(selector), scope)
+        }
+        None => {
+            let target = target(args)?;
+            (target.locator(selector), target_scope(&target))
+        }
+    };
 
     if stable {
-        let element = match cli::find_stable(&target, selector)? {
+        let element = match cli::find_stable(&locator)? {
             Ok(element) => element,
             Err(matches) => return Err(ambiguous(selector, &matches)),
         };
         return Ok(find_output(
             selector,
-            &target,
+            scope,
             &[element],
             1,
             &cli::pointer_center(),
@@ -2264,7 +2295,6 @@ fn tool_find(args: &Value, refs: &RefTable) -> CliResult<ToolOutput> {
         ));
     }
 
-    let locator = target.locator(selector);
     let (mut elements, mut total) = locator.elements_prefix(limit)?;
     if total == 0 {
         // `elements()` reports a miss as an empty list, so the failure that
@@ -2288,7 +2318,7 @@ fn tool_find(args: &Value, refs: &RefTable) -> CliResult<ToolOutput> {
 
     Ok(find_output(
         selector,
-        &target,
+        scope,
         &elements,
         total,
         &cli::pointer_center(),
@@ -2296,13 +2326,21 @@ fn tool_find(args: &Value, refs: &RefTable) -> CliResult<ToolOutput> {
     ))
 }
 
-/// Encode the selected prefix alongside the exact match count.
+/// [`target_fields`] as the `scope` of a [`find_output`].
+fn target_scope(target: &Target) -> Map<String, Value> {
+    let mut scope = Map::new();
+    target_fields(target, &mut scope);
+    scope
+}
+
+/// Encode the selected prefix alongside the exact match count. `scope` holds
+/// the fields that say where the search ran.
 ///
 /// `center` says whether each match carries a precomputed `center`; when it
 /// does not, the result carries `center_unavailable` with the reason.
 fn find_output(
     selector: &str,
-    target: &Target,
+    scope: Map<String, Value>,
     elements: &[Element],
     total: usize,
     center: &cli::PointerCenter,
@@ -2323,7 +2361,7 @@ fn find_output(
 
     let mut out = Map::new();
     out.insert("selector".into(), json!(selector));
-    target_fields(target, &mut out);
+    out.extend(scope);
     note_center(&mut out, center);
     out.insert("match_count".into(), json!(total));
     out.insert("returned".into(), json!(matches.len()));
@@ -2339,20 +2377,27 @@ enum Subject<'a> {
     Ref(&'a str),
 }
 
+/// Refuse the target arguments beside a `ref`, which carries its own
+/// application.
+fn refuse_target_with_ref(args: &Value) -> CliResult<()> {
+    match ["app", "pid", "shell", "backend"]
+        .into_iter()
+        .find(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+    {
+        Some(key) => Err(usage(format!(
+            "\"{key}\" cannot be combined with \"ref\": a ref already names its element"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Read the `selector` / `ref` pair. Exactly one must be given; a `ref`
 /// carries its own application, so it takes no `app` / `pid` / `shell`.
 fn subject(args: &Value) -> CliResult<Subject<'_>> {
     match (opt_str(args, "selector")?, opt_str(args, "ref")?) {
         (Some(selector), None) => Ok(Subject::Selector(selector)),
         (None, Some(r)) => {
-            if let Some(key) = ["app", "pid", "shell", "backend"]
-                .into_iter()
-                .find(|k| args.get(*k).is_some_and(|v| !v.is_null()))
-            {
-                return Err(usage(format!(
-                    "\"{key}\" cannot be combined with \"ref\": a ref already names its element"
-                )));
-            }
+            refuse_target_with_ref(args)?;
             Ok(Subject::Ref(r))
         }
         (Some(_), Some(_)) => Err(usage(
@@ -4726,6 +4771,62 @@ mod tests {
     }
 
     #[test]
+    fn find_with_a_ref_searches_inside_that_element_only() {
+        let (target, provider) = mock_target_app();
+        let refs = RefTable::default();
+        let toolbar = target
+            .locator(r#"button[name="Back"]"#)
+            .element()
+            .expect("Back")
+            .parent()
+            .expect("parent read")
+            .expect("Back has a parent");
+        let mut capture = refs.begin();
+        let reference = capture.add(&toolbar);
+        refs.keep(capture);
+
+        let body = tool_find(&json!({ "selector": "button", "ref": reference }), &refs)
+            .expect("find in scope")
+            .structured
+            .expect("structured");
+        assert_eq!(
+            body["match_count"],
+            json!(toolbar.locator("button").count().expect("count"))
+        );
+        assert_eq!(body["ref"], json!(reference));
+        assert!(body.get("application").is_none(), "{body}");
+
+        // The scope itself is not a match, and a miss stays inside the scope.
+        let err = tool_find(
+            &json!({ "selector": "application", "ref": reference }),
+            &refs,
+        )
+        .expect_err("the application is outside the scope");
+        assert_eq!(failure_kind(&err), "no_match");
+
+        provider.remove_node(toolbar.name.as_deref().expect("a named scope"));
+        for stable in [false, true] {
+            let args = json!({ "selector": "button", "ref": reference, "stable": stable });
+            let err = tool_find(&args, &refs).expect_err("the scope is gone");
+            assert_eq!(failure_kind(&err), "element_stale", "stable={stable}");
+        }
+    }
+
+    #[test]
+    fn find_takes_a_ref_or_a_target_but_not_both() {
+        let refs = RefTable::default();
+        for args in [
+            json!({ "selector": "button", "ref": "c1:0", "app": "TestApp" }),
+            json!({ "selector": "button", "ref": "c1:0", "pid": 1 }),
+            json!({ "ref": "c1:0" }),
+            json!({ "selector": "button", "ref": "nope" }),
+        ] {
+            let err = tool_find(&args, &refs).expect_err("must refuse");
+            assert_eq!(failure_kind(&err), "invalid_arguments", "{args}");
+        }
+    }
+
+    #[test]
     fn find_matches_carry_refs() {
         let (target, _) = mock_target_app();
         let refs = RefTable::default();
@@ -4735,7 +4836,7 @@ mod tests {
             .expect("Back");
         let out = find_output(
             r#"button[name="Back"]"#,
-            &target,
+            target_scope(&target),
             &[element],
             1,
             &cli::PointerCenter::Usable,
@@ -5711,13 +5812,13 @@ mod tests {
                 (Some(settled), true),
             ],
         );
-        let element = cli::find_stable(&target, r#"button[name="Back"]"#)
+        let element = cli::find_stable(&target.locator(r#"button[name="Back"]"#))
             .expect("the wait succeeds")
             .expect("one match");
         assert_eq!(element.bounds, Some(settled));
         let out = find_output(
             r#"button[name="Back"]"#,
-            &target,
+            target_scope(&target),
             &[element],
             1,
             &cli::PointerCenter::Usable,
@@ -5731,7 +5832,7 @@ mod tests {
     #[test]
     fn stable_find_refuses_several_matches_with_the_candidates() {
         let (target, _provider) = mock_target_app();
-        let matches = cli::find_stable(&target, "button")
+        let matches = cli::find_stable(&target.locator("button"))
             .expect("no wait error")
             .expect_err("two buttons match");
         let err = ambiguous("button", &matches);
@@ -6264,7 +6365,7 @@ mod tests {
             .expect("the mock resolves");
         let out = find_output(
             r#"button[name="Back"]"#,
-            &target,
+            target_scope(&target),
             &elements,
             elements.len(),
             &cli::PointerCenter::Usable,
@@ -6291,7 +6392,7 @@ mod tests {
         let policy = cli::PointerCenter::from_capability(Ok(false));
         let out = find_output(
             "button",
-            &target,
+            target_scope(&target),
             &elements,
             elements.len(),
             &policy,

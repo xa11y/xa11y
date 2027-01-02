@@ -119,7 +119,7 @@ and when to choose something else.
 xa11y is built around a small set of types:
 
 - **App** is the entry point for driving an application. Construct via `App::by_name()`, `App::by_pid()`, `App::find()` (predicate-based discovery), or `App::list()`. An App offers `app.children()` for tree navigation, `app.locator(selector)` for actions and waits, and `app.subscribe()` for event streams.
-- **Element** is a live handle to a node in the accessibility tree. Navigate with `children()` and `parent()`, where each call queries the platform lazily. Read properties like `role`, `name`, `value`, `states`, `bounds`. Capture the subtree as a structured snapshot with `tree(max_depth)` or as an indented string with `dump(max_depth)`. Actions (`press()`, `set_value()`, etc.) are available too, acting on the captured handle without re-resolution or auto-wait.
+- **Element** is a live handle to a node in the accessibility tree. Navigate with `children()` and `parent()`, where each call queries the platform lazily. Read properties like `role`, `name`, `value`, `states`, `bounds`. Capture the subtree as a structured snapshot with `tree(max_depth)` or as an indented string with `dump(max_depth)`. Actions (`press()`, `set_value()`, etc.) are available too, acting on the captured handle without re-resolution or auto-wait. `element.locator(selector)` searches inside it.
 - **Locator** is a lazy selector that re-resolves on every operation. Use for actions (`press()`, `set_value()`, and others), waits (`wait_visible()`, and others), and querying (`element()`, `elements()`). Auto-waits for visible+enabled before acting and is the recommended path for most code. Inspired by [Playwright's Locator pattern](https://playwright.dev/docs/locators).
 - **Subscription** is a live event stream from an app. Created via `app.subscribe()`. Pull events with `try_recv()`, `recv(timeout)`, `wait_for(predicate, timeout)`, or iterate with `iter()`. Drop to unsubscribe.
 - **Selector** is the CSS-like query syntax used by Locator. Supports role matching, attribute filters, combinators, and nth selection. The syntax is documented in [Selectors](/reference/selectors/).
@@ -354,7 +354,8 @@ for how it is used in practice.
 
 A `Locator` holds a selector and **re-resolves on every operation**. Create one
 via `app.locator(selector)`. Actions always target the current state of the
-interface.
+interface. To search inside an element you already hold, see
+[From an element to a locator](#from-an-element-to-a-locator).
 
 <Tabs syncKey="lang">
   <TabItem label="Rust">
@@ -489,6 +490,62 @@ is the path most code should take.
 **Reach for Locator first.** Auto-wait and selector re-resolution make Locator
 resilient to tree changes between operations. Use `Element` actions only when
 you already hold the element and want to act on that exact instance.
+
+### From an element to a locator
+
+Some elements are easier to pick in code than with a selector: the row whose
+date has passed, or the second of two windows with the same title.
+`element.locator(selector)` searches inside the one you picked.
+
+<Tabs syncKey="lang">
+  <TabItem label="Rust">
+    ```rust
+    let table = app.locator("table").element()?;
+    for row in table.children()? {
+        if is_overdue(&row)? {
+            row.locator("button[name='Remind']").press()?;
+        }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    table = app.locator("table").element()
+    for row in table.children():
+        if is_overdue(row):
+            row.locator("button[name='Remind']").press()
+    ```
+  </TabItem>
+  <TabItem label="JavaScript">
+    ```js
+    const table = await app.locator('table').element();
+    for (const row of await table.children()) {
+      if (await isOverdue(row)) {
+        await row.locator("button[name='Remind']").press();
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+No selector is worked out for the row. A `Locator` is a place to start plus a
+selector, and here the place to start is the row's own platform node. Only the
+selector is searched again on each use, so the two halves age differently:
+
+- The button can be rebuilt between calls, and the locator finds the new one.
+- Rows can be added or sorted around this one, and the locator stays with it.
+  `table_row:nth(4)` would move on to another row.
+- The application can destroy the row and draw an identical one. The locator
+  then fails with `ElementStale`, because nothing proves that the new row is
+  the same record.
+- A virtualized list can reuse the row's node for a different record. The node
+  is still live, so the search runs in the wrong record without an error.
+
+Use the locator soon after picking the element, and pick again if it goes
+stale. When a selector can describe the whole path, `app.locator()` is the
+better choice, because it finds a rebuilt row again. The exact behavior of each
+operation is in
+[Searching inside an element](/reference/locator/#searching-inside-an-element).
 
 Which platform API each verb dispatches to is in
 [Platform Details](/reference/platform-details/#action-mapping), and the rule

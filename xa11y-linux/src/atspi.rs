@@ -897,13 +897,16 @@ impl LinuxProvider {
     /// so we use GetChildren which is more reliable.
     fn get_atspi_children(&self, aref: &AccessibleRef) -> Result<Vec<AccessibleRef>> {
         let proxy = self.make_proxy(&aref.bus_name, &aref.path, "org.a11y.atspi.Accessible")?;
-        let reply = proxy.call_method("GetChildren", &()).map_err(|e| {
-            if is_timeout(&e) {
-                self.unresponsive_peer(aref, "Accessible.GetChildren")
-            } else {
-                children_call_error(e, aref)
+        let reply = match proxy.call_method("GetChildren", &()) {
+            Ok(reply) => reply,
+            Err(e) if is_timeout(&e) => {
+                return Err(self.unresponsive_peer(aref, "Accessible.GetChildren"))
             }
-        })?;
+            Err(e) if error_named(&e, &[UNKNOWN_METHOD]) => {
+                return Err(self.settle_unknown_children(&proxy, aref, e))
+            }
+            Err(e) => return Err(children_call_error(e, aref)),
+        };
         let children: Vec<(String, zbus::zvariant::OwnedObjectPath)> =
             reply.body().deserialize().map_err(|e| {
                 Error::platform(-1, format!("GetChildren deserialize failed: {}", e))
@@ -911,8 +914,27 @@ impl LinuxProvider {
         Ok(children.into_iter().map(AccessibleRef::from).collect())
     }
 
+    /// What an `UnknownMethod` reply to `GetChildren` means. GDBus (GTK 4)
+    /// gives it for a destroyed object, and for a live one without the call.
+    /// A live one still has a state.
+    fn settle_unknown_children(
+        &self,
+        proxy: &Proxy<'_>,
+        aref: &AccessibleRef,
+        err: zbus::Error,
+    ) -> Error {
+        let stale = |reason| Error::stale(reason, format!("{}{}", aref.bus_name, aref.path));
+        match proxy.call_method("GetState", &()) {
+            Err(e) if is_absent_member(&e) => stale(xa11y_core::StaleReason::Removed),
+            Err(e) if left_bus(proxy, &e) => stale(xa11y_core::StaleReason::ProcessExited),
+            Err(e) if is_timeout(&e) => self.unresponsive_peer(aref, "Accessible.GetState"),
+            // Alive, or unknown: the failed read is what there is to report.
+            Ok(_) | Err(_) => children_call_error(err, aref),
+        }
+    }
+
     /// Read a live subtree, distinguishing a destroyed object from an empty
-    /// child list. Only `UnknownObject` is absence; a peer that left the bus
+    /// child list. Only a destroyed object is absence; a peer that left the bus
     /// fails as stale (`ProcessExited`), and broken peers still fail.
     fn live_atspi_children(&self, aref: &AccessibleRef) -> Result<Option<Vec<AccessibleRef>>> {
         match self.get_atspi_children(aref) {
@@ -1507,7 +1529,19 @@ impl LinuxProvider {
             if stop_descending {
                 continue;
             }
-            for c in self.get_atspi_children(&node)? {
+            let children = self.get_atspi_children(&node).map_err(|e| match e {
+                // The caller's element is alive: only it may be called stale.
+                Error::ElementStale { .. } if depth > 0 => Error::platform(
+                    -1,
+                    format!(
+                        "a widget inside {}{} went away while looking for the one to \
+                         press: {e}",
+                        outer.bus_name, outer.path
+                    ),
+                ),
+                e => e,
+            })?;
+            for c in children {
                 queue.push_back((c, depth + 1));
             }
         }
@@ -2458,7 +2492,7 @@ impl LinuxProvider {
     /// anything (issue #491). Its parent stops counting it at once, so that is
     /// the check, at constant cost whatever the number of siblings:
     /// `GetIndexInParent`, then the parent's `GetChildAtIndex` at that index
-    /// must be this object. A parent that `MANAGES_DESCENDANTS` (large tables
+    /// must be this object, within a few tries. A parent that `MANAGES_DESCENDANTS` (large tables
     /// and tree views) does not keep its children as live objects, so there
     /// only the object's own `DEFUNCT` state is consulted.
     ///
@@ -2485,7 +2519,26 @@ impl LinuxProvider {
     /// Every Linux path that acts on an element runs this first: `DoAction`,
     /// `GrabFocus` (`focus`, `activate`), `Value` writes, `EditableText`
     /// writes, `Text.SetSelection` and `Component.ScrollTo`.
+    ///
+    /// A sibling added, removed or moved during the check shifts the index,
+    /// and a move changes the parent, so a live object can miss its own slot.
+    /// A detached one misses every time, so only repeated misses count: a
+    /// caller that holds this one element (`Element::locator`) cannot
+    /// re-resolve it after a wrong answer.
     fn ensure_attached(&self, aref: &AccessibleRef) -> Result<()> {
+        const ATTACH_ATTEMPTS: usize = 3;
+        for _ in 1..ATTACH_ATTEMPTS {
+            if self.attachment_miss(aref)?.is_none() {
+                return Ok(());
+            }
+        }
+        self.attachment_miss(aref)?.map_or(Ok(()), Err)
+    }
+
+    /// One pass of [`Self::ensure_attached`]: `None` when `aref` is attached,
+    /// `Some` with the error to report when it missed its slot and another
+    /// pass may find it, and `Err` when the answer is already final.
+    fn attachment_miss(&self, aref: &AccessibleRef) -> Result<Option<Error>> {
         const DEFUNCT: u64 = 1 << 6;
         const MANAGES_DESCENDANTS: u64 = 1 << 31;
         let stale = || {
@@ -2498,11 +2551,11 @@ impl LinuxProvider {
         // decides. A removed object is `DEFUNCT`, or reports the empty state
         // set GTK 3 gives a destroyed widget.
         let own_state_decides = || match self.scan_state_bits(aref)? {
-            Some(bits) if bits != 0 && bits & DEFUNCT == 0 => Ok(()),
+            Some(bits) if bits != 0 && bits & DEFUNCT == 0 => Ok(None),
             _ => Err(stale()),
         };
         if aref.path == APP_ROOT_PATH {
-            return Ok(());
+            return Ok(None);
         }
         let parent = match self.read_parent_ref(aref) {
             Ok(parent) => parent,
@@ -2513,14 +2566,14 @@ impl LinuxProvider {
             return own_state_decides();
         }
         if parent.path == APP_ROOT_PATH {
-            return Ok(());
+            return Ok(None);
         }
         let Some(parent_state) = self.scan_state_bits(&parent)? else {
-            return Err(stale());
+            return Ok(Some(stale()));
         };
         if parent_state & MANAGES_DESCENDANTS != 0 {
             return match self.scan_state_bits(aref)? {
-                Some(bits) if bits & DEFUNCT == 0 => Ok(()),
+                Some(bits) if bits & DEFUNCT == 0 => Ok(None),
                 _ => Err(stale()),
             };
         }
@@ -2532,20 +2585,16 @@ impl LinuxProvider {
             // their items), so -1 alone is not removal.
             return own_state_decides();
         }
-        let Some((bus, path)) = self.attach_call::<(String, zbus::zvariant::OwnedObjectPath)>(
+        match self.attach_call::<(String, zbus::zvariant::OwnedObjectPath)>(
             &parent,
             "GetChildAtIndex",
             (index,),
-        )?
-        else {
-            return Err(stale());
-        };
-        // A sibling inserted between the two calls can shift the index and
-        // make this a spurious stale; a locator re-resolves and retries.
-        if bus == aref.bus_name && path.as_str() == aref.path {
-            Ok(())
-        } else {
-            Err(stale())
+        ) {
+            Ok(Some((bus, path))) if bus == aref.bus_name && path.as_str() == aref.path => Ok(None),
+            Ok(_) => Ok(Some(stale())),
+            // GTK 4 answers an index past the last child with an error.
+            Err(e @ Error::Platform { .. }) => Ok(Some(e)),
+            Err(e) => Err(e),
         }
     }
 
@@ -5488,10 +5537,14 @@ fn atspi_relation_code(kind: RelationKind) -> Option<u32> {
 
 /// The D-Bus error a peer answers for an object path it no longer serves.
 const UNKNOWN_OBJECT: &str = "org.freedesktop.DBus.Error.UnknownObject";
+/// The D-Bus error for a call the object does not serve. GDBus also answers
+/// it for a path that is gone.
+const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 
 /// Classify the structured reply before rendering it. `UnknownObject` means
 /// this exact accessible was destroyed, not that the peer timed out or that
-/// `GetChildren` is unimplemented. A departed peer means its process exited.
+/// `GetChildren` is unimplemented; `settle_unknown_children` decides an ambiguous
+/// `UnknownMethod` first. A departed peer means its process exited.
 /// Direct reads retain the stale-element error; live traversals prune a
 /// destroyed object through `live_atspi_children`.
 fn children_call_error(err: zbus::Error, aref: &AccessibleRef) -> Error {
@@ -7366,12 +7419,20 @@ mod tests {
         children: Vec<&'static str>,
         state: u64,
         state_error: Option<&'static str>,
+        /// Answer `GetChildren` with `UnknownMethod`.
+        children_unknown: bool,
     }
 
     #[zbus::interface(name = "org.a11y.atspi.Accessible")]
     impl StatePeer {
-        fn get_children(&self) -> Vec<(String, zbus::zvariant::OwnedObjectPath)> {
-            self.children
+        fn get_children(
+            &self,
+        ) -> zbus::fdo::Result<Vec<(String, zbus::zvariant::OwnedObjectPath)>> {
+            if self.children_unknown {
+                return Err(zbus::fdo::Error::UnknownMethod("no GetChildren".into()));
+            }
+            Ok(self
+                .children
                 .iter()
                 .map(|path| {
                     (
@@ -7379,7 +7440,7 @@ mod tests {
                         zbus::zvariant::OwnedObjectPath::try_from(*path).expect("test path"),
                     )
                 })
-                .collect()
+                .collect())
         }
 
         fn get_role_name(&self) -> &str {
@@ -7400,6 +7461,9 @@ mod tests {
             match self.state_error {
                 None => Ok(vec![self.state as u32, (self.state >> 32) as u32]),
                 Some("UnknownObject") => Err(zbus::fdo::Error::UnknownObject("destroyed".into())),
+                Some("ServiceUnknown") => {
+                    Err(zbus::fdo::Error::ServiceUnknown("left the bus".into()))
+                }
                 Some("NoReply") => Err(zbus::fdo::Error::NoReply("unresponsive".into())),
                 Some("UnknownMethod") => Err(zbus::fdo::Error::UnknownMethod(
                     "Object does not exist at path".into(),
@@ -7428,6 +7492,7 @@ mod tests {
                 children: peers.iter().map(|(path, _)| *path).collect(),
                 state: 0,
                 state_error: None,
+                children_unknown: false,
             };
             let mut builder =
                 zbus::blocking::connection::Builder::async_io_unix_stream(server_socket)
@@ -7470,7 +7535,57 @@ mod tests {
             children: vec![],
             state,
             state_error: None,
+            children_unknown: false,
         }
+    }
+
+    /// GTK 4 answers every call on a destroyed widget with `UnknownMethod`. A
+    /// walk drops it, but an app that serves no `GetChildren` is an error:
+    /// reading it as childless would hide its subtree.
+    #[test]
+    fn a_child_destroyed_mid_walk_is_dropped_and_a_missing_call_is_not() {
+        let mut destroyed = state_peer("Destroyed", "push button", 1 << 30);
+        destroyed.children_unknown = true;
+        destroyed.state_error = Some("UnknownMethod");
+        let mut partial = state_peer("Partial", "push button", 1 << 30);
+        partial.children_unknown = true;
+        // The app quit between the two calls. That is not a removed child.
+        let mut exited = state_peer("Exited", "push button", 1 << 30);
+        exited.children_unknown = true;
+        exited.state_error = Some("ServiceUnknown");
+        let (_server, provider, _app) = state_peer_app(vec![
+            ("/destroyed", destroyed),
+            ("/partial", partial),
+            ("/exited", exited),
+        ]);
+        let at = |path: &str| AccessibleRef {
+            bus_name: "org.test.States".into(),
+            path: path.into(),
+        };
+        assert!(provider
+            .live_atspi_children(&at("/destroyed"))
+            .expect("a destroyed child is absence")
+            .is_none());
+        let err = provider
+            .live_atspi_children(&at("/exited"))
+            .expect_err("an app that quit is not an absent child");
+        assert!(
+            matches!(
+                &err,
+                Error::ElementStale {
+                    reason: xa11y_core::StaleReason::ProcessExited,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        let err = provider
+            .live_atspi_children(&at("/partial"))
+            .expect_err("a live object without the call");
+        assert!(
+            matches!(&err, Error::Platform { message, .. } if message.contains("UnknownMethod")),
+            "{err:?}"
+        );
     }
 
     /// Issue #492: Qt's hidden dialog (neither VISIBLE nor ICONIFIED) is not
@@ -7526,6 +7641,10 @@ mod tests {
         children: Vec<&'static str>,
         /// What `GetIndexInParent` answers: -1 for GTK 3's detached zombie.
         index: i32,
+        /// Answered once before `index`: a sibling moved after the read.
+        outdated_index: Option<i32>,
+        /// Answered once before `parent`: the object moved after the read.
+        outdated_parent: Mutex<Option<&'static str>>,
         state: u64,
     }
 
@@ -7535,8 +7654,8 @@ mod tests {
             panic!("ensure_attached must not enumerate the siblings");
         }
 
-        fn get_index_in_parent(&self) -> i32 {
-            self.index
+        fn get_index_in_parent(&mut self) -> i32 {
+            self.outdated_index.take().unwrap_or(self.index)
         }
 
         fn get_child_at_index(
@@ -7561,7 +7680,14 @@ mod tests {
         fn parent(&self) -> (String, zbus::zvariant::OwnedObjectPath) {
             (
                 "org.test.Attach".into(),
-                zbus::zvariant::OwnedObjectPath::try_from(self.parent).expect("test path"),
+                zbus::zvariant::OwnedObjectPath::try_from(
+                    self.outdated_parent
+                        .lock()
+                        .expect("test lock")
+                        .take()
+                        .unwrap_or(self.parent),
+                )
+                .expect("test path"),
             )
         }
     }
@@ -7595,6 +7721,8 @@ mod tests {
                 parent,
                 children,
                 index,
+                outdated_index: None,
+                outdated_parent: Mutex::new(None),
                 state,
             };
             let action = |calls: &std::sync::Arc<_>| CountingAction(std::sync::Arc::clone(calls));
@@ -7602,12 +7730,53 @@ mod tests {
                 .server(zbus::Guid::generate())
                 .expect("server GUID")
                 .p2p()
-                .serve_at("/panel", peer("/org/a11y/atspi/null", vec!["/live"], 0, 0))
+                .serve_at(
+                    "/panel",
+                    peer("/org/a11y/atspi/null", vec!["/live", "/shifted"], 0, 0),
+                )
                 .expect("panel")
                 .serve_at("/live", peer("/panel", vec![], 0, 0))
                 .expect("live")
                 .serve_at("/live", action(&server_calls))
                 .expect("live action")
+                // A sibling was inserted above it after its index was read.
+                .serve_at(
+                    "/shifted",
+                    AttachPeer {
+                        outdated_index: Some(0),
+                        ..peer("/panel", vec![], 1, 0)
+                    },
+                )
+                .expect("shifted")
+                // A sibling above it was removed after its index was read,
+                // so the old index is past the end.
+                .serve_at(
+                    "/new_parent",
+                    peer("/org/a11y/atspi/null", vec!["/last"], 0, 0),
+                )
+                .expect("new parent")
+                .serve_at(
+                    "/last",
+                    AttachPeer {
+                        outdated_index: Some(1),
+                        ..peer("/new_parent", vec![], 0, 0)
+                    },
+                )
+                .expect("last")
+                // Moved to another parent after its parent was read.
+                .serve_at("/other", peer("/org/a11y/atspi/null", vec!["/moved"], 0, 0))
+                .expect("other")
+                .serve_at(
+                    "/moved",
+                    AttachPeer {
+                        outdated_parent: Mutex::new(Some("/panel")),
+                        ..peer("/other", vec![], 0, 0)
+                    },
+                )
+                .expect("moved")
+                // Every index it reports is past the end.
+                .serve_at("/astray", peer("/panel", vec![], 9, 0))
+                .expect("astray")
                 // Still answers, still names its parent, index -1, and
                 // reports the empty state set of a destroyed widget.
                 .serve_at("/zombie", peer("/panel", vec![], -1, 0))
@@ -7709,6 +7878,18 @@ mod tests {
             .do_atspi_action_by_index(&at("/live"), 0)
             .expect("an attached object acts");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        for path in ["/shifted", "/last", "/moved"] {
+            provider
+                .ensure_attached(&at(path))
+                .unwrap_or_else(|e| panic!("{path} moved during the check: {e}"));
+        }
+        let err = provider
+            .ensure_attached(&at("/astray"))
+            .expect_err("no slot is ever found");
+        assert!(
+            matches!(&err, Error::Platform { message, .. } if message.contains("no such child")),
+            "the parent's own answer is reported: {err:?}"
+        );
 
         let err = provider
             .do_atspi_action_by_index(&at("/zombie"), 0)

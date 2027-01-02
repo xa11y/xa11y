@@ -480,6 +480,35 @@ impl Element {
         Ok(parent.map(|d| Element::new(d, Arc::clone(&self.provider))))
     }
 
+    /// Create a [`Locator`](crate::Locator) that searches inside this element.
+    ///
+    /// Like [`App::locator`](crate::App::locator) it matches descendants,
+    /// never this element itself, and searches again on every use. The
+    /// element is not searched for again: the locator stays on this platform
+    /// node wherever the node moves. Once it is removed or replaced, using the
+    /// locator fails with [`Error::ElementStale`] at once, without waiting
+    /// out the timeout. That includes `exists()`. The exceptions are
+    /// `wait_detached` and `wait_hidden`, which succeed when this element was
+    /// removed or its process is gone.
+    ///
+    /// A virtualized list can reuse one node for another record. The node is
+    /// then still live, so read the element again before acting on it if its
+    /// list may have scrolled or refreshed.
+    ///
+    /// ```ignore
+    /// let row = table.children()?.into_iter().find(is_overdue)?;
+    /// row.locator(r#"button[name="Delete"]"#).press()?;
+    /// ```
+    ///
+    /// [`Error::ElementStale`]: crate::Error::ElementStale
+    pub fn locator(&self, selector: &str) -> crate::locator::Locator {
+        crate::locator::Locator::new_for_element(
+            Arc::clone(&self.provider),
+            self.data.clone(),
+            selector,
+        )
+    }
+
     /// Get the process ID from the element data.
     pub fn pid(&self) -> Option<u32> {
         self.data.pid
@@ -1538,8 +1567,10 @@ mod tests {
     //! errors fire before the provider is ever called.
 
     use super::*;
+    use crate::error::{Result, StaleReason};
     use crate::mock::{build_provider, MockProvider};
     use crate::selector::Selector;
+    use std::time::Duration;
 
     #[test]
     fn legacy_tree_bounds_the_result_even_without_identities() {
@@ -2046,6 +2077,199 @@ mod tests {
             let back: HiddenReason = serde_json::from_str(&json).expect("round-trips");
             assert_eq!(back, reason);
         }
+    }
+
+    // ── Element::locator (#804) ─────────────────────────────────────
+
+    const BACK: &str = r#"button[name="Back"]"#;
+
+    /// The result of every kind of use of `locator` that must fail once the
+    /// element it searches in is gone.
+    fn uses(locator: &crate::Locator) -> Vec<(&'static str, Result<()>)> {
+        let wait = Duration::from_secs(10);
+        vec![
+            ("exists", locator.exists().map(drop)),
+            ("count", locator.count().map(drop)),
+            ("element", locator.element().map(drop)),
+            ("elements", locator.elements().map(drop)),
+            ("elements_prefix", locator.elements_prefix(1).map(drop)),
+            ("nth", locator.clone().nth(1).exists().map(drop)),
+            ("child", locator.clone().child("button").count().map(drop)),
+            ("dump", locator.dump(None).map(drop)),
+            ("press", locator.press()),
+            ("text", locator.text().length().map(drop)),
+            ("wait_visible", locator.wait_visible(wait).map(drop)),
+            ("wait_stable", locator.wait_stable(wait).map(drop)),
+            (
+                "wait_until",
+                locator.wait_until(|el| el.is_none(), wait).map(drop),
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_element_locator_searches_only_inside_the_element() {
+        let provider = build_provider();
+        let toolbar = find_element(&provider, r#"toolbar[name="Navigation"]"#);
+        let names: Vec<_> = toolbar
+            .locator("button")
+            .elements()
+            .expect("search")
+            .iter()
+            .map(|e| e.name.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(names, ["Back", "Forward"]);
+        // Descendants only: neither the element nor what surrounds it.
+        assert!(!toolbar.locator("toolbar").exists().expect("search"));
+        assert!(!toolbar.locator("window").exists().expect("search"));
+
+        toolbar.locator("button").nth(1).press().expect("press");
+        let back = find_element(&provider, BACK);
+        assert_eq!(last_action(&provider).0, back.handle);
+    }
+
+    #[test]
+    fn an_element_locator_still_auto_waits() {
+        let provider = build_provider();
+        let toolbar = find_element(&provider, "toolbar");
+        let back = find_element(&provider, BACK);
+        provider.animate(
+            "Back",
+            vec![
+                (back.bounds, false),
+                (back.bounds, false),
+                (back.bounds, true),
+            ],
+        );
+        toolbar.locator(BACK).press().expect("waits until visible");
+        assert_eq!(last_action(&provider).1, "press");
+    }
+
+    #[test]
+    fn an_element_locator_fails_at_once_when_the_element_is_gone() {
+        let provider = build_provider();
+        let toolbar = find_element(&provider, "toolbar");
+        let locator = toolbar
+            .locator("button")
+            .with_timeout(Duration::from_secs(10));
+        provider.remove_node("Navigation");
+        let start = std::time::Instant::now();
+        for (name, result) in uses(&locator) {
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::ElementStale {
+                        reason: StaleReason::Removed,
+                        ..
+                    })
+                ),
+                "{name}: {result:?}"
+            );
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "no wait ran out");
+        assert!(provider.actions().is_empty(), "nothing reached the app");
+    }
+
+    #[test]
+    fn an_element_locator_refuses_matches_under_a_reused_id() {
+        // The id now names another node whose children still match.
+        let provider = build_provider();
+        let toolbar = find_element(&provider, "toolbar");
+        provider.replace_node_role("Navigation", Role::Group);
+        for (name, result) in uses(&toolbar.locator("button")) {
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::ElementStale {
+                        reason: StaleReason::IdentityChanged,
+                        ..
+                    })
+                ),
+                "{name}: {result:?}"
+            );
+        }
+        assert!(provider.actions().is_empty(), "nothing reached the app");
+    }
+
+    #[test]
+    fn waiting_for_absence_succeeds_only_when_the_element_is_known_gone() {
+        for (reason, gone) in [
+            (StaleReason::Removed, true),
+            (StaleReason::ProcessExited, true),
+            (StaleReason::ProcessRestarted, true),
+            (StaleReason::IdentityChanged, false),
+            (StaleReason::Evicted, false),
+        ] {
+            let provider = build_provider();
+            let back = find_element(&provider, "toolbar").locator(BACK);
+            provider.fail_revalidate("Navigation", Error::stale(reason, "toolbar"));
+            for result in [
+                back.wait_detached(Duration::from_secs(5)),
+                back.wait_hidden(Duration::from_secs(5)),
+            ] {
+                match result {
+                    Ok(()) => assert!(gone, "{reason}: the node may still exist"),
+                    Err(Error::ElementStale { .. }) => assert!(!gone, "{reason}"),
+                    Err(e) => panic!("{reason}: {e:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stale_node_inside_a_live_element_is_not_absence() {
+        let provider = build_provider();
+        let toolbar = find_element(&provider, "toolbar");
+        provider.fail_children("Back", Error::stale(StaleReason::Removed, "Back"));
+        let forward = toolbar.locator(r#"button[name="Forward"]"#);
+        for result in [
+            forward.wait_detached(Duration::from_millis(300)),
+            forward.wait_hidden(Duration::from_millis(300)),
+        ] {
+            assert!(
+                matches!(result, Err(Error::ElementStale { .. })),
+                "Forward is still there: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_element_removed_during_a_wait_ends_the_wait() {
+        let provider = build_provider();
+        let toolbar = find_element(&provider, "toolbar");
+        let long = Duration::from_secs(30);
+        let start = std::time::Instant::now();
+        let (appears, leaves) = std::thread::scope(|s| {
+            let appears = s.spawn(|| toolbar.locator("slider").wait_visible(long));
+            let leaves = s.spawn(|| toolbar.locator(BACK).wait_detached(long));
+            std::thread::sleep(Duration::from_millis(250));
+            provider.remove_node("Navigation");
+            (
+                appears.join().expect("no panic"),
+                leaves.join().expect("no panic"),
+            )
+        });
+        assert!(
+            matches!(appears, Err(Error::ElementStale { .. })),
+            "{appears:?}"
+        );
+        leaves.expect("Back went away with its toolbar");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_element_locator_reports_a_failed_check_and_keeps_a_failed_search() {
+        let failure = |code| Error::platform(code, "broken");
+        let code = |r: Result<bool>| match r {
+            Err(Error::Platform { code, .. }) => code,
+            other => panic!("expected a platform error, got {other:?}"),
+        };
+        let provider = build_provider();
+        let back = find_element(&provider, "toolbar").locator(BACK);
+        provider.fail_revalidate("Navigation", failure(1));
+        assert_eq!(code(back.exists()), 1, "an unproven element is not trusted");
+        provider.fail_children("Navigation", failure(2));
+        assert_eq!(code(back.exists()), 2, "the search failed first");
     }
 
     // ── Identity and liveness (#481) ────────────────────────────────

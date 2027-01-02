@@ -529,7 +529,7 @@ rust_only = [
     { method = "ShellSurface::data", reason = "Internal plumbing for provider implementors, not user API." },
 
     # Internal Rust constructors / accessors.
-    { method = "Locator::new", reason = "Internal Rust constructor; bindings build Locators via App.locator() / module-level locator()." },
+    { method = "Locator::new", reason = "Internal Rust constructor; bindings build Locators via App.locator() / Element.locator() / module-level locator()." },
     { method = "Element::new", reason = "Internal Rust constructor; bindings obtain Elements via Locator / navigation." },
     { method = "Element::for_role", reason = "Flattened from ElementData: the provider-side constructor for a bare ElementData. Bindings receive elements from the provider and never build one." },
     { method = "Event::new", reason = "Provider-side constructor for an Event. Bindings receive events from a Subscription and never build one." },
@@ -626,7 +626,7 @@ rust_only = [
     { method = "ShellSurface::by_kind_with", reason = "Binding uses the process-wide default provider and takes no `backend`: native and uia are one Windows provider and IA2 has no shell surface discovery (the CLI refuses --backend with --shell for the same reason)." },
     { method = "ShellSurface::data", reason = "Internal plumbing for provider implementors, not user API." },
 
-    { method = "Locator::new", reason = "Internal Rust constructor; bindings build Locators via App.locator() / module-level locator()." },
+    { method = "Locator::new", reason = "Internal Rust constructor; bindings build Locators via App.locator() / Element.locator() / module-level locator()." },
     { method = "Element::new", reason = "Internal Rust constructor; bindings obtain Elements via Locator / navigation." },
     { method = "Element::for_role", reason = "Flattened from ElementData: the provider-side constructor for a bare ElementData. Bindings receive elements from the provider and never build one." },
     { method = "Event::new", reason = "Provider-side constructor for an Event. Bindings receive events from a Subscription and never build one." },

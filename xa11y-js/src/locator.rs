@@ -8,9 +8,10 @@ use crate::types::{parse_timeout_options, TimeoutOptions, TreeNode};
 
 /// A resilient element reference that re-queries on each interaction.
 ///
-/// Locators never hold a live reference to a UI element. Instead, they
-/// store a selector and resolve it on demand, making them immune to
-/// staleness. Action methods (`press`, `typeText`, `toggle`, …) auto-wait
+/// A Locator stores where to start and a selector, and searches again on
+/// each use, so a match that was replaced is found again. The starting point
+/// is not searched for again: a locator from `Element.locator()` rejects with
+/// `ElementStaleError` once that element is gone. Action methods (`press`, `typeText`, `toggle`, …) auto-wait
 /// for the element to appear before acting, up to the process-wide default
 /// timeout — 5 seconds unless overridden via `setDefaultTimeout()` or the
 /// `XA11Y_DEFAULT_TIMEOUT` environment variable.

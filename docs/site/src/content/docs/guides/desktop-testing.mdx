@@ -285,6 +285,6 @@ tree, tries selectors, and streams events without a rebuild.
 ## Tips
 
 - **Be specific with selectors.** `button[name='7']` is better than `button`, because it won't break when the UI adds more buttons.
-- **Use locators, not elements, for interactions.** Locators re-resolve their selector on every operation, making them resilient to UI changes.
+- **Use locators, not elements, for interactions.** Locators re-resolve their selector on every operation, making them resilient to UI changes. To search inside an element you picked in code, use [`element.locator()`](/explanation/how-it-works/#from-an-element-to-a-locator) right after picking it.
 - **Prefer `wait_until` for complex assertions.** Combine the wait and the condition instead of sleeping then asserting, and the test passes as soon as the UI is ready.
 - **Keep timeouts generous in CI.** CI machines are slower. Use 5 to 10 seconds for waits even if your local machine resolves in milliseconds, or raise the process-wide default once with `set_default_timeout()` / `XA11Y_DEFAULT_TIMEOUT` instead of touching every call site.

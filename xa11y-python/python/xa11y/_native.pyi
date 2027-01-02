@@ -1364,6 +1364,20 @@ class Element:
         """Get direct children (lazy — each call queries the provider)."""
     def parent(self) -> Element | None:
         """Get parent element (lazy — each call queries the provider)."""
+    def locator(self, selector: str) -> Locator:
+        """Create a Locator that searches inside this element.
+
+        Matches descendants, never this element itself. The selector is
+        searched again on every use, but this element is not: once it is
+        removed or replaced, using the locator raises
+        :class:`ElementStaleError` at once, ``exists()`` included.
+        ``wait_detached`` and ``wait_hidden`` instead succeed when this
+        element was removed or its process is gone.
+
+        A virtualized list can reuse one node for another record. The node is
+        then still live, so read the element again before acting on it if its
+        list may have scrolled or refreshed.
+        """
     def capture(
         self,
         *,
@@ -1555,8 +1569,10 @@ class Element:
 class Locator:
     """A resilient element reference that re-queries on each interaction.
 
-    Locators never hold a live reference to a UI element. Instead, they store
-    a selector and resolve it on demand, making them immune to staleness.
+    A Locator stores where to start and a selector, and searches again on
+    each use, so a match that was replaced is found again. The starting point
+    is not searched for again: a locator from :meth:`Element.locator` raises
+    :class:`ElementStaleError` once that element is gone.
     Action methods auto-wait for the element to appear before acting, using
     the process-wide default timeout (5 seconds unless overridden via
     :func:`set_default_timeout` or the ``XA11Y_DEFAULT_TIMEOUT`` environment

@@ -615,7 +615,7 @@ gives it selectors to resolve.
 | `windows` | `app`, `pid`, `backend`, `limit` |
 | `enable_web_accessibility` | `app`, `pid`, `backend` |
 | `tree` | `app`, `pid`, `shell`, `backend`, `max_depth`, `max_nodes`, `detail` |
-| `find` | `selector`, `app`, `pid`, `shell`, `backend`, `limit`, `stable` |
+| `find` | `selector`, `ref`, `app`, `pid`, `shell`, `backend`, `limit`, `stable` |
 | `action` | `action`, `selector` or `ref`, `app`, `pid`, `shell`, `backend`, `value`, `start`, `end`, `at`, `size` |
 | `text` | `op`, `selector` or `ref`, `app`, `pid`, `shell`, `backend`, `start`, `end`, `find`, `occurrence`, `offset`, `unit`, `limit` |
 | `table` | `op`, `selector` or `ref`, `app`, `pid`, `shell`, `backend`, `row`, `column`, `limit` |
@@ -643,7 +643,10 @@ the same syntax the library takes; see [Selectors](/reference/selectors/).
 Every `tree` node, `find` match, `windows` window, `relations` target,
 `table` element, and `text` `object-at` result carries a `ref` such as `c3:17`. `action`, `text`,
 `table` and `relations` take one in place of `selector` (and then no `app`,
-`pid`, `shell` or `backend`), and act on exactly that element. A ref is never
+`pid`, `shell` or `backend`), and act on exactly that element. `find` takes one
+together with `selector`, in place of the target, and searches inside that
+element, as [`element.locator()`](/reference/locator/#searching-inside-an-element)
+does. A ref is never
 re-resolved by selector: an element that was removed or replaced fails with
 `element_stale` and a `stale_reason`. The server keeps the refs of its 8 most
 recent results that returned elements, and an older ref fails with
