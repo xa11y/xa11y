@@ -15,7 +15,7 @@ on:
       seed:
         description: First seed (default, the run number)
       trees:
-        description: How many trees (default, 1000 on Linux and 500 on Windows)
+        description: How many trees (default, 1000 on Linux and 500 elsewhere)
 
 permissions:
   contents: read
@@ -66,3 +66,19 @@ jobs:
         env:
           XA11Y_RANDOM_TREES: ${{ inputs.trees || '500' }}
         run: cargo test --locked -p xa11y-windows --test random_trees
+
+  macos:
+    name: macOS provider
+    # As the macOS job in ci.yml: easier to get than macos-latest.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+
+      - name: Search random trees
+        env:
+          XA11Y_RANDOM_TREES: ${{ inputs.trees || '500' }}
+        run: scripts/random_trees_macos.sh

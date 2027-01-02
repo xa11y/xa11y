@@ -50,7 +50,7 @@ binary against the live app).
 ### Random selectors check every resolver against the contract
 
 Each backend resolves selectors with its own traversal, and a wrong answer there
-acts on the wrong element without an error. Four tests make up selectors and
+acts on the wrong element without an error. Five tests make up selectors and
 compare the answer with a small resolver that is written to be obviously right:
 
 | Test | Runs | Covers |
@@ -58,13 +58,15 @@ compare the answer with a small resolver that is written to be obviously right:
 | `xa11y-core/src/path_query.rs` | `cargo xtask test` | core's two resolvers, on random trees |
 | `xa11y-linux/src/atspi/random_tests.rs` | `cargo xtask test`, and nightly with new cases | the Linux provider over a fake bus, on random trees, including how many calls it makes |
 | `xa11y-windows/tests/random_trees.rs` | `cargo test` on Windows, and nightly with new cases | the Windows provider over real UI Automation, on random trees, including how often it lists a node's children |
+| `xa11y-macos/tests/random_trees.rs` | `scripts/random_trees_macos.sh`, in the macOS CI job, and nightly with new cases | the same for the macOS provider over the real Accessibility API |
 | `tests/suites/python/test_random_selectors.py` | every app × OS cell | the real provider on the real app |
 
 A failure prints the smallest selector that still fails and the seed to repeat
-it. The Windows test starts itself again as an application that serves the tree
-through UI Automation's own provider interfaces, so it also checks that the
-tree is read correctly. `xa11y-core/src/random_app.rs` holds the part of it that
-is not about Windows.
+it. The Windows and macOS tests start themselves again as an application that
+serves the tree through the platform's own accessibility interfaces, so they
+also check that the tree is read correctly. `xa11y-core/src/random_app.rs` holds
+the part they share. The macOS one needs the Accessibility permission, so
+`cargo test` skips it. The script grants the permission, which needs `sudo`.
 
 To repeat a user's report on Linux, save the app's `tree()` as JSON and
 name the file in `XA11Y_RANDOM_TREE`:

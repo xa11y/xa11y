@@ -212,6 +212,11 @@ jobs:
       # locally via `./scripts/run_integ_tests_macos.sh` where their terminal
       # already has TCC. The ax_calls_* tests are #[ignore]d so they are
       # skipped by `cargo test --workspace`.
+      #
+      # The random trees are the exception: they need no desktop but their own
+      # window, and the script runs them from a fixed path.
+      - name: Search random trees through the Accessibility API
+        run: scripts/random_trees_macos.sh
 
       # Qt-on-macOS compat/actions/events run in the `integ` matrix below
       # (macos-latest × qt). The macOS AX tree exposes Qt widgets findably
