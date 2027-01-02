@@ -2353,7 +2353,6 @@ impl LinuxProvider {
         // sync with `states_from_bits` in events.rs.
         const ACTIVE: u64 = 1 << 1;
         const BUSY: u64 = 1 << 3;
-        const CHECKED: u64 = 1 << 4;
         const EDITABLE: u64 = 1 << 7;
         const ENABLED: u64 = 1 << 8;
         const EXPANDABLE: u64 = 1 << 9;
@@ -2364,24 +2363,12 @@ impl LinuxProvider {
         const MODAL: u64 = 1 << 16;
         const SELECTED: u64 = 1 << 23;
         const SENSITIVE: u64 = 1 << 24;
-        const INDETERMINATE: u64 = 1 << 32;
         const REQUIRED: u64 = 1 << 33;
 
         let enabled = (bits & ENABLED) != 0 || (bits & SENSITIVE) != 0;
         let visible = atspi_visible(bits);
 
-        let checked = match role {
-            Role::CheckBox | Role::RadioButton | Role::MenuItem | Role::Switch => {
-                if (bits & INDETERMINATE) != 0 {
-                    Some(Toggled::Mixed)
-                } else if (bits & CHECKED) != 0 {
-                    Some(Toggled::On)
-                } else {
-                    Some(Toggled::Off)
-                }
-            }
-            _ => None,
-        };
+        let checked = checked_from_bits(bits, role);
 
         let expanded = if (bits & EXPANDABLE) != 0 {
             Some((bits & EXPANDED) != 0)
@@ -4924,6 +4911,31 @@ fn role_has_value(role: Role) -> bool {
     )
 }
 
+/// Decode the toggle state of a toggleable role; `None` for any other role.
+///
+/// A toggle button (`Role::Switch`) that is on sets `PRESSED`, not `CHECKED`,
+/// in AccessKit, GTK and Chromium, while `Gtk.Switch` and the AT-SPI `Switch`
+/// role set `CHECKED`, so either bit means on. `PRESSED` is read for no other
+/// role: there it can mean that the pointer is holding the widget down.
+pub(crate) fn checked_from_bits(bits: u64, role: Role) -> Option<Toggled> {
+    const CHECKED: u64 = 1 << 4;
+    const PRESSED: u64 = 1 << 20;
+    const INDETERMINATE: u64 = 1 << 32;
+
+    let on = match role {
+        Role::CheckBox | Role::RadioButton | Role::MenuItem => CHECKED,
+        Role::Switch => CHECKED | PRESSED,
+        _ => return None,
+    };
+    Some(if (bits & INDETERMINATE) != 0 {
+        Toggled::Mixed
+    } else if (bits & on) != 0 {
+        Toggled::On
+    } else {
+        Toggled::Off
+    })
+}
+
 /// Whether a role typically supports actions via the Action interface.
 /// Container and display-only roles are skipped to save D-Bus round-trips.
 ///
@@ -4941,6 +4953,7 @@ pub(crate) fn role_has_actions(role: Role) -> bool {
         Role::Button
             | Role::CheckBox
             | Role::RadioButton
+            | Role::Switch
             | Role::MenuItem
             | Role::Link
             | Role::ComboBox
@@ -6872,6 +6885,30 @@ mod tests {
             refine_menu_role(Role::MenuItem, &["press".to_string()]),
             Role::MenuItem
         );
+    }
+
+    #[test]
+    fn a_switch_is_on_when_pressed_or_checked() {
+        const CHECKED: u64 = 1 << 4;
+        const PRESSED: u64 = 1 << 20;
+        const INDETERMINATE: u64 = 1 << 32;
+        // Both decoders: a queried element and an event target.
+        let decoders: [fn(u64, Role) -> Option<Toggled>; 2] = [
+            |bits, role| LinuxProvider::decode_states(bits, true, role, false).checked,
+            |bits, role| crate::events::states_from_bits(bits, role, true, false).checked,
+        ];
+        for checked in decoders {
+            assert_eq!(checked(0, Role::Switch), Some(Toggled::Off));
+            assert_eq!(checked(PRESSED, Role::Switch), Some(Toggled::On));
+            assert_eq!(checked(CHECKED, Role::Switch), Some(Toggled::On));
+            assert_eq!(
+                checked(PRESSED | INDETERMINATE, Role::Switch),
+                Some(Toggled::Mixed)
+            );
+            // Held down is not toggled on.
+            assert_eq!(checked(PRESSED, Role::CheckBox), Some(Toggled::Off));
+            assert_eq!(checked(PRESSED, Role::Button), None);
+        }
     }
 
     #[test]

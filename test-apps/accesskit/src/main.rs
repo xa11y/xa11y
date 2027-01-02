@@ -161,6 +161,10 @@ const SECOND_DUPLICATE: NodeId = NodeId(89);
 const REPLACEMENT_DUPLICATE: NodeId = NodeId(90);
 const MUTATE_DUPLICATES: NodeId = NodeId(91);
 const DUPLICATE_COUNTS: NodeId = NodeId(92);
+
+// A switch whose only action is Click. On Linux AccessKit reports it as a
+// toggle button, and its on state as `PRESSED` rather than `CHECKED` (#814).
+const SWITCH: NodeId = NodeId(93);
 /// The URL the fixture's "Docs Link" points at.
 const DOC_LINK_URL: &str = "https://example.com/docs";
 /// How long one slide takes. Long enough that a short `wait_stable` started
@@ -202,6 +206,7 @@ const CLOSE_DIALOG_BTN: NodeId = NodeId(1);
 
 struct AppState {
     checkbox_checked: bool,
+    switch_on: bool,
     cancel_enabled: bool,
     text_value: String,
     slider_value: f64,
@@ -229,6 +234,7 @@ impl AppState {
     fn new() -> Self {
         Self {
             checkbox_checked: false,
+            switch_on: false,
             cancel_enabled: false,
             text_value: "John Doe".to_string(),
             slider_value: 50.0,
@@ -445,6 +451,7 @@ fn build_main_panel(state: &AppState, nodes: &mut Vec<(NodeId, Node)>) {
         START_SLIDE_BTN,
         SLIDE_TARGET,
         CHECKBOX,
+        SWITCH,
         RADIO_GROUP,
         SLIDER,
         SPINNER,
@@ -563,6 +570,17 @@ fn build_main_panel(state: &AppState, nodes: &mut Vec<(NodeId, Node)>) {
     checkbox.add_action(Action::Click);
     checkbox.add_action(Action::Focus);
     nodes.push((CHECKBOX, checkbox));
+
+    // Switch
+    let mut switch = Node::new(Role::Switch);
+    switch.set_label("Enable feature");
+    switch.set_toggled(if state.switch_on {
+        Toggled::True
+    } else {
+        Toggled::False
+    });
+    switch.add_action(Action::Click);
+    nodes.push((SWITCH, switch));
 
     // Radio group
     let mut radio_group = Node::new(Role::RadioGroup);
@@ -1087,6 +1105,12 @@ fn handle_action(request: &ActionRequest, state: &mut AppState) -> bool {
         (id, Action::Click) if id == CHECKBOX => {
             state.checkbox_checked = !state.checkbox_checked;
             state.cancel_enabled = state.checkbox_checked;
+            true
+        }
+
+        // Switch toggle
+        (id, Action::Click) if id == SWITCH => {
+            state.switch_on = !state.switch_on;
             true
         }
 

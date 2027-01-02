@@ -182,7 +182,10 @@ impl Provider<'_> {
             self.must("GetState", node),
             self.must("GetExtents", node),
             async {
-                if matches!(role, Role::Button | Role::Link | Role::CheckBox) {
+                if matches!(
+                    role,
+                    Role::Button | Role::Link | Role::CheckBox | Role::Switch
+                ) {
                     self.must("NActions", node).await;
                     self.must("GetName", node).await;
                     self.must("GetName", node).await;
