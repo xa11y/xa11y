@@ -473,6 +473,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         fullscreenButton.action = #selector(AppDelegate.onToggleFullscreenPressed)
         dynBox.addSubview(fullscreenButton)
 
+        // A checkbox that exists only between two presses, so a test can hold
+        // an element the app has since destroyed (#817).
+        let toggleExtra = NSButton(frame: NSRect(x: 190, y: 10, width: 180, height: 24))
+        toggleExtra.bezelStyle = .rounded
+        toggleExtra.title = "Toggle Extra Option"
+        toggleExtra.setAccessibilityLabel("Toggle Extra Option")
+        toggleExtra.target = self
+        toggleExtra.action = #selector(AppDelegate.onToggleExtraPressed(_:))
+        dynBox.addSubview(toggleExtra)
+
         // An element whose only action is AXOpen (the Finder-sidebar shape):
         // `press` must be advertised on it and dispatch to AXOpen.
         let openTarget = OpenOnlyHost(frame: NSRect(x: 420, y: 44, width: 200, height: 24))
@@ -516,6 +526,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             rowCount -= 1
             listTable.reloadData()
         }
+    }
+
+    @objc func onToggleExtraPressed(_ sender: NSButton) {
+        if let extra = extraOption {
+            // The superview holds the only other reference: this destroys it.
+            extra.removeFromSuperview()
+            extraOption = nil
+            return
+        }
+        let extra = NSButton(checkboxWithTitle: "Extra Option", target: nil, action: nil)
+        extra.frame = NSRect(x: 420, y: 10, width: 160, height: 24)
+        extra.setAccessibilityLabel("Extra Option")
+        sender.superview?.addSubview(extra)
+        extraOption = extra
     }
 
     @objc func onToggleFullscreenPressed() {
@@ -565,6 +589,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var listTable: NSTableView!
     var usersTable: NSTableView!
     var statusLabel: NSTextField!
+    var extraOption: NSButton?
     var rowCount: Int = 5
     let users = [["Alice", "Admin"], ["Bob", "User"]]
     var produceTree: NSOutlineView!

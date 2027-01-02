@@ -428,4 +428,135 @@ mod tests {
     // dedicated Win32 test app (future `test-apps/win32/`) or widget
     // additions to the AccessKit app that exercise the relevant bridge
     // code paths.
+
+    // ── Event targets are live handles (#817) ──
+
+    /// The target of a UIA event is a handle into the subscribing provider:
+    /// it compares equal to the queried element, navigates, and acts.
+    ///
+    /// Pressing the checkbox through its own event's target flips it back,
+    /// which is both the proof and the cleanup.
+    #[test]
+    #[ignore]
+    fn event_target_is_actionable_win() {
+        use std::time::Duration;
+        let app = h::app_root();
+        let chk = app
+            .locator("check_box")
+            .element()
+            .expect("check_box not found");
+        let was_on = chk.states.checked == Some(Toggled::On);
+
+        let sub = app.subscribe().expect("subscribe");
+        chk.toggle().expect("toggle failed");
+        // One notification raises both kinds, and they share its handle.
+        let of_checkbox = |e: &Event| e.target.as_ref().is_some_and(|t| t.role == Role::CheckBox);
+        let state = sub
+            .wait_for(
+                |e| matches!(e.kind, EventKind::StateChanged { .. }) && of_checkbox(e),
+                Duration::from_secs(3),
+            )
+            .expect("StateChanged must be delivered within 3s");
+        let value = sub
+            .wait_for(
+                |e| e.kind == EventKind::ValueChanged && of_checkbox(e),
+                Duration::from_secs(3),
+            )
+            .expect("ValueChanged must be delivered within 3s");
+        drop(sub);
+
+        let data = state.target.expect("target");
+        assert_ne!(data.handle, 0, "an event target is a live handle");
+        assert_eq!(data.handle, value.target.expect("target").handle);
+        assert_eq!(
+            data.actions, chk.actions,
+            "the target advertises what a queried element advertises"
+        );
+        let target = Element::new(data, std::sync::Arc::clone(app.provider()));
+        target.check_alive().expect("the target names a live node");
+        assert!(target.same_as(&chk).expect("identity"));
+        let parent = target.parent().expect("parent").expect("has a parent");
+        let queried_parent = chk.parent().expect("parent").expect("has a parent");
+        assert!(parent.same_as(&queried_parent).expect("identity"));
+
+        target.press().expect("press through the event target");
+        let flipped_back = (0..30).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = app
+                .locator("check_box")
+                .element()
+                .expect("check_box not found (after)");
+            (now.states.checked == Some(Toggled::On)) == was_on
+        });
+        assert!(
+            flipped_back,
+            "pressing the event target must toggle the live checkbox back"
+        );
+    }
+
+    /// A focus event's target is the element a query finds, and once the app
+    /// has removed that element an action on it is stale.
+    #[test]
+    #[ignore]
+    fn event_target_of_a_removed_element_is_stale_win() {
+        use std::time::Duration;
+
+        /// Closes the dialog if the test leaves it open: the suite shares
+        /// one app instance.
+        struct DialogCleanup;
+        impl Drop for DialogCleanup {
+            fn drop(&mut self) {
+                // Best effort: `Drop` must not unwind, and a dialog that is
+                // already closed has nothing to clean up.
+                if let Ok(btn) = h::app_root()
+                    .locator(r#"button[name="Close Dialog"]"#)
+                    .element()
+                {
+                    let _ = btn.press();
+                }
+            }
+        }
+
+        let app = h::app_root();
+        let sub = app.subscribe().expect("subscribe");
+        let _cleanup = DialogCleanup;
+        app.locator(r#"button[name="Open Dialog"]"#)
+            .press()
+            .expect("press Open Dialog");
+        let close = app.locator(r#"button[name="Close Dialog"]"#);
+        close
+            .wait_attached(Duration::from_secs(5))
+            .expect("the dialog opens");
+        let queried = close.element().expect("Close Dialog");
+        // Opening the dialog may already have focused its only control.
+        queried.focus().expect("focus Close Dialog");
+
+        let event = sub
+            .wait_for(
+                |e| {
+                    e.kind == EventKind::FocusChanged
+                        && e.target
+                            .as_ref()
+                            .is_some_and(|t| t.name.as_deref() == Some("Close Dialog"))
+                },
+                Duration::from_secs(5),
+            )
+            .expect("FocusChanged on the dialog's button must be delivered within 5s");
+        let target = Element::new(
+            event.target.expect("FocusChanged target"),
+            std::sync::Arc::clone(app.provider()),
+        );
+        assert!(target.same_as(&queried).expect("identity"));
+
+        target
+            .press()
+            .expect("press Close Dialog through the event target");
+        close
+            .wait_detached(Duration::from_secs(5))
+            .expect("the dialog closes");
+        match target.press() {
+            Err(Error::ElementStale { .. }) => {}
+            other => panic!("press on a closed dialog's button: expected stale, got {other:?}"),
+        }
+    }
 }

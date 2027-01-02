@@ -19,10 +19,25 @@
 //! crates only.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 /// How many native objects a backend keeps reachable at once. Several large
 /// tree reads' worth, while still bounded.
 pub const MAX_CACHED_ELEMENTS: usize = 65_536;
+
+/// How many event targets a backend keeps reachable at once, over all the
+/// subscriptions of one provider: four default event buffers
+/// ([`DEFAULT_EVENT_BUFFER`](crate::event_provider::DEFAULT_EVENT_BUFFER)), so
+/// a target normally outlives its wait in the buffer and some time in the
+/// caller's hands. A larger [`SubscribeOptions::buffer`], or more than four
+/// full default ones, can hold events whose target is already evicted; acting
+/// on one is a stale-element error.
+///
+/// [`SubscribeOptions::buffer`]: crate::event_provider::SubscribeOptions::buffer
+///
+/// Lower than [`MAX_CACHED_ELEMENTS`] because a subscription fills it
+/// unattended, for as long as it stays open.
+pub const MAX_EVENT_TARGETS: usize = 4 * crate::event_provider::DEFAULT_EVENT_BUFFER;
 
 /// Insertion-order-bounded handle table with refresh-on-update.
 ///
@@ -126,6 +141,78 @@ impl<T> BoundedHandleCache<T> {
     }
 }
 
+/// The native objects behind event targets, shared by a provider and its
+/// subscriptions (issue #817).
+///
+/// Separate from the table queries fill, so that a busy subscription evicts
+/// only older event targets and never a handle a query returned. The handles
+/// must come from the same counter as the provider's query handles: a lookup
+/// that misses one table tries the other.
+///
+/// For a backend that mints a handle per read. Linux gives an object the
+/// handle it already has, so its events refresh the query table instead.
+#[derive(Debug)]
+pub struct EventTargets<T>(Arc<Mutex<BoundedHandleCache<T>>>);
+
+impl<T> EventTargets<T> {
+    /// An empty table of [`MAX_EVENT_TARGETS`].
+    pub fn new() -> Self {
+        Self::with_capacity(MAX_EVENT_TARGETS)
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
+        Self(Arc::new(Mutex::new(BoundedHandleCache::new(capacity))))
+    }
+
+    /// Keep `value` reachable under `handle`, evicting the oldest target
+    /// when the table is full.
+    ///
+    /// Returns what it evicted. Drop it once no lock is held: releasing a
+    /// native object can call into the platform.
+    #[must_use = "drop the evicted objects outside any lock"]
+    pub fn register(&self, handle: u64, value: T) -> Vec<(u64, T)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert_evicting(handle, value)
+    }
+
+    /// The object behind `handle`, if it is an event target still held.
+    pub fn get(&self, handle: u64) -> Option<T>
+    where
+        T: Clone,
+    {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&handle)
+            .cloned()
+    }
+
+    /// How many targets the table holds.
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Whether the table is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<T> Default for EventTargets<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Another owner of the same table.
+impl<T> Clone for EventTargets<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
 /// A table of [`MAX_CACHED_ELEMENTS`] filled from `(handle, value)` pairs,
 /// in order (test fixtures that prefill handles).
 impl<T> FromIterator<(u64, T)> for BoundedHandleCache<T> {
@@ -167,6 +254,22 @@ mod tests {
         assert_eq!(cache.insert_evicting(3, "c"), vec![(2, "b")]);
         assert_eq!(cache.insert_evicting(4, "d"), vec![(1, "a2")]);
         assert_eq!(cache.len(), 2);
+    }
+
+    #[test]
+    fn event_targets_are_shared_and_bounded() {
+        let provider = EventTargets::with_capacity(2);
+        let subscription = provider.clone();
+        assert!(subscription.register(1, "a").is_empty());
+        assert_eq!(provider.get(1), Some("a"));
+        assert!(subscription.register(2, "b").is_empty());
+        assert_eq!(subscription.register(3, "c"), vec![(1, "a")]);
+        assert_eq!(provider.get(1), None);
+        assert_eq!(provider.get(3), Some("c"));
+        // A target outlives the subscription that reported it.
+        drop(subscription);
+        assert_eq!(provider.get(2), Some("b"));
+        assert_eq!(provider.len(), 2);
     }
 
     /// Repeated refreshes of resident handles neither evict them nor grow

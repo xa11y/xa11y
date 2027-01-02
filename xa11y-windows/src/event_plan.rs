@@ -14,7 +14,7 @@
 //! platform; `uia.rs` maps each variant here to its UIA ID with an exhaustive
 //! `match`, so a new variant cannot be left unregistered.
 
-use xa11y_core::{AnnouncementInfo, AnnouncementOrigin, AnnouncementParts, Politeness};
+use xa11y_core::{AnnouncementInfo, AnnouncementOrigin, AnnouncementParts, EventKind, Politeness};
 
 /// An event ID registered through `AddAutomationEventHandler` on each
 /// top-level window, with the kinds `AutomationHandler` dispatches it to.
@@ -200,6 +200,24 @@ impl HandlerPlan {
     }
 }
 
+/// The event kinds a subscription asked for, by [`EventKind::to_snake_case`];
+/// every kind when it named none. A handler can raise more kinds than were
+/// asked for (see [`AutomationEvent::kinds`]), and the open/close watch runs
+/// whatever they are.
+pub(crate) struct WantedKinds(Option<Vec<String>>);
+
+impl WantedKinds {
+    pub(crate) fn new(kinds: Option<&[&str]>) -> Self {
+        Self(kinds.map(|kinds| kinds.iter().map(|k| (*k).to_owned()).collect()))
+    }
+
+    pub(crate) fn wants(&self, kind: &EventKind) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|kinds| kinds.iter().any(|k| k == kind.to_snake_case()))
+    }
+}
+
 /// The UIA `NotificationProcessing` value as the SDK spells it, and the
 /// normalised politeness: the two `Important*` values are assertive, the
 /// rest polite. An undefined value keeps its number and has no politeness.
@@ -366,6 +384,14 @@ mod tests {
                 "{kind} has no row in the Windows handler plan"
             );
         }
+    }
+
+    #[test]
+    fn only_the_kinds_asked_for_are_wanted() {
+        let some = WantedKinds::new(Some(&["value_changed"]));
+        assert!(some.wants(&EventKind::ValueChanged));
+        assert!(!some.wants(&EventKind::WindowOpened));
+        assert!(WantedKinds::new(None).wants(&EventKind::WindowOpened));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use xa11y_core::handle_cache::{BoundedHandleCache, MAX_CACHED_ELEMENTS};
+use xa11y_core::handle_cache::{BoundedHandleCache, EventTargets, MAX_CACHED_ELEMENTS};
 use xa11y_core::query_plan::{plan_query, ExecutionPlan, Query, QueryOutput, ReadStrategy};
 
 use windows::core::{implement, Interface, BOOL};
@@ -217,6 +217,9 @@ pub struct WindowsProvider {
     raw_walker: IUIAutomationTreeWalker,
     /// UIA elements retained for action dispatch (keyed by handle ID).
     handle_cache: Mutex<BoundedHandleCache<IUIAutomationElement>>,
+    /// The elements behind event targets, shared with every subscription.
+    /// Their handles come from [`NEXT_HANDLE`] too.
+    event_targets: EventTargets<IUIAutomationElement>,
     /// The nearest native window (as a raw HWND value) of each cached
     /// element: its own HWND, or the one its parent resolved to. Lets
     /// `get_children` decide "is this in a minimized window?" for a level
@@ -318,6 +321,7 @@ impl WindowsProvider {
             scroll_request,
             raw_walker,
             handle_cache: Mutex::new(BoundedHandleCache::new(MAX_CACHED_ELEMENTS)),
+            event_targets: EventTargets::new(),
             host_hwnds: Mutex::new(BoundedHandleCache::new(MAX_CACHED_ELEMENTS)),
             clips: Mutex::new(BoundedHandleCache::new(MAX_CACHED_ELEMENTS)),
             synthetic_apps: Mutex::new(BoundedHandleCache::new(MAX_SYNTHETIC_APPS)),
@@ -378,7 +382,7 @@ impl WindowsProvider {
         handle
     }
 
-    /// Look up a cached UIA element by handle.
+    /// Look up the UIA element of a handle a query or an event minted.
     fn get_cached(&self, handle: u64) -> Result<IUIAutomationElement> {
         // A synthesized Application node has no live element behind it, so no
         // cached lookup can succeed. Answer with the remedy rather than an
@@ -399,11 +403,14 @@ impl WindowsProvider {
                      and act on a window child"
             )));
         }
-        self.handle_cache
+        let queried = self
+            .handle_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&handle)
-            .cloned()
+            .cloned();
+        queried
+            .or_else(|| self.event_targets.get(handle))
             .ok_or(Error::stale(
                 xa11y_core::StaleReason::Evicted,
                 format!("handle:{}", handle),
@@ -3724,8 +3731,8 @@ fn read_snapshot_role(
 /// retaining the live reference in the provider's handle cache.
 ///
 /// Used both by [`WindowsProvider::build_element_data`] (which allocates a
-/// handle and wraps this call) and by event handlers (which pass `handle=0`
-/// because event targets are snapshots — callers don't act on them directly).
+/// handle and wraps this call) and by event handlers (which pass `handle=0`:
+/// [`EventContext::emit_with`] assigns the handle if the event is delivered).
 ///
 /// `hidden_by_ancestor`: something above the element hides it although UIA
 /// may leave `IsOffscreen` false, and why: a minimized window (issue #501)
@@ -7804,7 +7811,8 @@ impl Provider for WindowsProvider {
                 .ok_or(Error::platform(-1, "Element has no PID for subscribe"))?,
         };
         let app_name = element.name.clone().unwrap_or_default();
-        self.subscribe_impl(dpi, pid, app_name, saved_app, &plan)
+        let wanted = crate::event_plan::WantedKinds::new(kinds);
+        self.subscribe_impl(dpi, pid, app_name, saved_app, &plan, wanted)
     }
 }
 
@@ -9082,9 +9090,9 @@ fn register_window_handlers(
                     }
                 };
                 if !kinds.is_empty() {
-                    let target = ctx.snapshot_or_log(window);
+                    let mut target = ctx.snapshot_or_log(window);
                     for kind in kinds {
-                        ctx.emit(kind, target.clone());
+                        ctx.emit(kind, target.as_mut());
                     }
                 }
             }
@@ -9308,7 +9316,25 @@ struct EventContext {
     walker: IUIAutomationTreeWalker,
     /// Dedicated request configured before registration and shared read-only.
     cache: crate::coords::BoundsCacheRequest,
+    /// The kinds to deliver. Core filters by kind as well; this keeps an
+    /// event it would discard from registering a target.
+    wanted: crate::event_plan::WantedKinds,
+    /// The subscribing provider's table, where each delivered target's
+    /// element is registered.
+    targets: EventTargets<IUIAutomationElement>,
 }
+
+/// The sender of a UIA event: its snapshot, and the element to register when
+/// an event carrying it is delivered.
+struct EventTarget {
+    /// The handle is 0 until the element is registered.
+    data: ElementData,
+    element: IUIAutomationElement,
+}
+
+// SAFETY: UIA elements are agile, under the same guarantee as
+// WindowsProvider; the rest is plain data.
+unsafe impl Send for EventTarget {}
 
 // SAFETY: The walker and the configured UIA cache request are agile UIA
 // client objects, under the same guarantee as WindowsProvider. Callbacks
@@ -9321,16 +9347,37 @@ fn known_frame_sender(runtime_id: &[i32], frames: &HashMap<usize, HashSet<Vec<i3
 }
 
 impl EventContext {
-    fn emit(&self, kind: EventKind, target: Option<ElementData>) {
+    fn emit(&self, kind: EventKind, target: Option<&mut EventTarget>) {
         self.emit_with(kind, target, None);
     }
 
+    /// Deliver one event. The first one delivered for `target` makes it a
+    /// live handle in the subscribing provider, and further events of the
+    /// same notification share that handle. An event that is not delivered
+    /// registers nothing. Registering is an `AddRef`, not a call into the
+    /// application.
     fn emit_with(
         &self,
         kind: EventKind,
-        target: Option<ElementData>,
+        target: Option<&mut EventTarget>,
         announcement: Option<xa11y_core::AnnouncementInfo>,
     ) {
+        if !self.wanted.wants(&kind) {
+            return;
+        }
+        let sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(tx) = sender.as_ref() else {
+            return;
+        };
+        let mut evicted = Vec::new();
+        let target = target.map(|target| {
+            if target.data.handle == 0 {
+                let handle = WindowsProvider::next_handle();
+                evicted = self.targets.register(handle, target.element.clone());
+                target.data.handle = handle;
+            }
+            target.data.clone()
+        });
         let event: Event = EventParts {
             kind,
             target,
@@ -9344,15 +9391,12 @@ impl EventContext {
             sequence: 0,
         }
         .into();
-        if let Some(tx) = self
-            .sender
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            // Receiver may be dropped after close(); lost event is expected then.
-            let _ = tx.send(event);
-        }
+        // Receiver may be dropped after close(); lost event is expected then.
+        let _ = tx.send(event);
+        // The COM releases must not hold up the subscription's other
+        // callbacks, or `disconnect`.
+        drop(sender);
+        drop(evicted);
     }
 
     /// Make a terminal background-registration failure visible to consumers.
@@ -9397,7 +9441,7 @@ impl EventContext {
         })
     }
 
-    /// Build a full ElementData snapshot from a UIA sender element.
+    /// Read a UIA sender element in full, as the target of an event.
     ///
     /// Event handlers are registered with a cache request, so the sender
     /// arrives with its properties prefetched, converted at the awareness of
@@ -9406,7 +9450,7 @@ impl EventContext {
     /// cold), the sender is refetched inside the scope so its bounds are
     /// physical. A refetch failure is the snapshot's failure, and the caller
     /// then delivers the event without a target.
-    fn snapshot(&self, sender: &IUIAutomationElement) -> Result<ElementData> {
+    fn snapshot(&self, sender: &IUIAutomationElement) -> Result<EventTarget> {
         // UIA calls event handlers on its own threads, whose DPI awareness
         // xa11y does not control; the snapshot reads bounds (issue #506).
         let dpi = &crate::dpi::DpiScope::enter()?;
@@ -9430,25 +9474,29 @@ impl EventContext {
         // reason: an item scrolled out of view can report visible here.
         let in_minimized_window =
             cached_own_hwnd(&cached_element)?.is_some_and(hwnd_in_minimized_window);
-        build_snapshot_data(
+        let data = build_snapshot_data(
             dpi,
             &cached_element,
             Some(self.app_pid),
             0,
             Some(&self.walker),
             in_minimized_window.then_some(HiddenReason::WindowMinimized),
-        )
+        )?;
+        Ok(EventTarget {
+            data,
+            element: cached_element,
+        })
     }
 
-    /// Snapshot an event sender's ElementData, or deliver the event without
+    /// Snapshot an event sender, or deliver the event without
     /// a target. An event handler is fire-and-forget: its return value goes
     /// to the UIA runtime, not to a subscriber, so a failed snapshot still
     /// delivers the event (the target is honestly unknown — that is the
     /// documented `None` case) while the error is diagnosed on stderr
     /// instead of being silently dropped (tenet 1).
-    fn snapshot_or_log(&self, el: &IUIAutomationElement) -> Option<ElementData> {
+    fn snapshot_or_log(&self, el: &IUIAutomationElement) -> Option<EventTarget> {
         match self.snapshot(el) {
-            Ok(data) => Some(data),
+            Ok(target) => Some(target),
             Err(e) => {
                 eprintln!(
                     "event sender snapshot failed for pid {}: {e:?}",
@@ -9534,8 +9582,8 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusHandler_Impl {
     ) -> windows::core::Result<()> {
         if let Some(el) = sender.as_ref() {
             if self.ctx.matches_pid(el) {
-                let target = self.ctx.snapshot_or_log(el);
-                self.ctx.emit(EventKind::FocusChanged, target);
+                let mut target = self.ctx.snapshot_or_log(el);
+                self.ctx.emit(EventKind::FocusChanged, target.as_mut());
             }
         }
         Ok(())
@@ -9573,9 +9621,9 @@ impl IUIAutomationEventHandler_Impl for AutomationHandler_Impl {
             UIA_LiveRegionChangedEventId | UIA_SystemAlertEventId => EventKind::Announcement,
             _ => return Ok(()),
         };
-        let target = self.ctx.snapshot_or_log(el);
-        let announcement = uia_announcement(eventid, target.as_ref());
-        self.ctx.emit_with(kind, target, announcement);
+        let mut target = self.ctx.snapshot_or_log(el);
+        let announcement = uia_announcement(eventid, target.as_ref().map(|t| &t.data));
+        self.ctx.emit_with(kind, target.as_mut(), announcement);
         Ok(())
     }
 }
@@ -9640,14 +9688,14 @@ impl IUIAutomationNotificationEventHandler_Impl for NotificationHandler_Impl {
         if !self.ctx.matches_pid(el) {
             return Ok(());
         }
-        let target = self.ctx.snapshot_or_log(el);
+        let mut target = self.ctx.snapshot_or_log(el);
         let announcement = crate::event_plan::notification_announcement(
             notificationprocessing.0,
             displaystring.display().to_string(),
             activityid.display().to_string(),
         );
         self.ctx
-            .emit_with(EventKind::Announcement, target, Some(announcement));
+            .emit_with(EventKind::Announcement, target.as_mut(), Some(announcement));
         Ok(())
     }
 }
@@ -9802,9 +9850,9 @@ impl PropertyHandler_Impl {
 
         // Build the snapshot once and clone into each emit — cheap since
         // ElementData is just owned strings + small primitives.
-        let target = self.ctx.snapshot_or_log(el);
+        let mut target = self.ctx.snapshot_or_log(el);
         for kind in kinds {
-            self.ctx.emit(kind, target.clone());
+            self.ctx.emit(kind, target.as_mut());
         }
         Ok(())
     }
@@ -9822,7 +9870,7 @@ impl IUIAutomationStructureChangedEventHandler_Impl for StructureHandler_Impl {
         _changetype: StructureChangeType,
         _runtimeid: *const windows::Win32::System::Com::SAFEARRAY,
     ) -> windows::core::Result<()> {
-        let target = sender.as_ref().and_then(|el| {
+        let mut target = sender.as_ref().and_then(|el| {
             if self.ctx.matches_pid(el) {
                 self.ctx.snapshot_or_log(el)
             } else {
@@ -9831,7 +9879,7 @@ impl IUIAutomationStructureChangedEventHandler_Impl for StructureHandler_Impl {
         });
         // Even if the sender is detached (ChildRemoved without a live parent)
         // or we couldn't resolve PID, forward the kind so consumers can react.
-        self.ctx.emit(EventKind::StructureChanged, target);
+        self.ctx.emit(EventKind::StructureChanged, target.as_mut());
         Ok(())
     }
 }
@@ -9908,7 +9956,7 @@ impl IUIAutomationEventHandler_Impl for WatchHandler_Impl {
                 // racing attachment. A newly created provider can be briefly
                 // unavailable, so retry the complete idempotent reconcile.
                 if let Err(e) = queue_registration_job(move || {
-                    let target = if let Some(hwnd) = deferred_frame {
+                    let mut target = if let Some(hwnd) = deferred_frame {
                         if !ctx.matches_generation() {
                             return;
                         }
@@ -9941,7 +9989,7 @@ impl IUIAutomationEventHandler_Impl for WatchHandler_Impl {
                     for attempt in 0..READY_ATTEMPTS {
                         match sync_registrations(&state, &ctx, pid) {
                             Ok(true) => {
-                                ctx.emit(kind, target);
+                                ctx.emit(kind, target.as_mut());
                                 return;
                             }
                             Ok(false) => return,
@@ -10034,6 +10082,7 @@ impl WindowsProvider {
         app_name: String,
         saved_app: Option<SavedSyntheticAppIdentity>,
         plan: &crate::event_plan::HandlerPlan,
+        wanted: crate::event_plan::WantedKinds,
     ) -> Result<Subscription> {
         // `AddNotificationEventHandler` is on `IUIAutomation5`, which
         // `CUIAutomation8` implements from Windows 10 1709. Without it there
@@ -10096,6 +10145,8 @@ impl WindowsProvider {
             saved_app,
             walker: self.raw_walker.clone(),
             cache: create_event_cache_request(&self.automation)?,
+            wanted,
+            targets: self.event_targets.clone(),
         });
 
         let focus: Option<IUIAutomationFocusChangedEventHandler> =
@@ -12533,11 +12584,68 @@ mod tests {
         let apps = provider.get_children(None).unwrap_or_default();
         // Every Application node's handle is a tagged synthetic handle
         // (non-zero by construction); real window children mint handles via
-        // build_element_data. Event-path snapshots pass 0; that path is
-        // covered by the actual handler wiring.
+        // build_element_data. Event-path snapshots pass 0 and get a handle
+        // on delivery (see the test below).
         for a in &apps {
             assert!(a.handle != 0, "provider-built handle should be non-zero");
         }
+    }
+
+    /// One notification's events share one registered handle, which the
+    /// provider resolves, and an event nobody receives registers none (#817).
+    #[test]
+    fn delivered_event_targets_are_handles_of_the_provider() {
+        let provider = WindowsProvider::new().expect("UIA provider");
+        // The desktop supplies a real COM reference without a fixture.
+        let native = unsafe { provider.automation.GetRootElement() }.expect("desktop root");
+        let (tx, rx) = xa11y_core::event_channel();
+        let ctx = EventContext {
+            sender: Mutex::new(Some(tx)),
+            app_name: "desktop".into(),
+            app_pid: 1,
+            frame_runtime_ids: Arc::new(Mutex::new(HashMap::new())),
+            saved_app: None,
+            walker: provider.raw_walker.clone(),
+            cache: create_event_cache_request(&provider.automation).expect("cache request"),
+            wanted: crate::event_plan::WantedKinds::new(Some(&["value_changed", "state_changed"])),
+            targets: provider.event_targets.clone(),
+        };
+
+        let mut target = ctx.snapshot(&native).expect("desktop snapshot");
+        ctx.emit(EventKind::NameChanged, Some(&mut target));
+        assert!(rx.try_recv().is_none());
+        assert!(
+            provider.event_targets.is_empty(),
+            "an unwanted event registers nothing"
+        );
+
+        ctx.emit(
+            EventKind::state_changed(StateFlag::Checked, true),
+            Some(&mut target),
+        );
+        ctx.emit(EventKind::ValueChanged, Some(&mut target));
+        let first = rx.try_recv().and_then(|e| e.target).expect("first target");
+        let second = rx.try_recv().and_then(|e| e.target).expect("second target");
+        assert_ne!(first.handle, 0);
+        assert_eq!(first.handle, second.handle);
+        assert_eq!(provider.event_targets.len(), 1);
+        let resolved = provider
+            .get_cached(first.handle)
+            .expect("the provider resolves the target");
+        assert!(
+            unsafe { provider.automation.CompareElements(&native, &resolved) }
+                .expect("compare")
+                .as_bool()
+        );
+
+        ctx.disconnect();
+        let mut late = ctx.snapshot(&native).expect("desktop snapshot");
+        ctx.emit(EventKind::ValueChanged, Some(&mut late));
+        assert_eq!(
+            provider.event_targets.len(),
+            1,
+            "a disconnected stream registers nothing"
+        );
     }
 
     // ── EVENT_E_ALL_SUBSCRIBERS_FAILED handling ─────────────────────────────
