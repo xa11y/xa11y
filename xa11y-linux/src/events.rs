@@ -35,7 +35,7 @@ use zbus::MatchRule;
 use xa11y_core::{
     AnnouncementInfo, AnnouncementOrigin, AnnouncementParts, CancelHandle, ElementData,
     ElementParts, Error, Event, EventKind, EventParts, Result, Role, StateFlag, StateParts,
-    StateSet, Subscription, TextChange, TextChangeKind, TextChangeParts, TextRange, Toggled,
+    StateSet, Subscription, TextChange, TextChangeKind, TextChangeParts, TextRange,
 };
 
 use crate::atspi::{
@@ -1455,10 +1455,16 @@ fn deregister_args(registration: &Registration, with_app: bool) -> (&'static str
 
 /// Every kind a signal could map to, before its source's role is known.
 ///
-/// The role only ever adds a kind (`TextChanged` on a text role), so the
-/// mapping for a text role is the widest one.
+/// The role only ever adds a kind: `TextChanged` on a text role, and
+/// `StateChanged{Checked}` for `pressed` on a switch. No signal does both, so
+/// the mapping for a text role is the widest one unless it is empty.
 fn possible_kinds(iface: &str, member: &str, detail: &str, detail1: i32) -> Vec<EventKind> {
-    signal_to_kinds(iface, member, detail, detail1, Some(Role::TextField))
+    let kinds = signal_to_kinds(iface, member, detail, detail1, Some(Role::TextField));
+    if kinds.is_empty() {
+        signal_to_kinds(iface, member, detail, detail1, Some(Role::Switch))
+    } else {
+        kinds
+    }
 }
 
 /// Map an AT-SPI2 signal tuple to zero-or-more xa11y `EventKind`s.
@@ -1500,6 +1506,11 @@ pub(crate) fn signal_to_kinds(
                     }
                 }
                 "checked" => vec![EventKind::state_changed(StateFlag::Checked, value)],
+                // How a toggle button reports being on (`checked_from_bits`).
+                // On any other role it is not a toggle state.
+                "pressed" if target_role == Some(Role::Switch) => {
+                    vec![EventKind::state_changed(StateFlag::Checked, value)]
+                }
                 // AT-SPI exposes both `enabled` and `sensitive`; xa11y
                 // collapses them onto `Enabled` so consumers don't have to
                 // deal with the (historical) distinction.
@@ -1929,7 +1940,6 @@ pub(crate) fn states_from_bits(
     // state ordinal.
     const ACTIVE: u64 = 1 << 1;
     const BUSY: u64 = 1 << 3;
-    const CHECKED: u64 = 1 << 4;
     const EDITABLE: u64 = 1 << 7;
     const ENABLED: u64 = 1 << 8;
     const EXPANDABLE: u64 = 1 << 9;
@@ -1940,24 +1950,12 @@ pub(crate) fn states_from_bits(
     const MODAL: u64 = 1 << 16;
     const SELECTED: u64 = 1 << 23;
     const SENSITIVE: u64 = 1 << 24;
-    const INDETERMINATE: u64 = 1 << 32;
     const REQUIRED: u64 = 1 << 33;
 
     let enabled = (bits & ENABLED) != 0 || (bits & SENSITIVE) != 0;
     let visible = crate::atspi::atspi_visible(bits);
 
-    let checked = match role {
-        Role::CheckBox | Role::RadioButton | Role::MenuItem | Role::Switch => {
-            if (bits & INDETERMINATE) != 0 {
-                Some(Toggled::Mixed)
-            } else if (bits & CHECKED) != 0 {
-                Some(Toggled::On)
-            } else {
-                Some(Toggled::Off)
-            }
-        }
-        _ => None,
-    };
+    let checked = crate::atspi::checked_from_bits(bits, role);
 
     let expanded = if (bits & EXPANDABLE) != 0 {
         Some((bits & EXPANDED) != 0)
@@ -2008,6 +2006,7 @@ pub(crate) fn states_from_bits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xa11y_core::Toggled;
 
     #[test]
     fn focus_signal_emits_focus_changed() {
@@ -2075,6 +2074,23 @@ mod tests {
             off,
             vec![EventKind::state_changed(StateFlag::Checked, false)]
         );
+    }
+
+    #[test]
+    fn state_changed_pressed_is_checked_on_a_switch_only() {
+        const OBJ: &str = "org.a11y.atspi.Event.Object";
+        for (detail1, value) in [(1, true), (0, false)] {
+            let expected = vec![EventKind::state_changed(StateFlag::Checked, value)];
+            let on = |role| signal_to_kinds(OBJ, "StateChanged", "pressed", detail1, role);
+            assert_eq!(on(Some(Role::Switch)), expected);
+            assert!(on(Some(Role::Button)).is_empty());
+            assert!(on(None).is_empty());
+            // Dispatch must not drop the signal before reading the role.
+            assert_eq!(
+                possible_kinds(OBJ, "StateChanged", "pressed", detail1),
+                expected
+            );
+        }
     }
 
     #[test]

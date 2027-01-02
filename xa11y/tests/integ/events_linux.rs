@@ -459,6 +459,43 @@ mod tests {
         }
     }
 
+    /// A switch reports its change as Object:StateChanged(pressed), which must
+    /// arrive as StateChanged{Checked} with a target that agrees (#814).
+    #[test]
+    #[ignore]
+    fn event_state_changed_checked_on_a_switch_linux() {
+        use std::time::Duration;
+        let app = h::app_root();
+        let switch = h::one(&app, r#"switch[name="Enable feature"]"#);
+        assert_eq!(switch.states.checked, Some(Toggled::Off));
+        let sub = app.subscribe().expect("subscribe");
+
+        for (value, state) in [(true, Toggled::On), (false, Toggled::Off)] {
+            switch.press().expect("press failed");
+            let event = sub
+                .wait_for(
+                    |e| {
+                        matches!(
+                            e.kind,
+                            EventKind::StateChanged {
+                                flag: StateFlag::Checked,
+                                ..
+                            }
+                        )
+                    },
+                    Duration::from_secs(3),
+                )
+                .expect("StateChanged{Checked} must be delivered within 3s");
+            assert_eq!(
+                event.kind,
+                EventKind::state_changed(StateFlag::Checked, value)
+            );
+            let target = event.target.expect("event target");
+            assert_eq!(target.role, Role::Switch);
+            assert_eq!(target.states.checked, Some(state));
+        }
+    }
+
     // ── Event targets are live handles (#480) ──
 
     /// The target of a real event is a handle into the subscribing

@@ -414,6 +414,14 @@ though it is toggleable, so `toggle()` via `DoAction` is unavailable and togglin
 must go through the `press` path. AccessKit's AT-SPI bridge has the mirror-image
 quirk: it hardcodes the action name as **`"click"`, never `"toggle"`**.
 
+### AT-SPI toggle buttons are `PRESSED`, not `CHECKED`
+
+AT-SPI gives a checkbox that is on the `CHECKED` state, but a `toggle button`
+that is on gets `PRESSED`. AccessKit reports its switches as toggle buttons, so
+code that reads only `CHECKED` sees them as permanently off. xa11y reads either
+state as `checked` on the `Switch` role. It ignores `PRESSED` on other roles,
+where it can mean that the pointer is holding the widget down.
+
 ### macOS has no `AXToggle`, so `AXPress` is the native toggle
 
 There is no `AXToggle` action. `AXPress` is the platform's toggle for

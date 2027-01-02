@@ -117,6 +117,38 @@ mod tests {
         );
     }
 
+    /// An AccessKit switch offers only `click` and, on Linux, reports being on
+    /// as `PRESSED` (#814). Both verbs must be advertised where the platform
+    /// has them, and each fresh read must show the new state.
+    #[test]
+    #[ignore]
+    #[cfg(target_os = "linux")]
+    fn action_switch_toggles_and_presses() {
+        const SWITCH: &str = r#"switch[name="Enable feature"]"#;
+        let expect = |state: Toggled, value: &str| {
+            let app = h::app_root();
+            app.locator(&format!(r#"{SWITCH}[checked="{value}"]"#))
+                .wait_attached(std::time::Duration::from_secs(3))
+                .unwrap_or_else(|e| panic!("switch never became {value}: {e}"));
+            let el = h::one(&app, SWITCH);
+            assert_eq!(el.states.checked, Some(state));
+            assert!(
+                el.actions.iter().any(|a| a == "press"),
+                "switch must advertise press, got {:?}",
+                el.actions
+            );
+            el
+        };
+
+        for verb in ["toggle", "press"] {
+            let off = expect(Toggled::Off, "off");
+            h::try_act(&off, verb).unwrap_or_else(|e| panic!("{verb} to on: {e}"));
+            let on = expect(Toggled::On, "on");
+            h::try_act(&on, verb).unwrap_or_else(|e| panic!("{verb} to off: {e}"));
+        }
+        expect(Toggled::Off, "off");
+    }
+
     #[test]
     #[ignore]
     fn action_toggle_enables_cancel() {
