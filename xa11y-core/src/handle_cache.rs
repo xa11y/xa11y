@@ -28,8 +28,14 @@ pub const MAX_CACHED_ELEMENTS: usize = 65_536;
 /// How many event targets a backend keeps reachable at once, over all the
 /// subscriptions of one provider: four default event buffers
 /// ([`DEFAULT_EVENT_BUFFER`](crate::event_provider::DEFAULT_EVENT_BUFFER)), so
-/// a target outlives its wait in the buffer and some time in the caller's
-/// hands. Lower than [`MAX_CACHED_ELEMENTS`] because a subscription fills it
+/// a target normally outlives its wait in the buffer and some time in the
+/// caller's hands. A larger [`SubscribeOptions::buffer`], or more than four
+/// full default ones, can hold events whose target is already evicted; acting
+/// on one is a stale-element error.
+///
+/// [`SubscribeOptions::buffer`]: crate::event_provider::SubscribeOptions::buffer
+///
+/// Lower than [`MAX_CACHED_ELEMENTS`] because a subscription fills it
 /// unattended, for as long as it stays open.
 pub const MAX_EVENT_TARGETS: usize = 4 * crate::event_provider::DEFAULT_EVENT_BUFFER;
 
@@ -160,15 +166,15 @@ impl<T> EventTargets<T> {
 
     /// Keep `value` reachable under `handle`, evicting the oldest target
     /// when the table is full.
-    pub fn register(&self, handle: u64, value: T) {
-        let evicted = self
-            .0
+    ///
+    /// Returns what it evicted. Drop it once no lock is held: releasing a
+    /// native object can call into the platform.
+    #[must_use = "drop the evicted objects outside any lock"]
+    pub fn register(&self, handle: u64, value: T) -> Vec<(u64, T)> {
+        self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert_evicting(handle, value);
-        // Released after the lock: dropping a native object can call into
-        // the platform.
-        drop(evicted);
+            .insert_evicting(handle, value)
     }
 
     /// The object behind `handle`, if it is an event target still held.
@@ -254,10 +260,10 @@ mod tests {
     fn event_targets_are_shared_and_bounded() {
         let provider = EventTargets::with_capacity(2);
         let subscription = provider.clone();
-        subscription.register(1, "a");
+        assert!(subscription.register(1, "a").is_empty());
         assert_eq!(provider.get(1), Some("a"));
-        subscription.register(2, "b");
-        subscription.register(3, "c");
+        assert!(subscription.register(2, "b").is_empty());
+        assert_eq!(subscription.register(3, "c"), vec![(1, "a")]);
         assert_eq!(provider.get(1), None);
         assert_eq!(provider.get(3), Some("c"));
         // A target outlives the subscription that reported it.

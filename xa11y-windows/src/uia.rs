@@ -9369,10 +9369,11 @@ impl EventContext {
         let Some(tx) = sender.as_ref() else {
             return;
         };
+        let mut evicted = Vec::new();
         let target = target.map(|target| {
             if target.data.handle == 0 {
                 let handle = WindowsProvider::next_handle();
-                self.targets.register(handle, target.element.clone());
+                evicted = self.targets.register(handle, target.element.clone());
                 target.data.handle = handle;
             }
             target.data.clone()
@@ -9392,6 +9393,10 @@ impl EventContext {
         .into();
         // Receiver may be dropped after close(); lost event is expected then.
         let _ = tx.send(event);
+        // The COM releases must not hold up the subscription's other
+        // callbacks, or `disconnect`.
+        drop(sender);
+        drop(evicted);
     }
 
     /// Make a terminal background-registration failure visible to consumers.

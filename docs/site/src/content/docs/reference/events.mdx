@@ -141,9 +141,11 @@ to: `Element::new(target, Arc::clone(app.provider()))`. In Python and
 JavaScript, `event.target` is already an `Element`.
 
 On macOS and with UIA, the events of one native notification share a target
-handle. An application's provider keeps the 16,384 most recent targets there,
-separately from the elements queries return. Acting on an older target fails
-with `ElementStale` and the reason `evicted`, so query the element again.
+handle. The 16,384 most recent targets stay valid, separately from the elements
+queries return. All subscriptions in the process share that limit, whichever
+application they watch. Acting on an older target fails with `ElementStale` and
+the reason `evicted`, so query the element again. With a `buffer` larger than
+the limit, a target can expire before you receive its event.
 
 ## Subscribing
 

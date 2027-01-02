@@ -7900,8 +7900,11 @@ fn handle_ax_notification(
         // application nothing.
         if let Some(target) = target.as_mut().filter(|t| t.handle == 0) {
             let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-            ctx.targets
-                .register(handle, AXElement::from_borrowed(element));
+            // No lock is held here, so the evicted elements can go at once.
+            drop(
+                ctx.targets
+                    .register(handle, AXElement::from_borrowed(element)),
+            );
             target.handle = handle;
         }
         let event: Event = EventParts {
