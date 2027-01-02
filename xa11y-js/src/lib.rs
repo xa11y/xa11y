@@ -120,6 +120,23 @@ pub fn get_default_timeout() -> napi::Result<types::DefaultTimeout> {
     })
 }
 
+/// Allow or stop reads of protected content (password fields), process-wide.
+///
+/// `true` removes the objection made by an earlier `false`; it does not
+/// override `XA11Y_PROTECTED_CONTENT_READS=0`.
+#[napi(js_name = "setProtectedContentReads")]
+pub fn set_protected_content_reads(enabled: bool) {
+    xa11y::set_protected_content_reads(enabled);
+}
+
+/// Whether xa11y may read protected content: `true` unless
+/// `setProtectedContentReads(false)` or `XA11Y_PROTECTED_CONTENT_READS=0`
+/// turns the reads off.
+#[napi(js_name = "getProtectedContentReads")]
+pub fn get_protected_content_reads() -> napi::Result<bool> {
+    xa11y::protected_content_reads().map_err(map_err)
+}
+
 /// CLI entry point called from the `xa11y` bin script.
 ///
 /// Runs the Rust CLI implementation with the given args (excluding the

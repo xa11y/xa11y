@@ -56,6 +56,12 @@ pub use xa11y_core::{AnnouncementParts, ElementParts, EventParts, StateParts, Te
 // 5 seconds.
 pub use xa11y_core::{default_timeout, set_default_timeout, DEFAULT_TIMEOUT_ENV_VAR};
 
+// Whether the contents of password fields may be read. Off when either the
+// setter or the `XA11Y_PROTECTED_CONTENT_READS` environment variable says so.
+pub use xa11y_core::{
+    protected_content_reads, set_protected_content_reads, PROTECTED_CONTENT_READS_ENV_VAR,
+};
+
 // Re-export the capability table (see `xa11y_core::capabilities`).
 pub use xa11y_core::{Capabilities, Capability, Platform, Support};
 
@@ -860,6 +866,10 @@ pub fn provider_for_backend(backend: &str) -> Result<Arc<dyn Provider>> {
 }
 
 fn create_provider_for_backend(source: &str) -> Result<Box<dyn Provider>> {
+    // A misspelled value must not pass for a working one: report it before
+    // anything is read. The reads themselves have no error to return it in.
+    protected_content_reads()?;
+
     #[cfg(not(target_os = "windows"))]
     if source != "native" {
         return Err(Error::unsupported(format!(

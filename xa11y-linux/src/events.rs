@@ -39,7 +39,7 @@ use xa11y_core::{
 };
 
 use crate::atspi::{
-    is_listable_top_level, is_password_role, read_actions, read_interfaces,
+    is_listable_top_level, is_password_role, may_be_password_role, read_actions, read_interfaces,
     read_offset_unit_unless_gone, refine_menu_role, role_from_atspi, role_has_actions,
     try_map_atspi_role_number, unresponsive_peer_error, AccessibleRef, HandleRegistrar, Interfaces,
     LinuxProvider, OffsetUnit,
@@ -1671,7 +1671,13 @@ fn build_event_snapshot(
     let ifaces = get_interfaces(conn, aref).unwrap_or_default();
 
     let name = get_name(conn, aref).filter(|s| !s.is_empty());
-    let value = get_value(conn, aref, role, ifaces);
+    let content_withheld =
+        xa11y_core::withhold_protected_content() && may_be_password_role(&role_name, role_num);
+    let value = if content_withheld {
+        None
+    } else {
+        get_value(conn, aref, role, ifaces)
+    };
 
     let (numeric_value, min_value, max_value) = if ifaces.value
         && matches!(
@@ -1683,7 +1689,8 @@ fn build_event_snapshot(
         (None, None, None)
     };
 
-    let states = states_from_bits(bits, role, state_read_ok, password);
+    let mut states = states_from_bits(bits, role, state_read_ok, password);
+    states.content_withheld = content_withheld;
 
     let raw = {
         let raw_role = if role_name.is_empty() {
@@ -1997,6 +2004,8 @@ pub(crate) fn states_from_bits(
         maximized: None,
         fullscreen: None,
         password,
+        // The snapshot sets it, where it decides whether to read the value.
+        content_withheld: false,
     }
     .into()
 }

@@ -236,6 +236,14 @@ fn read(element: AXUIElementRef, attribute: &str) -> Result<Read> {
     }
 }
 
+/// The subrole, telling "none" (`Ok(None)`) from an unanswered read.
+pub(super) fn subrole(element: AXUIElementRef) -> Result<Option<String>> {
+    Ok(match read(element, "AXSubrole")? {
+        Read::Value(v) => cf_utf16(v.ptr()).map(|units| String::from_utf16_lossy(&units)),
+        Read::NoValue | Read::Unsupported => None,
+    })
+}
+
 fn read_param(element: AXUIElementRef, attribute: &str, parameter: CFTypeRef) -> Result<Read> {
     let name = CFString::new(attribute);
     let mut value: CFTypeRef = std::ptr::null();

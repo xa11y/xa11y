@@ -1757,6 +1757,10 @@ impl LinuxProvider {
             },
         );
 
+        // Decided before anything that could read the contents.
+        let content_withheld =
+            xa11y_core::withhold_protected_content() && may_be_password_role(&role_name, role_num);
+
         // Fetch all independent properties in parallel.
         // Left tree: (name+value, (description, table metadata))
         // Right tree: ((states, bounds), (actions, numeric_values))
@@ -1774,7 +1778,7 @@ impl LinuxProvider {
                             .name
                             .get_or_init(|| self.get_name(aref).ok().filter(|s| !s.is_empty()))
                             .clone();
-                        let value = if role_has_value(role) {
+                        let value = if role_has_value(role) && !content_withheld {
                             self.query_value(aref, reads).map(str::to_owned)
                         } else {
                             None
@@ -1977,6 +1981,7 @@ impl LinuxProvider {
             }
         };
         let mut states = states;
+        states.content_withheld = content_withheld;
         states.hidden_reason = match states.hidden_reason {
             // The element's own state read failed: nothing to refine.
             reason if !state_read_ok => reason,
@@ -2421,6 +2426,8 @@ impl LinuxProvider {
             maximized: None,
             fullscreen: None,
             password,
+            // The snapshot sets it, where it decides whether to read the value.
+            content_withheld: false,
         }
         .into()
     }
@@ -3086,10 +3093,26 @@ impl LinuxProvider {
         true
     }
 
+    /// [`may_be_password_role`], from what the query has already read. The
+    /// name is read only when the number does not settle the role.
+    fn may_be_password(&self, aref: &AccessibleRef, reads: &QueryReads) -> bool {
+        let number = reads.number(self, aref).unwrap_or(0);
+        if try_map_atspi_role_number(number).is_some() && reads.role_name.get().is_none() {
+            return may_be_password_role("", number);
+        }
+        let name = reads
+            .role_name
+            .get_or_init(|| self.get_role_name(aref).unwrap_or_default());
+        may_be_password_role(name, number)
+    }
+
     fn query_value<'a>(&self, aref: &AccessibleRef, reads: &'a QueryReads) -> Option<&'a str> {
         reads
             .value
             .get_or_init(|| {
+                if xa11y_core::withhold_protected_content() && self.may_be_password(aref, reads) {
+                    return None;
+                }
                 let ifaces = *reads
                     .interfaces
                     .get_or_init(|| self.get_interfaces(aref).unwrap_or_default());
@@ -5139,6 +5162,13 @@ const ATSPI_ROLE_PASSWORD_TEXT: u32 = 40;
 /// `TextField` so `text_field` selectors keep matching password entries.
 pub(crate) fn is_password_role(role_name: &str, role_num: u32) -> bool {
     role_num == ATSPI_ROLE_PASSWORD_TEXT || role_name.eq_ignore_ascii_case("password text")
+}
+
+/// Whether an object is a password entry or gave no role at all, by number
+/// (0 when unread) or by name. An object that could be one keeps its contents
+/// unread while protected content reads are off.
+pub(crate) fn may_be_password_role(role_name: &str, role_num: u32) -> bool {
+    is_password_role(role_name, role_num) || (role_num == 0 && role_name.is_empty())
 }
 
 /// `AtspiRole::Frame` — the numeric role a top-level window frame reports.
@@ -7357,6 +7387,11 @@ mod tests {
         assert!(is_password_role("Password Text", number));
         assert!(!is_password_role("entry", 61));
         assert!(!is_password_role("", 0), "an unread role is not a password");
+        assert!(may_be_password_role("", 0), "but it could be one");
+        assert!(may_be_password_role("", number));
+        assert!(may_be_password_role("password text", 0));
+        assert!(!may_be_password_role("", 61), "the number settles it");
+        assert!(!may_be_password_role("entry", 0), "the name settles it");
         assert_eq!(map_atspi_role_number(number), Role::TextField);
         assert_eq!(map_atspi_role(name), Role::TextField);
     }
@@ -8635,6 +8670,8 @@ mod tests {
                 "push button" => 43,
                 "entry" => 0, // This peer requires the role-name fallback.
                 "slider" => 51,
+                "password text" => ATSPI_ROLE_PASSWORD_TEXT,
+                "numbered entry" => 79,
                 other => panic!("unexpected fixture role {other}"),
             }
         }
@@ -8778,6 +8815,15 @@ mod tests {
     }
 
     fn interface_graph(collection: Option<Arc<AtomicU64>>, shared: bool) -> InterfaceFixture {
+        interface_graph_with_entry(collection, shared, "entry")
+    }
+
+    /// `entry_role` is the role name of the text field at `/entry`.
+    fn interface_graph_with_entry(
+        collection: Option<Arc<AtomicU64>>,
+        shared: bool,
+        entry_role: &'static str,
+    ) -> InterfaceFixture {
         const ACC: &str = "org.a11y.atspi.Accessible";
         const TEXT: &str = "org.a11y.atspi.Text";
         const VALUE: &str = "org.a11y.atspi.Value";
@@ -8798,7 +8844,7 @@ mod tests {
             ),
             (
                 "/entry",
-                "entry",
+                entry_role,
                 "Entry",
                 vec![ACC, TEXT, VALUE],
                 "hello",
@@ -9012,6 +9058,96 @@ mod tests {
             0,
             "matcher read Value on a node without Value"
         );
+    }
+
+    /// With protected content reads off, no path that reads values may put a
+    /// password field's contents on the bus, and no path may pay for that
+    /// with an extra call. The setting is process-wide, so the test runs
+    /// itself again in a process that has it off.
+    #[test]
+    fn withheld_password_contents_are_never_requested() {
+        const NAME: &str = "atspi::tests::withheld_password_contents_are_never_requested";
+        let withheld = xa11y_core::withhold_protected_content();
+        if !withheld {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(xa11y_core::PROTECTED_CONTENT_READS_ENV_VAR, "0")
+                .output()
+                .expect("the child starts");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+        }
+
+        let fx = interface_graph_with_entry(None, false, "password text");
+        let app = xa11y_core::App::from_data(fx.provider.clone(), fx.root.clone());
+        let entry = app.locator("text_field").element().unwrap();
+        assert!(entry.states.password);
+        assert_eq!(entry.states.content_withheld, withheld);
+        assert_eq!(entry.value.as_deref(), (!withheld).then_some("hello"));
+
+        let tree = app.tree(None).unwrap();
+        let node = &tree.children[1];
+        assert_eq!(node.value.as_deref(), (!withheld).then_some("hello"));
+        for (selector, expected) in [
+            (r#"[value="hello"]"#, usize::from(!withheld)),
+            (r#"text_field[value*="ell"]"#, usize::from(!withheld)),
+            (r#"[content_withheld="true"]"#, usize::from(withheld)),
+            (r#"[value="42"]"#, 1),
+        ] {
+            assert_eq!(
+                app.locator(selector).count().unwrap(),
+                expected,
+                "{selector}"
+            );
+        }
+
+        if withheld {
+            assert_eq!(fx.entry.text(), 0, "the contents were requested");
+            assert_eq!(fx.entry.value(), 0, "the contents were requested");
+        } else {
+            assert!(fx.entry.text() > 0);
+        }
+    }
+
+    /// A field whose role number says what it is costs the same reads either
+    /// way, and keeps its value.
+    #[test]
+    fn withholding_costs_an_ordinary_field_nothing() {
+        const NAME: &str = "atspi::tests::withholding_costs_an_ordinary_field_nothing";
+        let fx = interface_graph_with_entry(None, false, "numbered entry");
+        let app = xa11y_core::App::from_data(fx.provider.clone(), fx.root.clone());
+        let p = &fx.entry;
+        let counters = [&p.role, &p.role_name, &p.name, &p.state, &p.interfaces];
+        for counter in counters {
+            counter.store(0, Ordering::SeqCst);
+        }
+        let text_before = p.text();
+        assert_eq!(app.locator(r#"[value="hello"]"#).count().unwrap(), 1);
+        let tree = app.tree(None).unwrap();
+        assert_eq!(tree.children[1].value.as_deref(), Some("hello"));
+        let entry = app.locator("text_field").element().unwrap();
+        assert_eq!(entry.value.as_deref(), Some("hello"));
+        assert!(!entry.states.content_withheld);
+        let reads = format!(
+            "reads={:?},{}",
+            counters.map(|c| c.load(Ordering::SeqCst)),
+            p.text() - text_before
+        );
+        println!("{reads}");
+        if xa11y_core::withhold_protected_content() {
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(xa11y_core::PROTECTED_CONTENT_READS_ENV_VAR, "0")
+            .output()
+            .expect("the child starts");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        assert!(stdout.contains(&reads), "expected {reads} in {stdout}");
     }
 
     #[test]

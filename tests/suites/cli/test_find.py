@@ -148,7 +148,7 @@ def test_find_pretty_output_contains_state_info(run_cli, app_pid):
 
 
 # Apps whose test page shows a password entry named "Password" (#522).
-PASSWORD_APPS = {"tauri", "electron", "winforms", "wpf"}
+PASSWORD_APPS = {"cocoa", "tauri", "electron", "winforms", "wpf"}
 
 
 def test_find_lists_the_password_state(run_cli, app_pid, app_name):
@@ -164,6 +164,27 @@ def test_find_lists_the_password_state(run_cli, app_pid, app_name):
     assert "Password" in result_lines[0], stdout
     states = re.search(r"\[([^\]]*)\]", result_lines[0])
     assert states and "password" in states.group(1).split(), result_lines[0]
+    assert "content_withheld" not in states.group(1).split(), result_lines[0]
+
+
+def test_the_environment_withholds_a_password(run_cli, app_pid, app_name):
+    """``XA11Y_PROTECTED_CONTENT_READS=0`` reaches the CLI; a typo is an error."""
+    if app_name not in PASSWORD_APPS:
+        pytest.skip(f"the {app_name} test app shows no password entry")
+    args = ("find", 'text_field[content_withheld="true"]', "--pid", str(app_pid))
+    rc, stdout, stderr = run_cli(
+        *args, env={**os.environ, "XA11Y_PROTECTED_CONTENT_READS": "0"}
+    )
+    assert rc == 0, stderr
+    lines = stdout.strip().splitlines()[:-1]
+    assert len(lines) == 1 and "Password" in lines[0], stdout
+    states = re.search(r"\[([^\]]*)\]", lines[0])
+    assert states and "content_withheld" in states.group(1).split(), lines[0]
+    rc, _, stderr = run_cli(
+        *args, env={**os.environ, "XA11Y_PROTECTED_CONTENT_READS": "nope"}
+    )
+    assert rc != 0
+    assert "XA11Y_PROTECTED_CONTENT_READS" in stderr
 
 
 # Apps whose text field shows the hint "Type here..." as a platform

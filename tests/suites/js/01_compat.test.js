@@ -78,11 +78,37 @@ test('a password entry keeps text_field and sets password (#522)', async () => {
   assert.equal(field.role, 'text_field');
   assert.equal(field.password, true);
   const flagged = await app.locator('text_field[password="true"]').elements();
-  assert.deepEqual(flagged.map((e) => e.name), [appConfig.passwordFieldName]);
+  assert.deepEqual(
+    flagged.map((e) => e.name),
+    [appConfig.passwordFieldName, appConfig.filledPasswordName].filter(Boolean),
+  );
   if (textFieldSelector) {
     const plain = await one(app, textFieldSelector);
     assert.equal(plain.password, false);
   }
+});
+
+test('setProtectedContentReads(false) withholds a password', async () => {
+  if (!appConfig.passwordFieldName) return; // skip if app has no password entry
+  const xa11y = require('../../../xa11y-js/index.js');
+  const app = await getApp();
+  const selector = `text_field[name="${appConfig.passwordFieldName}"]`;
+  assert.equal((await one(app, selector)).contentWithheld, false);
+  xa11y.setProtectedContentReads(false);
+  try {
+    assert.equal(xa11y.getProtectedContentReads(), false);
+    const held = await one(app, selector);
+    assert.equal(held.contentWithheld, true);
+    assert.equal(held.value, null);
+    await assert.rejects(async () => held.text().readAll(), xa11y.UnsupportedError);
+    await assert.rejects(async () => held.selectText(0, 1), xa11y.UnsupportedError);
+    if (textFieldSelector) {
+      assert.equal((await one(app, textFieldSelector)).contentWithheld, false);
+    }
+  } finally {
+    xa11y.setProtectedContentReads(true);
+  }
+  assert.equal((await one(app, selector)).contentWithheld, false);
 });
 
 test('tree has a Checkbox', async () => {

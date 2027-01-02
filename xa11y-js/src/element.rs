@@ -250,11 +250,20 @@ impl Element {
     }
 
     /// `true` for a password (secure text) field. The role stays
-    /// `text_field`; xa11y redacts nothing, so a caller that must keep a
-    /// secret out of its logs checks this flag.
+    /// `text_field`. Its contents are read like any other field's unless
+    /// `setProtectedContentReads(false)` is in effect.
     #[napi(getter)]
     pub fn password(&self) -> bool {
         self.data.states.password
+    }
+
+    /// `true` if the contents were left unread because protected content
+    /// reads are off. `value` is then `null` whether or not the field is
+    /// empty. Set on password fields, and on elements whose kind could not
+    /// be read.
+    #[napi(getter)]
+    pub fn content_withheld(&self) -> bool {
+        self.data.states.content_withheld
     }
 
     /// Whether the window is minimized, or `null` if unknown / not a window.

@@ -656,7 +656,13 @@ impl State {
         let role = crate::uia::map_msaa_role(role_id).unwrap_or(Role::Unknown);
         let states = integer(&unsafe { node.object.get_accState(&child) }.map_err(native)?)?;
         let name = bstr(unsafe { node.object.get_accName(&child) })?;
-        let value = bstr(unsafe { node.object.get_accValue(&child) })?;
+        // The state is read above and a failed read has already returned, so a
+        // password field is known before its value is asked for.
+        let value = if xa11y_core::withhold_protected_content() && is_protected(states) {
+            None
+        } else {
+            bstr(unsafe { node.object.get_accValue(&child) })?
+        };
         let description = bstr(unsafe { node.object.get_accDescription(&child) })?;
         let action = bstr(unsafe { node.object.get_accDefaultAction(&child) })?;
         let dpi = crate::dpi::DpiScope::enter()?;
@@ -838,6 +844,11 @@ struct Snapshot {
     cell: Option<CellInfo>,
     actions: Vec<String>,
 }
+/// `STATE_SYSTEM_PROTECTED`: a password field.
+fn is_protected(bits: i32) -> bool {
+    bits & 0x20000000 != 0
+}
+
 fn data(snapshot: Snapshot, bits: i32, owner: &Owner, handle: u64) -> ElementData {
     let Snapshot {
         role,
@@ -899,7 +910,8 @@ fn data(snapshot: Snapshot, bits: i32, owner: &Owner, handle: u64) -> ElementDat
         modal: false,
         required: false,
         busy: bits & 0x800 != 0,
-        password: bits & 0x20000000 != 0,
+        password: is_protected(bits),
+        content_withheld: is_protected(bits) && xa11y_core::withhold_protected_content(),
     }
     .into();
     ElementParts {

@@ -322,6 +322,12 @@ def test_uia_reads_a_web_placeholder_as_the_description(app, app_config):
     assert (field.placeholder, field.description) == (None, hint)
 
 
+def _password_names(app_config):
+    """The app's password entries, in document order."""
+    names = [app_config["password_field_name"], app_config.get("filled_password_name")]
+    return list(dict.fromkeys(n for n in names if n))
+
+
 def test_password_field_is_flagged(app, app_config):
     """A password entry keeps the text_field role and sets `password` (#522).
 
@@ -335,9 +341,47 @@ def test_password_field_is_flagged(app, app_config):
     assert el.role == "text_field"
     assert el.password is True
     flagged = app.locator('text_field[password="true"]').elements()
-    assert [e.name for e in flagged] == [name]
+    assert [e.name for e in flagged] == _password_names(app_config)
     plain = app.locator(app_config["textfield_selector"]).element()
     assert plain.password is False
+
+
+def test_protected_content_reads_off_withholds_a_password(app, app_config):
+    """`set_protected_content_reads(False)` hides a password field's contents
+    and leaves the ordinary field next to it readable."""
+    name = app_config.get("password_field_name")
+    if not name:
+        pytest.skip("app has no password entry")
+    password = app.locator(f'text_field[name="{name}"]')
+    plain = app.locator(app_config["textfield_selector"])
+    assert password.element().content_withheld is False
+    before = plain.element().value
+    filled = None
+    if "filled_password_name" in app_config:
+        filled = app.locator(f'text_field[name="{app_config["filled_password_name"]}"]')
+        assert filled.element().value, "there must be something to withhold"
+    xa11y.set_protected_content_reads(False)
+    try:
+        assert xa11y.get_protected_content_reads() is False
+        held = password.element()
+        assert (held.password, held.content_withheld, held.value) == (True, True, None)
+        with pytest.raises(xa11y.UnsupportedError, match="set_protected_content_reads"):
+            held.text().read_all()
+        with pytest.raises(xa11y.UnsupportedError, match="set_protected_content_reads"):
+            held.select_text(0, 1)
+        if sys.platform == "win32":
+            # UI Automation inserts text by reading the current value first.
+            with pytest.raises(xa11y.UnsupportedError, match="set_value"):
+                held.type_text("x")
+        withheld = app.locator('text_field[content_withheld="true"]').elements()
+        assert [e.name for e in withheld] == _password_names(app_config)
+        if filled:
+            assert filled.element().value is None
+        after = plain.element()
+        assert (after.content_withheld, after.value) == (False, before)
+    finally:
+        xa11y.set_protected_content_reads(True)
+    assert password.element().content_withheld is False
 
 
 def test_password_field_value_is_withheld(app, app_config):

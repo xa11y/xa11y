@@ -61,10 +61,12 @@ from xa11y._native import (
     XA11yError,
     capabilities,
     get_default_timeout,
+    get_protected_content_reads,
     input_sim,
     locator,
     screenshot,
     set_default_timeout,
+    set_protected_content_reads,
 )
 
 __all__ = [
@@ -120,8 +122,10 @@ __all__ = [
     "XA11yError",
     "capabilities",
     "get_default_timeout",
+    "get_protected_content_reads",
     "input_sim",
     "locator",
     "screenshot",
     "set_default_timeout",
+    "set_protected_content_reads",
 ]

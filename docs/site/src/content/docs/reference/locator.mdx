@@ -390,3 +390,61 @@ that shape. The environment variable is seconds in every language.
 
 An unparsable `XA11Y_DEFAULT_TIMEOUT` raises `InvalidConfig`. See
 [Errors](/reference/errors/).
+
+## Protected content
+
+Protected content currently means password fields. xa11y reads their contents
+by default. A process-wide setting turns that off.
+
+| | Turn off | Read the setting |
+| --- | --- | --- |
+| Python | `set_protected_content_reads(False)` | `get_protected_content_reads()` |
+| JavaScript | `setProtectedContentReads(false)` | `getProtectedContentReads()` |
+| Rust | `set_protected_content_reads(false)` | `protected_content_reads()` |
+| Environment, including the CLI and MCP server | `XA11Y_PROTECTED_CONTENT_READS=0` | |
+
+Reads are off while either the code or the environment variable says so.
+Passing `True` takes back an earlier `False` and does not override the
+variable. The variable accepts `0`, `1`, `true` and `false`, and is read once,
+on first use (at import in Python). Any other value raises `InvalidConfig`.
+
+While reads are off, xa11y does not request the contents of a password field
+from the platform:
+
+- `value` is unset and `content_withheld` is `true`. In JavaScript the property
+  is `contentWithheld`.
+- A selector on `value` does not match the field.
+- `text()` reads raise `Unsupported`, as does `select_text()`, which reads the
+  text to check the range.
+- A held element that has since become a password field raises `ElementStale`.
+- A `TextChanged` event for the field arrives without its `text_change`, and
+  an `Announcement` from it without its `announcement`. A `TextChanged` event
+  whose target is unknown also loses its `text_change`.
+- A capture leaves out the field's text.
+
+An element is treated as a password field when the platform did not answer
+whether it is one. `content_withheld` can therefore be `true` where `password`
+is `false`.
+
+`set_value` still works. So does `type_text`, except on Windows UI Automation,
+where inserting text requires reading the current value: there it raises
+`Unsupported` on a password field.
+
+Make the call at startup, before subscribing to events. Elements read earlier
+keep the values they hold, and on Windows an earlier subscription still fetches
+values, which xa11y then discards. Some platforms push the new text along with
+a change event whatever xa11y asks for. It is discarded too. The
+setting does not cover screenshots, or a field that an app switches from a
+password field to an ordinary one to show its contents.
+
+xa11y relies on what the app reports. A custom password box that reports itself
+as an ordinary text field is read like one. Windows UI Automation answers "not a
+password field" for an app that never says. The text of a whole document comes
+from the app as well, which decides what it includes for a password field inside.
+
+Turning reads off adds platform calls, mostly on macOS and Windows, because the value can
+no longer be fetched together with the field's type. macOS makes one more call
+for each element that can have a value, and a second for a text field that
+reports no subrole. Windows UI Automation makes one more for each element with
+a text value, or two in `tree()`. Linux makes one more only for an element whose
+app reports no role number.

@@ -135,6 +135,12 @@ const ZERO_SIZE_NODE: NodeId = NodeId(77);
 // shifts no `:nth(n)` index another test relies on.
 const PASSWORD_FIELD: NodeId = NodeId(79);
 
+// A password entry that holds text, unlike the one above: withholding the
+// contents of an empty field would prove nothing.
+const FILLED_PASSWORD_FIELD: NodeId = NodeId(94);
+// Its text. AccessKit serves a field's text on Linux only from a text run.
+const FILLED_PASSWORD_TEXT: NodeId = NodeId(95);
+
 // A label whose text is far larger than any per-field cap a consumer applies
 // (the MCP server's `MAX_FIELD_BYTES`). Late in document order so it shifts
 // no `:nth(n)` index another test relies on.
@@ -898,6 +904,7 @@ fn build_extra_panel(state: &AppState, nodes: &mut Vec<(NodeId, Node)>) {
         ANNOUNCE_LIVE_REGION,
         READONLY_FIELD,
         PASSWORD_FIELD,
+        FILLED_PASSWORD_FIELD,
         LONG_TEXT,
         DOC_MAIN,
         DOC_NAV,
@@ -942,6 +949,17 @@ fn build_extra_panel(state: &AppState, nodes: &mut Vec<(NodeId, Node)>) {
     password.set_placeholder("Enter password");
     password.add_action(Action::Focus);
     nodes.push((PASSWORD_FIELD, password));
+
+    let mut filled = Node::new(Role::PasswordInput);
+    filled.set_label("Filled password");
+    filled.set_value("hunter2");
+    filled.add_action(Action::Focus);
+    filled.set_children(vec![FILLED_PASSWORD_TEXT]);
+    nodes.push((FILLED_PASSWORD_FIELD, filled));
+    let mut run = Node::new(Role::TextRun);
+    run.set_value("hunter2");
+    run.set_character_lengths(vec![1; "hunter2".len()]);
+    nodes.push((FILLED_PASSWORD_TEXT, run));
 
     // Label and value both, as for the status text: AT-SPI reads a Label's
     // name from its value, the other platforms from its label.

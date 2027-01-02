@@ -417,15 +417,19 @@ impl Text {
         }
     }
 
+    /// The element to read. Every read goes through here, which is what makes
+    /// this the one place that keeps protected content out of them.
     fn target(&self) -> Result<Element> {
-        match &self.source {
+        let element = match &self.source {
             Source::Element(e) => {
                 e.provider().revalidate(e.data())?;
-                Ok(e.clone())
+                e.clone()
             }
-            Source::Fresh(e) => Ok(e.clone()),
-            Source::Locator(l) => l.resolve_for_read("read_text"),
-        }
+            Source::Fresh(e) => e.clone(),
+            Source::Locator(l) => l.resolve_for_read("read_text")?,
+        };
+        element.refuse_if_withheld("reading the text")?;
+        Ok(element)
     }
 
     /// Length of the text in UTF-16 code units. Reads the text only where

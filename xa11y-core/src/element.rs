@@ -608,6 +608,21 @@ impl Element {
         self.provider.revalidate(&self.data)
     }
 
+    /// Fail an operation that reads the text of an element whose contents
+    /// must stay unread. Call it after the element was revalidated, which
+    /// catches a field that became a password field since it was captured.
+    pub(crate) fn refuse_if_withheld(&self, doing: &str) -> crate::error::Result<()> {
+        if !self.states.is_withheld_now() {
+            return Ok(());
+        }
+        Err(Error::unsupported(format!(
+            "{doing} of this {}: it is (or may be) a password field, and protected \
+             content reads are off (set_protected_content_reads or {})",
+            self.role.to_snake_case(),
+            crate::config::PROTECTED_CONTENT_READS_ENV_VAR,
+        )))
+    }
+
     /// [`Self::check_alive`] as the first step of an action. Nothing has
     /// been dispatched when it fails, so the error says so: a deadline that
     /// expires during the check is a [`Error::Timeout`] whose
@@ -743,10 +758,13 @@ impl Element {
     /// offsets, the unit every text offset in xa11y uses.
     ///
     /// Returns [`Error::InvalidTextRange`] if `start > end`, past the end of
-    /// the text, or splitting a surrogate pair.
+    /// the text, or splitting a surrogate pair, and [`Error::Unsupported`] on a
+    /// password field while protected content reads are off: checking the
+    /// range reads the text.
     pub fn select_text(&self, start: u32, end: u32) -> crate::error::Result<()> {
         crate::text_api::TextRange::new(start, end)?;
         self.revalidate_for_action()?;
+        self.refuse_if_withheld("selecting text")?;
         self.provider.set_text_selection(&self.data, start, end)
     }
 
@@ -1119,7 +1137,7 @@ reader_writer_pair_normalized! {
     /// - `enabled`: `true` (elements are enabled unless explicitly disabled)
     /// - `visible`: `true` (elements are visible unless explicitly hidden/offscreen)
     /// - `focused`, `active`, `focusable`, `modal`, `selected`, `editable`, `required`, `busy`,
-    ///   `password`: `false`
+    ///   `password`, `content_withheld`: `false`
     ///
     /// States that are inherently inapplicable use `Option`: `checked` is
     /// `None` for non-checkable elements, `expanded` is `None` for
@@ -1212,16 +1230,30 @@ reader_writer_pair_normalized! {
         /// Whether this is a password (secure text) field, whose contents the
         /// platform treats as secret. The role stays `TextField`, so existing
         /// `text_field` selectors keep matching; this flag is how a caller
-        /// tells the two apart. xa11y does not redact anything itself: a
-        /// caller that must keep a secret out of its logs checks this flag.
+        /// tells the two apart. xa11y reads the contents like any other
+        /// field's unless [`crate::set_protected_content_reads`] turns that
+        /// off.
         /// Platform mappings: `AXSecureTextField` as the role or subrole
         /// (macOS), the `PasswordText` role (AT-SPI), and `IsPassword` (UIA).
         #[serde(default)]
         pub password: bool,
+        /// Whether xa11y left this element's contents unread because protected
+        /// content reads are off (see [`crate::set_protected_content_reads`]).
+        /// Its `value` is then `None` whether or not the field is empty. Set on
+        /// password fields, and on elements whose kind could not be read, so
+        /// it can be `true` where `password` is `false`.
+        #[serde(default)]
+        pub content_withheld: bool,
     }
 }
 
 impl StateSet {
+    /// Whether the contents of an element in this state must be left unread
+    /// now. Judged from the snapshot, like every other check on a held element.
+    pub(crate) fn is_withheld_now(&self) -> bool {
+        (self.password || self.content_withheld) && crate::config::withhold_protected_content()
+    }
+
     /// Holds `hidden_reason` to its invariant: `None` when visible, and a
     /// reason when hidden. A hidden element whose writer gave no reason (an
     /// older serialized snapshot, which predates the field) reads
@@ -1256,6 +1288,7 @@ impl Default for StateSet {
             required: false,
             busy: false,
             password: false,
+            content_withheld: false,
         }
     }
 }

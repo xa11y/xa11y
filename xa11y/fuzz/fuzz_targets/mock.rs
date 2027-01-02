@@ -246,6 +246,7 @@ pub fn make_state(s: &FuzzStateSet) -> StateSet {
         required: s.required,
         busy: s.busy,
         password: s.password,
+        content_withheld: false,
         // Set exactly when not visible, as every provider does.
         hidden_reason: (!s.visible).then_some(HiddenReason::NotShowing),
     }

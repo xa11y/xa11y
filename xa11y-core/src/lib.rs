@@ -55,7 +55,12 @@ pub use capture::{
     CancelToken, Capture, CaptureError, CaptureOptions, CaptureStats, CaptureStep, CapturedNode,
     CapturedRelation, CapturedText, RelationTarget, Truncation,
 };
-pub use config::{default_timeout, set_default_timeout, DEFAULT_TIMEOUT_ENV_VAR};
+#[doc(hidden)]
+pub use config::withhold_protected_content;
+pub use config::{
+    default_timeout, protected_content_reads, set_default_timeout, set_protected_content_reads,
+    DEFAULT_TIMEOUT_ENV_VAR, PROTECTED_CONTENT_READS_ENV_VAR,
+};
 #[doc(hidden)]
 pub use deadline::{call_timeout, CallTimeout, Deadline};
 pub use element::{

@@ -204,7 +204,7 @@ pub struct WindowsProvider {
     automation: IUIAutomation,
     /// Describes which properties and patterns to pre-fetch in bulk queries.
     /// Not a cache — each FindAllBuildCache call takes a fresh snapshot.
-    batch_request: crate::coords::BoundsCacheRequest,
+    batch_request: SnapshotRequest,
     /// Discovery needs window identity and names, not full element snapshots.
     discovery_request: IUIAutomationCacheRequest,
     /// Bounds and scroll overflow only: the cheap refresh behind the scroll
@@ -1426,7 +1426,10 @@ impl WindowsProvider {
             let request: &IUIAutomationCacheRequest = match request.get() {
                 Some(request) => request,
                 None => {
-                    let properties = [QUERY_PROPERTIES, TREE_VALUE_PROPERTIES].concat();
+                    let mut properties = [QUERY_PROPERTIES, TREE_VALUE_PROPERTIES].concat();
+                    if xa11y_core::withhold_protected_content() {
+                        properties = without_text_value(&properties);
+                    }
                     let created = create_property_request(&self.automation, &properties)?;
                     request.get_or_init(|| created)
                 }
@@ -3763,14 +3766,20 @@ fn build_snapshot_data(
     };
     let range = patterns.range_value.as_ref().map(|p| || Ok(p.clone()));
     let text = patterns.value.as_ref().map(|p| || Ok(p.clone()));
-    let (value, observed_range_value) = get_value(element, site, range, text, password)?;
+    let content_withheld = must_withhold(element);
+    let (value, observed_range_value) = if content_withheld {
+        (None, None)
+    } else {
+        get_value(element, site, range, text, password)?
+    };
     let semantics = uia_semantics(element, role, landmark_type_id, value.as_deref());
 
     // Try FullDescription first (AccessKit's description), then HelpText
     let description = uia_cached_bstr(element, UIA_FullDescriptionPropertyId)
         .or_else(|| uia_cached_bstr(element, UIA_HelpTextPropertyId));
 
-    let states = parse_states(element, site, &patterns, password, hidden_by_ancestor)?;
+    let mut states = parse_states(element, site, &patterns, password, hidden_by_ancestor)?;
+    states.content_withheld = content_withheld;
 
     let bounds = crate::coords::cached_bounding_rect(dpi, element)
         .ok()
@@ -3986,8 +3995,53 @@ pub(crate) fn scroll_properties() -> &'static [UIA_PROPERTY_ID] {
 
 /// Build the batch request that describes which properties and patterns
 /// to pre-fetch. Created once per provider, used on every query.
-fn create_batch_request(automation: &IUIAutomation) -> Result<crate::coords::BoundsCacheRequest> {
-    create_cache_request(automation, BATCH_PROPERTIES)
+fn create_batch_request(automation: &IUIAutomation) -> Result<SnapshotRequest> {
+    SnapshotRequest::new(automation, BATCH_PROPERTIES)
+}
+
+/// A snapshot request in two forms: with text values, and without.
+///
+/// One request cannot ask for a value only where the element is no password
+/// field. So while protected content reads are off the value is left out, and
+/// [`get_value`] reads it live, which costs one call for each element that has
+/// a text value and is not withheld. With reads on, nothing changes.
+struct SnapshotRequest {
+    with_values: crate::coords::BoundsCacheRequest,
+    without_values: crate::coords::BoundsCacheRequest,
+}
+
+impl SnapshotRequest {
+    fn new(automation: &IUIAutomation, properties: &[UIA_PROPERTY_ID]) -> Result<Self> {
+        Ok(Self {
+            with_values: create_cache_request(automation, properties)?,
+            without_values: create_cache_request(automation, &without_text_value(properties))?,
+        })
+    }
+
+    /// The request to fetch with now, inside `scope`.
+    fn get(&self, scope: &crate::dpi::DpiScope) -> &IUIAutomationCacheRequest {
+        if xa11y_core::withhold_protected_content() {
+            self.without_values.get(scope)
+        } else {
+            self.with_values.get(scope)
+        }
+    }
+}
+
+/// `properties` without the one that holds a field's text.
+fn without_text_value(properties: &[UIA_PROPERTY_ID]) -> Vec<UIA_PROPERTY_ID> {
+    properties
+        .iter()
+        .copied()
+        .filter(|property| *property != UIA_ValueValuePropertyId)
+        .collect()
+}
+
+/// Whether `element`'s contents must stay unread: reads are off, and it is a
+/// password field or did not say whether it is one.
+fn must_withhold(element: &IUIAutomationElement) -> bool {
+    xa11y_core::withhold_protected_content()
+        && unsafe { element.CachedIsPassword() }.map_or(true, |password| password == TRUE)
 }
 
 fn create_property_request(
@@ -4053,7 +4107,11 @@ fn tree_record(
     let text = has(UIA_IsValuePatternAvailablePropertyId)
         .then_some(|| unsafe { element.GetCurrentPatternAs(UIA_ValuePatternId) });
     let password = has(UIA_IsPasswordPropertyId);
-    let (value, _) = get_value(element, site, range, text, password)?;
+    let value = if must_withhold(element) {
+        None
+    } else {
+        get_value(element, site, range, text, password)?.0
+    };
     let mut data = ElementData::for_role(role);
     data.value = xa11y_core::text::strip_bidi_opt(value);
     data.name = xa11y_core::text::strip_bidi_opt(name);
@@ -4335,10 +4393,8 @@ fn retain_projected_refs<T>(
 }
 
 /// The cache request event handlers fetch their targets with.
-fn create_event_cache_request(
-    automation: &IUIAutomation,
-) -> Result<crate::coords::BoundsCacheRequest> {
-    create_cache_request(automation, &event_cache_properties())
+fn create_event_cache_request(automation: &IUIAutomation) -> Result<SnapshotRequest> {
+    SnapshotRequest::new(automation, &event_cache_properties())
 }
 
 /// Event senders expose the same snapshot properties as bulk reads.
@@ -5445,6 +5501,23 @@ impl Provider for WindowsProvider {
                      not {captured}"
                 ),
             )),
+            // Password fields keep the Edit control type, so the guard above
+            // misses a field that became one.
+            _ if xa11y_core::withhold_protected_content()
+                && matches!(element.role, Role::TextField | Role::TextArea)
+                && !element.states.password
+                && !element.states.content_withheld =>
+            {
+                let password = uia_call(|| unsafe { uia.CurrentIsPassword() })
+                    .map_err(|e| stale_if_gone(element, e))?;
+                if password == TRUE {
+                    return Err(Error::stale(
+                        xa11y_core::StaleReason::IdentityChanged,
+                        format!("{subject}; the element is now a password field"),
+                    ));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -7234,6 +7307,17 @@ impl Provider for WindowsProvider {
         uia_gate("type_text")?;
         let _dpi = &crate::dpi::DpiScope::enter()?;
         let uia_element = self.get_cached(element.handle)?;
+        // UIA has no insert: the text is spliced into the current value, which
+        // means reading it.
+        if xa11y_core::withhold_protected_content()
+            && (element.states.password || element.states.content_withheld)
+        {
+            return Err(Error::unsupported(
+                "type_text on a password field while protected content reads are off: UI \
+                 Automation can only insert text by reading the current value first. Use \
+                 set_value, which replaces the whole value without reading it",
+            ));
+        }
         // Insert text via ValuePattern (accessibility API, not input simulation).
         // Get current value, get insertion point from TextPattern, splice, set new value.
         if let Some(value_pattern) = current_pattern::<IUIAutomationValuePattern>(
@@ -8242,6 +8326,8 @@ fn parse_states(
         required: false,
         busy: false,
         password,
+        // The snapshot sets it, where it decides whether to read the value.
+        content_withheld: false,
     }
     .into())
 }
@@ -9307,7 +9393,7 @@ struct EventContext {
     /// with UIA callback threads is safe.
     walker: IUIAutomationTreeWalker,
     /// Dedicated request configured before registration and shared read-only.
-    cache: crate::coords::BoundsCacheRequest,
+    cache: SnapshotRequest,
 }
 
 // SAFETY: The walker and the configured UIA cache request are agile UIA
@@ -11645,6 +11731,12 @@ mod tests {
         assert!(BATCH_PROPERTIES.contains(&UIA_IsEnabledPropertyId));
         assert!(BATCH_PROPERTIES.contains(&UIA_ProcessIdPropertyId));
         assert!(BATCH_PROPERTIES.contains(&UIA_IsPasswordPropertyId));
+        // With protected content reads off, the batch asks for everything
+        // but the text itself.
+        let without = without_text_value(BATCH_PROPERTIES);
+        assert!(!without.contains(&UIA_ValueValuePropertyId));
+        assert!(without.contains(&UIA_IsPasswordPropertyId));
+        assert_eq!(without.len(), BATCH_PROPERTIES.len() - 1);
     }
 
     #[test]

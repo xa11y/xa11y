@@ -228,9 +228,10 @@ APP_CONFIGS: dict[str, dict] = {
         "spinbutton_selector": 'spin_button[name="Quantity"]',
         "progress_bar_selector": 'progress_bar[name="Progress"]',
         "textfield_selector": 'text_field[name="Search"]',
-        # Not instrumented yet: the toolkit has a password entry, the test
-        # app does not show one (#522).
-        "password_field_name": None,
+        # An NSSecureTextField, which holds text so there is something to
+        # withhold.
+        "password_field_name": "Password",
+        "filled_password_name": "Password",
         "textfield_initial_value": "hello world",
         # NSTextField.placeholderString, read from AXPlaceholderValue.
         "textfield_placeholder": "Type here...",
@@ -288,6 +289,8 @@ APP_CONFIGS: dict[str, dict] = {
         # Password entry (#522): `<input type="password">`, flagged by the
         # `password` state while its role stays text_field.
         "password_field_name": "Password",
+        # It holds text, so there is something to withhold.
+        "filled_password_name": "Password",
         "textfield_initial_value": "hello world",
         # UIA has no placeholder property. WebView2 reports the placeholder
         # as HelpText, which xa11y reads as the description.
@@ -370,6 +373,8 @@ APP_CONFIGS: dict[str, dict] = {
         "textfield_selector": 'text_field[name="Search"]',
         # Password entry (#522), mirroring the Tauri page.
         "password_field_name": "Password",
+        # It holds text, so there is something to withhold.
+        "filled_password_name": "Password",
         "textfield_initial_value": "hello world",
         "textfield_placeholder": "Type here...",
         "textarea_selector": 'text_area[name="Notes"]',
@@ -447,6 +452,8 @@ APP_CONFIGS: dict[str, dict] = {
         "textfield_selector": 'text_field[name="Name"]',
         # Password entry (#522): AccessKit `PasswordInput`.
         "password_field_name": "Password",
+        # A second entry, which holds text so there is something to withhold.
+        "filled_password_name": "Filled password",
         "textfield_initial_value": None,
         "textfield_settable": False,
         # The AccessKit app has no multiline text area.
