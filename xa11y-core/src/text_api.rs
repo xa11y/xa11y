@@ -418,7 +418,7 @@ impl Text {
     }
 
     /// The element to read. Every read goes through here, which is what makes
-    /// this the one place that keeps protected content unread.
+    /// this the one place that keeps protected content out of them.
     fn target(&self) -> Result<Element> {
         let element = match &self.source {
             Source::Element(e) => {
@@ -428,14 +428,7 @@ impl Text {
             Source::Fresh(e) => e.clone(),
             Source::Locator(l) => l.resolve_for_read("read_text")?,
         };
-        if element.states.is_withheld_now() {
-            return Err(Error::unsupported(format!(
-                "reading the text of this {}: it is (or may be) a password field, and \
-                 protected content reads are off (set_protected_content_reads or {})",
-                element.role.to_snake_case(),
-                crate::config::PROTECTED_CONTENT_READS_ENV_VAR,
-            )));
-        }
+        element.refuse_if_withheld("reading the text")?;
         Ok(element)
     }
 

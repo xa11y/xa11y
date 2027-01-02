@@ -2544,15 +2544,29 @@ impl ResolvedAttrs {
 
     /// Read `AXValue` on its own, in one message, for an element whose batch
     /// left it out.
-    fn read_value(&mut self, element: AXUIElementRef) {
-        let Some(value) = ax_attr(element, "AXValue") else {
-            return;
+    ///
+    /// Fails when the app did not answer, as the batch does. Any other error
+    /// is this attribute's alone and leaves it unset, as in the batch.
+    fn read_value(&mut self, element: AXUIElementRef) -> Result<()> {
+        let read_start = Instant::now();
+        let value = match read_raw_attr(element, "AXValue") {
+            RawAttr::Value(value) => value,
+            RawAttr::Unanswered(AX_ERROR_CANNOT_COMPLETE) => {
+                return Err(cannot_complete_error(
+                    element,
+                    "AXValue read failed while building an element snapshot",
+                    read_start.elapsed(),
+                    CannotCompleteContext::Snapshot,
+                ));
+            }
+            RawAttr::Absent | RawAttr::Unanswered(_) => return Ok(()),
         };
         self.value_string = cf_value_string(value);
         self.value_int = cf_value_int(value);
         self.value_number = cf_value_number(value);
         self.value_is_bool = cf_value_bool(value);
         unsafe { safe_cf_release(value) };
+        Ok(())
     }
 }
 
@@ -5118,7 +5132,7 @@ fn build_snapshot(
         let content_withheld = !with_value
             && may_be_secure_text_field(element, &attrs.role_str, attrs.subrole_str.as_deref());
         if !with_value && !content_withheld && !VALUELESS_AX_ROLES.contains(&&*attrs.role_str) {
-            attrs.read_value(element);
+            attrs.read_value(element)?;
         }
 
         let role = map_ax_role(&attrs.role_str, attrs.subrole_str.as_deref());
@@ -6670,6 +6684,22 @@ impl Provider for MacOSProvider {
                 xa11y_core::StaleReason::IdentityChanged,
                 format!("{subject}; the element now reports {live}, not {captured}"),
             )),
+            (Some(live), _)
+                if xa11y_core::withhold_protected_content()
+                    && !element.states.password
+                    && !element.states.content_withheld
+                    && matches!(live.as_str(), "AXTextField" | "AXTextArea") =>
+            {
+                // Only the subrole tells a password field from an ordinary
+                // one, so the role guard misses a field that became secure.
+                if rich::subrole(ax.as_ptr())?.as_deref() == Some("AXSecureTextField") {
+                    return Err(Error::stale(
+                        xa11y_core::StaleReason::IdentityChanged,
+                        format!("{subject}; the element is now a password field"),
+                    ));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }

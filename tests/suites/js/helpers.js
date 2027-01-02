@@ -57,6 +57,7 @@ const APP_CONFIG = {
     minButtons: 2,
     hasCheckbox: true,
     hasRadio: true,
+    passwordFieldName: 'Password',
   },
   tauri: {
     // "Start slide" / "Slide target" (#530): required, so a missing widget

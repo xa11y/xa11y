@@ -101,6 +101,7 @@ test('setProtectedContentReads(false) withholds a password', async () => {
     assert.equal(held.contentWithheld, true);
     assert.equal(held.value, null);
     await assert.rejects(async () => held.text().readAll(), xa11y.UnsupportedError);
+    await assert.rejects(async () => held.selectText(0, 1), xa11y.UnsupportedError);
     if (textFieldSelector) {
       assert.equal((await one(app, textFieldSelector)).contentWithheld, false);
     }

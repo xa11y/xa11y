@@ -5501,6 +5501,23 @@ impl Provider for WindowsProvider {
                      not {captured}"
                 ),
             )),
+            // Password fields keep the Edit control type, so the guard above
+            // misses a field that became one.
+            _ if xa11y_core::withhold_protected_content()
+                && matches!(element.role, Role::TextField | Role::TextArea)
+                && !element.states.password
+                && !element.states.content_withheld =>
+            {
+                let password = uia_call(|| unsafe { uia.CurrentIsPassword() })
+                    .map_err(|e| stale_if_gone(element, e))?;
+                if password == TRUE {
+                    return Err(Error::stale(
+                        xa11y_core::StaleReason::IdentityChanged,
+                        format!("{subject}; the element is now a password field"),
+                    ));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }

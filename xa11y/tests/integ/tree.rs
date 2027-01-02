@@ -1472,6 +1472,9 @@ mod tests {
         assert_eq!(by_value.count().unwrap(), 0);
         let err = held.text().read_all().expect_err("text is withheld");
         assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
+        // Checking a range reads the text, and its error would tell the length.
+        let err = held.select_text(0, 999).expect_err("selection is refused");
+        assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
 
         let after = h::one(&app, r#"text_field[name="Name"]"#);
         assert!(!after.states.content_withheld);

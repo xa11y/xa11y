@@ -608,6 +608,21 @@ impl Element {
         self.provider.revalidate(&self.data)
     }
 
+    /// Fail an operation that reads the text of an element whose contents
+    /// must stay unread. Call it after the element was revalidated, which
+    /// catches a field that became a password field since it was captured.
+    pub(crate) fn refuse_if_withheld(&self, doing: &str) -> crate::error::Result<()> {
+        if !self.states.is_withheld_now() {
+            return Ok(());
+        }
+        Err(Error::unsupported(format!(
+            "{doing} of this {}: it is (or may be) a password field, and protected \
+             content reads are off (set_protected_content_reads or {})",
+            self.role.to_snake_case(),
+            crate::config::PROTECTED_CONTENT_READS_ENV_VAR,
+        )))
+    }
+
     /// [`Self::check_alive`] as the first step of an action. Nothing has
     /// been dispatched when it fails, so the error says so: a deadline that
     /// expires during the check is a [`Error::Timeout`] whose
@@ -743,10 +758,13 @@ impl Element {
     /// offsets, the unit every text offset in xa11y uses.
     ///
     /// Returns [`Error::InvalidTextRange`] if `start > end`, past the end of
-    /// the text, or splitting a surrogate pair.
+    /// the text, or splitting a surrogate pair, and [`Error::Unsupported`] on a
+    /// password field while protected content reads are off: checking the
+    /// range reads the text.
     pub fn select_text(&self, start: u32, end: u32) -> crate::error::Result<()> {
         crate::text_api::TextRange::new(start, end)?;
         self.revalidate_for_action()?;
+        self.refuse_if_withheld("selecting text")?;
         self.provider.set_text_selection(&self.data, start, end)
     }
 

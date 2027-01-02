@@ -321,6 +321,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         textField.setAccessibilityLabel("Search")
         inputBox.addSubview(textField)
 
+        // Holds text, so there is something for protected content reads to
+        // withhold (#819). After "Search", the first text_field tests pick up.
+        let password = NSSecureTextField(frame: NSRect(x: 340, y: 30, width: 290, height: 26))
+        password.stringValue = "hunter2"
+        password.setAccessibilityLabel("Password")
+        inputBox.addSubview(password)
+
         // ── Text area ─────────────────────────────────────────────────────
         let textBox = NSBox(frame: NSRect(x: 12, y: y - 120, width: 656, height: 120))
         textBox.title = "Text"

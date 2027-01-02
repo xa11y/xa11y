@@ -114,6 +114,7 @@ fn switch_in_code() {
         for err in [
             held.text().read_all().unwrap_err(),
             held.text().length().unwrap_err(),
+            held.select_text(0, 1).unwrap_err(),
         ] {
             assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
             assert!(err.to_string().contains("set_protected_content_reads"));
@@ -129,12 +130,14 @@ fn switch_in_code() {
         reads,
         "the provider was asked"
     );
+    assert!(provider.actions().is_empty(), "a selection was sent");
     // An unknown target could be a password field; the event still arrives.
     assert!(delivered(text_changed(None)).text_change.is_none());
     assert!(delivered(announcement(None)).announcement.is_some());
 
     // Everything else is untouched.
     assert_eq!(plain.text().read_all().unwrap(), "hello");
+    plain.select_text(0, 1).unwrap();
     assert!(plain.capture(&detail).unwrap().nodes[0].text.is_some());
     assert!(delivered(text_changed(Some(&plain))).text_change.is_some());
 
