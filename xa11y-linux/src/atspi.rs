@@ -897,13 +897,24 @@ impl LinuxProvider {
     /// so we use GetChildren which is more reliable.
     fn get_atspi_children(&self, aref: &AccessibleRef) -> Result<Vec<AccessibleRef>> {
         let proxy = self.make_proxy(&aref.bus_name, &aref.path, "org.a11y.atspi.Accessible")?;
-        let reply = proxy.call_method("GetChildren", &()).map_err(|e| {
-            if is_timeout(&e) {
-                self.unresponsive_peer(aref, "Accessible.GetChildren")
-            } else {
-                children_call_error(e, aref)
+        let reply = match proxy.call_method("GetChildren", &()) {
+            Ok(reply) => reply,
+            Err(e) if is_timeout(&e) => {
+                return Err(self.unresponsive_peer(aref, "Accessible.GetChildren"))
             }
-        })?;
+            // GDBus (GTK 4) answers a destroyed object with `UnknownMethod`,
+            // and so does a live object without the call. A live one still
+            // has a state.
+            Err(e)
+                if error_named(&e, &[UNKNOWN_METHOD]) && self.scan_state_bits(aref)?.is_none() =>
+            {
+                return Err(Error::stale(
+                    xa11y_core::StaleReason::Removed,
+                    format!("{}{}", aref.bus_name, aref.path),
+                ))
+            }
+            Err(e) => return Err(children_call_error(e, aref)),
+        };
         let children: Vec<(String, zbus::zvariant::OwnedObjectPath)> =
             reply.body().deserialize().map_err(|e| {
                 Error::platform(-1, format!("GetChildren deserialize failed: {}", e))
@@ -912,7 +923,7 @@ impl LinuxProvider {
     }
 
     /// Read a live subtree, distinguishing a destroyed object from an empty
-    /// child list. Only `UnknownObject` is absence; a peer that left the bus
+    /// child list. Only a destroyed object is absence; a peer that left the bus
     /// fails as stale (`ProcessExited`), and broken peers still fail.
     fn live_atspi_children(&self, aref: &AccessibleRef) -> Result<Option<Vec<AccessibleRef>>> {
         match self.get_atspi_children(aref) {
@@ -5493,10 +5504,14 @@ fn atspi_relation_code(kind: RelationKind) -> Option<u32> {
 
 /// The D-Bus error a peer answers for an object path it no longer serves.
 const UNKNOWN_OBJECT: &str = "org.freedesktop.DBus.Error.UnknownObject";
+/// The D-Bus error for a call the object does not serve. GDBus also answers
+/// it for a path that is gone.
+const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 
 /// Classify the structured reply before rendering it. `UnknownObject` means
 /// this exact accessible was destroyed, not that the peer timed out or that
-/// `GetChildren` is unimplemented. A departed peer means its process exited.
+/// `GetChildren` is unimplemented; `get_atspi_children` settles an ambiguous
+/// `UnknownMethod` first. A departed peer means its process exited.
 /// Direct reads retain the stale-element error; live traversals prune a
 /// destroyed object through `live_atspi_children`.
 fn children_call_error(err: zbus::Error, aref: &AccessibleRef) -> Error {
@@ -7371,12 +7386,20 @@ mod tests {
         children: Vec<&'static str>,
         state: u64,
         state_error: Option<&'static str>,
+        /// Answer `GetChildren` with `UnknownMethod`.
+        children_unknown: bool,
     }
 
     #[zbus::interface(name = "org.a11y.atspi.Accessible")]
     impl StatePeer {
-        fn get_children(&self) -> Vec<(String, zbus::zvariant::OwnedObjectPath)> {
-            self.children
+        fn get_children(
+            &self,
+        ) -> zbus::fdo::Result<Vec<(String, zbus::zvariant::OwnedObjectPath)>> {
+            if self.children_unknown {
+                return Err(zbus::fdo::Error::UnknownMethod("no GetChildren".into()));
+            }
+            Ok(self
+                .children
                 .iter()
                 .map(|path| {
                     (
@@ -7384,7 +7407,7 @@ mod tests {
                         zbus::zvariant::OwnedObjectPath::try_from(*path).expect("test path"),
                     )
                 })
-                .collect()
+                .collect())
         }
 
         fn get_role_name(&self) -> &str {
@@ -7433,6 +7456,7 @@ mod tests {
                 children: peers.iter().map(|(path, _)| *path).collect(),
                 state: 0,
                 state_error: None,
+                children_unknown: false,
             };
             let mut builder =
                 zbus::blocking::connection::Builder::async_io_unix_stream(server_socket)
@@ -7475,7 +7499,37 @@ mod tests {
             children: vec![],
             state,
             state_error: None,
+            children_unknown: false,
         }
+    }
+
+    /// GTK 4 answers every call on a destroyed widget with `UnknownMethod`. A
+    /// walk drops it, but an app that serves no `GetChildren` is an error:
+    /// reading it as childless would hide its subtree.
+    #[test]
+    fn a_child_destroyed_mid_walk_is_dropped_and_a_missing_call_is_not() {
+        let mut destroyed = state_peer("Destroyed", "push button", 1 << 30);
+        destroyed.children_unknown = true;
+        destroyed.state_error = Some("UnknownMethod");
+        let mut partial = state_peer("Partial", "push button", 1 << 30);
+        partial.children_unknown = true;
+        let (_server, provider, _app) =
+            state_peer_app(vec![("/destroyed", destroyed), ("/partial", partial)]);
+        let at = |path: &str| AccessibleRef {
+            bus_name: "org.test.States".into(),
+            path: path.into(),
+        };
+        assert!(provider
+            .live_atspi_children(&at("/destroyed"))
+            .expect("a destroyed child is absence")
+            .is_none());
+        let err = provider
+            .live_atspi_children(&at("/partial"))
+            .expect_err("a live object without the call");
+        assert!(
+            matches!(&err, Error::Platform { message, .. } if message.contains("UnknownMethod")),
+            "{err:?}"
+        );
     }
 
     /// Issue #492: Qt's hidden dialog (neither VISIBLE nor ICONIFIED) is not
