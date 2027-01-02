@@ -91,6 +91,10 @@ server still holds was never issued, and fails with `invalid_arguments`. Event
 targets from `events_poll` carry no ref: each is a snapshot from when the event
 fired, so find the element again to act on it.
 
+To search one row of a table, or any other element you have already read, pass
+its `ref` to `find` along with the selector. Leave out `app`, `pid` and `shell`.
+Matches are descendants of that element, never the element itself.
+
 `action` auto-waits. It polls until the selector matches one element that is
 visible and enabled, then acts on that element. The window verbs and
 `scroll-into-view` wait only for enabled, because a minimized window or a
