@@ -111,8 +111,8 @@ def test_a_removed_element_is_stale_to_search(app, app_name, dynamic_list):
     while not (gone := [e for e in held if _dead(e)]):
         if time.monotonic() > deadline:
             # Named, so a broken liveness check elsewhere fails here.
-            if app_name == "wpf":
-                pytest.skip("WPF keeps a removed item's node alive")
+            if app_name in ("wpf", "uwp"):
+                pytest.skip("XAML keeps a removed item's node alive")
             pytest.fail("no removed item was reported stale")
         time.sleep(0.1)
     for query in ("button", "*"):
